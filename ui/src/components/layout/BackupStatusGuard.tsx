@@ -91,7 +91,7 @@ export const BackupStatusGuard: React.FC<BackupStatusGuardProps> = ({ title, gua
             {syncProgressLabel || 'Sync is paused — displaying committed data.'}
           </span>
           <span className="text-sm text-secondary">
-            Resume sync from the Pipeline &amp; Run tab to fetch remaining channels.
+            Editing, curation, and deletions are locked until sync is resumed or cancelled in Pipeline &amp; Run.
           </span>
         </div>
       </div>

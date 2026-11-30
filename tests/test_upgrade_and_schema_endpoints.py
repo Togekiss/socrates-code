@@ -477,8 +477,8 @@ class TestSchemaV5ToV6Upgrade(unittest.TestCase):
                 report_v7_idem = upgrade_single_backup(
                     {"backup_id": b_id, "backup_name": "V6UpgradeBackup", "path": str(tmp_backup)}
                 )
-                self.assertEqual(report_v7_idem["old_version"], 7)
-                self.assertEqual(report_v7_idem["new_version"], 7)
+                self.assertEqual(report_v7_idem["old_version"], CURRENT_SCHEMA_VERSION)
+                self.assertEqual(report_v7_idem["new_version"], CURRENT_SCHEMA_VERSION)
                 self.assertEqual(report_v7_idem["metrics"]["category_configs_count"], 7)
                 self.assertEqual(report_v7_idem["metrics"]["rbac_entries_count"], 4)
                 self.assertTrue(info_cfg_file.is_file())
@@ -593,6 +593,524 @@ class TestSchemaV5ToV6Upgrade(unittest.TestCase):
                         self.assertIsNone(export_backup_config_snapshot(session, b_id, backup_path=b_path))
 
                 self.assertIsNotNone(engine)
+            finally:
+                close_all_engines()
+
+
+class TestV7ToV8UpgradeAndLegacyEventsBackfill(unittest.TestCase):
+    """Tests non-destructive v7 -> v8 upgrades, scene_key removal, hop remapping, and legacy events_category backfill."""
+
+    @staticmethod
+    def _create_v7_db(sqlite_file: Path, backup_id: str, storage_mode: str = "full") -> None:
+        import sqlite3
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = sqlite3.connect(sqlite_file.as_posix())
+        try:
+            conn.executescript(
+                """
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE schema_version (
+                    version INTEGER PRIMARY KEY,
+                    description VARCHAR(255),
+                    applied_at DATETIME NOT NULL
+                );
+                CREATE TABLE backups (
+                    backup_id VARCHAR(64) PRIMARY KEY,
+                    backup_name VARCHAR(128) NOT NULL,
+                    server_id VARCHAR(20),
+                    server_name VARCHAR(128),
+                    path VARCHAR(255),
+                    created_at DATETIME,
+                    storage_mode VARCHAR(16) NOT NULL DEFAULT 'backupless',
+                    keep_mode BOOLEAN NOT NULL DEFAULT 0,
+                    log_info BOOLEAN NOT NULL DEFAULT 1,
+                    log_debug BOOLEAN NOT NULL DEFAULT 1,
+                    log_console BOOLEAN NOT NULL DEFAULT 1,
+                    log_file BOOLEAN NOT NULL DEFAULT 1,
+                    debug_files BOOLEAN NOT NULL DEFAULT 0,
+                    sync_status VARCHAR(16) NOT NULL DEFAULT 'idle',
+                    sync_started_at DATETIME,
+                    last_synced_at DATETIME,
+                    sync_error TEXT,
+                    channels_total INTEGER NOT NULL DEFAULT 0,
+                    channels_done INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE backup_category_configs (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_id VARCHAR(64) NOT NULL REFERENCES backups(backup_id) ON DELETE CASCADE,
+                    kind VARCHAR(16) NOT NULL,
+                    category_ref VARCHAR(64) NOT NULL,
+                    UNIQUE(backup_id, kind, category_ref)
+                );
+                CREATE TABLE channels (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_id VARCHAR(64) NOT NULL REFERENCES backups(backup_id) ON DELETE CASCADE,
+                    discord_id VARCHAR(20) NOT NULL,
+                    type VARCHAR(32) NOT NULL,
+                    parent_pk INTEGER REFERENCES channels(pk) ON DELETE CASCADE,
+                    name VARCHAR(64) NOT NULL,
+                    position INTEGER NOT NULL,
+                    path VARCHAR(255) NOT NULL,
+                    is_deleted BOOLEAN NOT NULL DEFAULT 0,
+                    message_count INTEGER,
+                    last_message_id VARCHAR(20),
+                    last_synced_at DATETIME,
+                    sync_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+                    sync_error TEXT,
+                    UNIQUE(backup_id, discord_id)
+                );
+                CREATE TABLE characters (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_id VARCHAR(64) NOT NULL REFERENCES backups(backup_id) ON DELETE CASCADE,
+                    char_id INTEGER NOT NULL,
+                    writer_pk INTEGER,
+                    group_pk INTEGER,
+                    parent_pk INTEGER,
+                    version_type VARCHAR(32),
+                    origin VARCHAR(32),
+                    activity VARCHAR(32),
+                    UNIQUE(backup_id, char_id)
+                );
+                CREATE TABLE events (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_id VARCHAR(64) NOT NULL REFERENCES backups(backup_id) ON DELETE CASCADE,
+                    event_key VARCHAR(32) NOT NULL,
+                    name VARCHAR(128),
+                    status VARCHAR(32) NOT NULL DEFAULT 'open',
+                    start_at DATETIME NOT NULL,
+                    end_at DATETIME NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    is_curated BOOLEAN NOT NULL DEFAULT 0,
+                    character_movements JSON,
+                    UNIQUE(backup_id, event_key)
+                );
+                CREATE TABLE scenes (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_id VARCHAR(64) NOT NULL REFERENCES backups(backup_id) ON DELETE CASCADE,
+                    scene_key VARCHAR(32) NOT NULL,
+                    channel_pk INTEGER NOT NULL REFERENCES channels(pk) ON DELETE CASCADE,
+                    category_pk INTEGER NOT NULL REFERENCES channels(pk) ON DELETE CASCADE,
+                    event_pk INTEGER REFERENCES events(pk) ON DELETE SET NULL,
+                    custom_name VARCHAR(128),
+                    kind VARCHAR(16) NOT NULL DEFAULT 'scene',
+                    status VARCHAR(32) NOT NULL,
+                    start_message_id VARCHAR(20) NOT NULL,
+                    end_message_id VARCHAR(20) NOT NULL,
+                    start_index INTEGER DEFAULT 0,
+                    end_index INTEGER DEFAULT 0,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    start_at DATETIME NOT NULL,
+                    end_at DATETIME NOT NULL,
+                    start_author_id VARCHAR(20) NOT NULL,
+                    end_author_id VARCHAR(20) NOT NULL,
+                    start_excerpt VARCHAR(250),
+                    end_excerpt VARCHAR(250),
+                    UNIQUE(backup_id, scene_key)
+                );
+                CREATE TABLE scene_participants (
+                    scene_pk INTEGER NOT NULL REFERENCES scenes(pk) ON DELETE CASCADE,
+                    character_pk INTEGER NOT NULL REFERENCES characters(pk) ON DELETE CASCADE,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    message_count INTEGER NOT NULL DEFAULT 1,
+                    first_message_id VARCHAR(20),
+                    first_at DATETIME,
+                    last_message_id VARCHAR(20),
+                    last_at DATETIME,
+                    PRIMARY KEY (scene_pk, character_pk)
+                );
+                CREATE TABLE scene_issues (
+                    pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_id VARCHAR(64) NOT NULL REFERENCES backups(backup_id) ON DELETE CASCADE,
+                    scene_pk INTEGER REFERENCES scenes(pk) ON DELETE SET NULL,
+                    next_scene_pk INTEGER REFERENCES scenes(pk) ON DELETE SET NULL,
+                    kind VARCHAR(32) NOT NULL,
+                    reason VARCHAR(32) NOT NULL,
+                    candidate_message_id VARCHAR(20),
+                    candidate_index INTEGER,
+                    candidate_excerpt VARCHAR(250),
+                    previous_chars JSON,
+                    next_chars JSON,
+                    created_at DATETIME NOT NULL,
+                    resolved_at DATETIME,
+                    resolved_note TEXT,
+                    resolution VARCHAR(32)
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO schema_version (version, description, applied_at) VALUES (7, 'Seeded Schema v7', ?)",
+                (now_iso,),
+            )
+            conn.execute(
+                """
+                INSERT INTO backups (
+                    backup_id, backup_name, server_id, server_name, path, created_at, storage_mode,
+                    keep_mode, log_info, log_debug, log_console, log_file, debug_files, sync_status
+                ) VALUES (?, 'V7UpgradeBackup', '857848490683269161', 'V7 Guild', ?, ?, ?, 0, 1, 0, 1, 1, 0, 'idle')
+                """,
+                (backup_id, f"Backups/{backup_id}", now_iso, storage_mode),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_v7_to_v8_upgrade_drops_scene_key_remaps_movements_and_backfills_legacy_events(self):
+        import json
+        import sqlite3
+        from datetime import datetime, timezone
+        from db.models import EventModel, SceneKind, StorageMode
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_backup = Path(tmpdir) / "Backups" / "V7ToV8"
+            tmp_backup.mkdir(parents=True, exist_ok=True)
+            b_id = "v7_to_v8_1"
+            sqlite_file = Path(get_sqlite_path(str(tmp_backup)))
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            self._create_v7_db(sqlite_file, b_id, storage_mode="full")
+
+            # Write Data JSON fixture for deleted event-1 channel under legacy events_category
+            ev_json_rel = "6# Events/1# event-1.json"
+            ev_json_path = tmp_backup / "Data" / ev_json_rel
+            ev_json_path.parent.mkdir(parents=True, exist_ok=True)
+            t.save_json_atomic(
+                {
+                    "guild": {"id": "857848490683269161", "name": "V7 Guild"},
+                    "channel": {
+                        "id": "1008065639467982868",
+                        "type": "GuildTextChat",
+                        "categoryId": "777000111222",
+                        "category": "Archived Events",
+                        "name": "actual-discord-name",
+                        "position": 1,
+                    },
+                    "messages": [],
+                },
+                ev_json_path.as_posix(),
+            )
+
+            conn = sqlite3.connect(sqlite_file.as_posix())
+            try:
+                conn.execute("PRAGMA foreign_keys=OFF")
+                conn.execute(
+                    "INSERT INTO backup_category_configs (backup_id, kind, category_ref) VALUES (?, 'chatroom', 'cat_chat_id')",
+                    (b_id,),
+                )
+                # Categories: RP (pk=1), Chat (pk=2), legacy events_category (pk=3)
+                conn.executemany(
+                    "INSERT INTO channels (pk, backup_id, discord_id, type, parent_pk, name, position, path, is_deleted) VALUES (?, ?, ?, 'GuildCategory', NULL, ?, ?, ?, ?)",
+                    [
+                        (1, b_id, "cat_rp_id", "Roleplay", 1, "1# Roleplay", 0),
+                        (2, b_id, "cat_chat_id", "Group Chats", 2, "2# Group Chats", 0),
+                        (3, b_id, "events_category", "Events", 999, "Events", 1),
+                    ],
+                )
+                # Insert Private/News threads BEFORE their parent text channel (pk=6) to verify topological ordering
+                conn.executemany(
+                    "INSERT INTO channels (pk, backup_id, discord_id, type, parent_pk, name, position, path, is_deleted, message_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (8, b_id, "thr_priv_1", "GuildPrivateThread", 6, "secret-thread", 1, "2# Group Chats/secret-thread.json", 0, 2),
+                        (9, b_id, "thr_news_1", "GuildNewsThread", 6, "news-thread", 2, "2# Group Chats/news-thread.json", 0, 3),
+                        (11, b_id, "ch_orphan_parent", "GuildTextChat", None, "orphan-forum", 3, "orphan-forum.json", 0, 1),
+                        (12, b_id, "thr_orphan_child", "GuildPublicThread", 11, "orphan-thread", 1, "orphan-thread.json", 0, 1),
+                        (4, b_id, "ch_barside", "GuildTextChat", 1, "barside", 1, "1# Roleplay/1# barside.json", 0, 15),
+                        (5, b_id, "ch_rp_empty", "GuildTextChat", 1, "empty-rp", 2, "1# Roleplay/2# empty-rp.json", 0, 0),
+                        (6, b_id, "ch_chat_empty", "GuildTextChat", 2, "ooc-lounge", 1, "2# Group Chats/1# ooc-lounge.json", 0, 4),
+                        (7, b_id, "1008065639467982868", "GuildTextChat", 3, "event-1", 1, ev_json_rel, 1, 20),
+                    ],
+                )
+                conn.execute(
+                    "INSERT INTO characters (pk, backup_id, char_id) VALUES (10, ?, 501)",
+                    (b_id,),
+                )
+                movements = {
+                    "501": [
+                        {
+                            "scene_id": "6-1-1",
+                            "scene_key": "6-1-1",
+                            "channel_id": "1008065639467982868",
+                            "channel_name": "event-1",
+                            "first_message_id": "2001",
+                            "first_at": now_iso,
+                            "last_message_id": "2010",
+                            "last_at": now_iso,
+                            "message_count": 10,
+                        },
+                        {
+                            "scene_id": "legacy-unknown",
+                            "channel_id": "1008065639467982868",
+                            "channel_name": "event-1",
+                            "first_message_id": "2012",
+                            "first_at": now_iso,
+                            "last_message_id": "2020",
+                            "last_at": now_iso,
+                            "message_count": 10,
+                        },
+                    ]
+                }
+                conn.execute(
+                    "INSERT INTO events (pk, backup_id, event_key, name, status, start_at, end_at, message_count, is_curated, character_movements) VALUES (20, ?, 'ev-1', 'Summer Festival', 'closed', ?, ?, 20, 1, ?)",
+                    (b_id, now_iso, now_iso, json.dumps(movements)),
+                )
+                conn.executemany(
+                    """
+                    INSERT INTO scenes (
+                        pk, backup_id, scene_key, channel_pk, category_pk, event_pk, custom_name, kind, status,
+                        start_message_id, end_message_id, start_index, end_index, message_count,
+                        start_at, end_at, start_author_id, end_author_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'closed', ?, ?, 0, 14, 10, ?, ?, '1', '1')
+                    """,
+                    [
+                        (30, b_id, "1-1-1", 4, 1, None, "Tavern Night", "scene", "1001", "1015", now_iso, now_iso),
+                        (31, b_id, "6-1-1", 7, 3, 20, "Beach Opening", "event", "2001", "2010", now_iso, now_iso),
+                        (32, b_id, "6-1-2", 7, 3, 20, "Beach Finale", "event", "2011", "2020", now_iso, now_iso),
+                    ],
+                )
+                conn.execute(
+                    "INSERT INTO scene_participants (scene_pk, character_pk, position, message_count) VALUES (30, 10, 0, 15)",
+                )
+                conn.execute(
+                    "INSERT INTO scene_issues (pk, backup_id, scene_pk, kind, reason, created_at) VALUES (40, ?, 30, 'soft_boundary', 'roster_change', ?)",
+                    (b_id, now_iso),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            try:
+                report = upgrade_single_backup(
+                    {"backup_id": b_id, "backup_name": "V7ToV8", "path": str(tmp_backup)}
+                )
+                self.assertEqual(report["old_version"], 7)
+                self.assertEqual(report["new_version"], CURRENT_SCHEMA_VERSION)
+
+                # Verify upgraded SQLite schema has no scene_key, has ix_scenes_channel_start_msg, and new columns
+                eng = get_engine(backup_path=str(tmp_backup))
+                insp = inspect(eng)
+                self.assertNotIn("scene_key", {c["name"] for c in insp.get_columns("scenes")})
+                self.assertIn("ix_scenes_channel_start_msg", {i["name"] for i in insp.get_indexes("scenes")})
+                self.assertIn("active_sync_mode", {c["name"] for c in insp.get_columns("backups")})
+                self.assertIn("indexed_kind", {c["name"] for c in insp.get_columns("channels")})
+                self.assertIn("is_excluded_move", {c["name"] for c in insp.get_columns("channels")})
+
+                with db_session(backup_id=b_id, backup_path=str(tmp_backup)) as session:
+                    # Legacy events_category must be deleted once empty; real category created with is_deleted=True
+                    old_ev_cat = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="events_category").first()
+                    self.assertIsNone(old_ev_cat)
+
+                    real_ev_cat = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="777000111222").first()
+                    self.assertIsNotNone(real_ev_cat)
+                    self.assertEqual(real_ev_cat.name, "Archived Events")
+                    self.assertTrue(real_ev_cat.is_deleted)
+
+                    # Reparented channel preserves event-1 name, gets indexed_kind='event', points to real_ev_cat
+                    ev_ch = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="1008065639467982868").first()
+                    self.assertEqual(ev_ch.name, "event-1")
+                    self.assertEqual(ev_ch.parent_pk, real_ev_cat.pk)
+                    self.assertEqual(ev_ch.indexed_kind, SceneKind.EVENT.value)
+
+                    # Other channels + Private/News threads receive accurate parent_pk and indexed_kind backfills
+                    ch_barside = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="ch_barside").first()
+                    ch_rp_empty = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="ch_rp_empty").first()
+                    ch_chat_empty = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="ch_chat_empty").first()
+                    thr_priv = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="thr_priv_1").first()
+                    thr_news = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="thr_news_1").first()
+                    thr_orphan = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="thr_orphan_child").first()
+                    ch_orphan = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="ch_orphan_parent").first()
+                    self.assertEqual(ch_barside.indexed_kind, SceneKind.SCENE.value)
+                    self.assertEqual(ch_rp_empty.indexed_kind, SceneKind.SCENE.value)
+                    self.assertEqual(ch_chat_empty.indexed_kind, SceneKind.SESSION.value)
+                    self.assertEqual(thr_priv.parent_pk, ch_chat_empty.pk)
+                    self.assertEqual(thr_priv.indexed_kind, SceneKind.SESSION.value)
+                    self.assertEqual(thr_news.parent_pk, ch_chat_empty.pk)
+                    self.assertEqual(thr_news.indexed_kind, SceneKind.SESSION.value)
+                    self.assertEqual(thr_orphan.parent_pk, ch_orphan.pk)
+                    self.assertEqual(thr_orphan.indexed_kind, SceneKind.SCENE.value)
+
+                    # Event scenes updated to real_ev_cat.pk; multi-scene movements on same channel resolve to distinct PKs
+                    ev_scene_1 = session.query(SceneModel).filter_by(backup_id=b_id, channel_pk=ev_ch.pk, custom_name="Beach Opening").first()
+                    ev_scene_2 = session.query(SceneModel).filter_by(backup_id=b_id, channel_pk=ev_ch.pk, custom_name="Beach Finale").first()
+                    self.assertIsNotNone(ev_scene_1)
+                    self.assertIsNotNone(ev_scene_2)
+                    self.assertEqual(ev_scene_1.category_pk, real_ev_cat.pk)
+                    self.assertEqual(ev_scene_2.category_pk, real_ev_cat.pk)
+
+                    ev_row = session.query(EventModel).filter_by(backup_id=b_id, event_key="ev-1").first()
+                    self.assertIsNotNone(ev_row)
+                    hops = ev_row.character_movements["501"]
+                    self.assertEqual(len(hops), 2)
+                    self.assertEqual(hops[0]["scene_pk"], ev_scene_1.pk)
+                    self.assertEqual(hops[0]["scene_id"], str(ev_scene_1.pk))
+                    self.assertEqual(hops[1]["scene_pk"], ev_scene_2.pk)
+                    self.assertEqual(hops[1]["scene_id"], str(ev_scene_2.pk))
+                    self.assertNotIn("scene_key", hops[0])
+                    self.assertNotIn("scene_key", hops[1])
+
+                    # Scene participants & issues preserved cleanly
+                    rp_scene = session.query(SceneModel).filter_by(backup_id=b_id, channel_pk=ch_barside.pk).first()
+                    self.assertEqual(rp_scene.custom_name, "Tavern Night")
+                    self.assertEqual(len(rp_scene.participants), 1)
+                    iss = session.query(SceneIssueModel).filter_by(backup_id=b_id, scene_pk=rp_scene.pk).first()
+                    self.assertIsNotNone(iss)
+
+                    # Mutate v8 fields and verify v8 -> v8 rebuild preserves them cleanly
+                    backup = session.query(BackupModel).filter_by(backup_id=b_id).first()
+                    backup.storage_mode = StorageMode.OFFLINE.value
+                    backup.active_sync_mode = "incremental"
+                    ch_barside.is_excluded_move = True
+                    ch_rp_empty.indexed_kind = None
+                close_all_engines()
+
+                report_v8 = upgrade_single_backup(
+                    {"backup_id": b_id, "backup_name": "V7ToV8", "path": str(tmp_backup)}
+                )
+                self.assertEqual(report_v8["old_version"], CURRENT_SCHEMA_VERSION)
+                self.assertEqual(report_v8["new_version"], CURRENT_SCHEMA_VERSION)
+
+                with db_session(backup_id=b_id, backup_path=str(tmp_backup)) as session:
+                    backup = session.query(BackupModel).filter_by(backup_id=b_id).first()
+                    self.assertEqual(backup.storage_mode, "offline")
+                    self.assertEqual(backup.active_sync_mode, "incremental")
+                    ch_barside = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="ch_barside").first()
+                    ch_rp_empty = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="ch_rp_empty").first()
+                    self.assertTrue(ch_barside.is_excluded_move)
+                    self.assertIsNone(ch_rp_empty.indexed_kind)
+                    ev_row = session.query(EventModel).filter_by(backup_id=b_id, event_key="ev-1").first()
+                    ev_scene = session.query(SceneModel).filter_by(backup_id=b_id, custom_name="Beach Opening").first()
+                    self.assertEqual(ev_row.character_movements["501"][0]["scene_pk"], ev_scene.pk)
+            finally:
+                close_all_engines()
+
+    def test_v7_to_v8_keeps_events_category_when_orphan_without_json_remains(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_backup = Path(tmpdir) / "Backups" / "V7OrphanEvent"
+            tmp_backup.mkdir(parents=True, exist_ok=True)
+            b_id = "v7_orphan_ev"
+            sqlite_file = Path(get_sqlite_path(str(tmp_backup)))
+
+            self._create_v7_db(sqlite_file, b_id, storage_mode="backupless")
+
+            conn = sqlite3.connect(sqlite_file.as_posix())
+            try:
+                conn.execute(
+                    "INSERT INTO channels (pk, backup_id, discord_id, type, parent_pk, name, position, path, is_deleted) VALUES (1, ?, 'events_category', 'GuildCategory', NULL, 'Events', 999, 'Events', 1)",
+                    (b_id,),
+                )
+                conn.execute(
+                    "INSERT INTO channels (pk, backup_id, discord_id, type, parent_pk, name, position, path, is_deleted) VALUES (2, ?, 'orphan_ev_1', 'GuildTextChat', 1, 'event-2', 1, 'Events/event-2.json', 1)",
+                    (b_id,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            try:
+                upgrade_single_backup(
+                    {"backup_id": b_id, "backup_name": "V7OrphanEvent", "path": str(tmp_backup)}
+                )
+                with db_session(backup_id=b_id, backup_path=str(tmp_backup)) as session:
+                    ev_cat = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="events_category").first()
+                    self.assertIsNotNone(ev_cat, "events_category should be retained while orphaned child remains")
+                    orphan = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="orphan_ev_1").first()
+                    self.assertEqual(orphan.parent_pk, ev_cat.pk)
+                    self.assertEqual(orphan.indexed_kind, "event")
+            finally:
+                close_all_engines()
+
+    def test_resolve_channel_json_path_and_invalid_category_id_guard(self):
+        import sqlite3
+        from db.upgrade import _resolve_channel_json_path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_backup = Path(tmpdir) / "Backups" / "TraversalGuard"
+            tmp_backup.mkdir(parents=True, exist_ok=True)
+            data_dir = tmp_backup / "Data"
+            info_dir = tmp_backup / "Info"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            info_dir.mkdir(parents=True, exist_ok=True)
+
+            t.save_json_atomic({"secret": True}, (tmp_backup / "backup_config.json").as_posix())
+            t.save_json_atomic({"info": True}, (info_dir / "backup_info.json").as_posix())
+            valid_rel = "6# Events/1# event-1.json"
+            valid_file = data_dir / valid_rel
+            valid_file.parent.mkdir(parents=True, exist_ok=True)
+            t.save_json_atomic(
+                {
+                    "channel": {
+                        "id": "1008065639467982868",
+                        "categoryId": "not-a-snowflake!",
+                        "category": "Ignored Bad Category",
+                    },
+                    "messages": [],
+                },
+                valid_file.as_posix(),
+            )
+
+            self.assertEqual(_resolve_channel_json_path(tmp_backup.as_posix(), valid_rel), valid_file.resolve())
+            for unsafe_rel in (
+                "../backup_config.json",
+                "Info/backup_info.json",
+                "backup_config.json",
+                "6# Events/../../backup_config.json",
+                "/backup_config.json",
+                "\\backup_config.json",
+                "../Info/backup_info.json",
+                "C:/Windows/System32/evil.json",
+                valid_file.as_posix(),
+            ):
+                self.assertIsNone(
+                    _resolve_channel_json_path(tmp_backup.as_posix(), unsafe_rel),
+                    f"Expected None for unsafe/non-Data path {unsafe_rel!r}",
+                )
+
+            # Oversized (>20 chars) categoryId in valid JSON must also be rejected cleanly
+            bad_len_rel = "6# Events/2# event-2.json"
+            bad_len_file = data_dir / bad_len_rel
+            t.save_json_atomic(
+                {"channel": {"id": "1008065639467982869", "categoryId": "1" * 21, "category": "TooLong"}},
+                bad_len_file.as_posix(),
+            )
+
+            b_id = "v7_bad_cat_id"
+            sqlite_file = Path(get_sqlite_path(str(tmp_backup)))
+            self._create_v7_db(sqlite_file, b_id, storage_mode="full")
+            conn = sqlite3.connect(sqlite_file.as_posix())
+            try:
+                conn.execute(
+                    "INSERT INTO channels (pk, backup_id, discord_id, type, parent_pk, name, position, path, is_deleted) VALUES (1, ?, 'events_category', 'GuildCategory', NULL, 'Events', 999, 'Events', 1)",
+                    (b_id,),
+                )
+                conn.executemany(
+                    "INSERT INTO channels (pk, backup_id, discord_id, type, parent_pk, name, position, path, is_deleted) VALUES (?, ?, ?, 'GuildTextChat', 1, ?, ?, ?, 1)",
+                    [
+                        (2, b_id, "1008065639467982868", "event-1", 1, valid_rel),
+                        (3, b_id, "1008065639467982869", "event-2", 2, bad_len_rel),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            try:
+                upgrade_single_backup(
+                    {"backup_id": b_id, "backup_name": "TraversalGuard", "path": str(tmp_backup)}
+                )
+                with db_session(backup_id=b_id, backup_path=str(tmp_backup)) as session:
+                    ev_cat = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="events_category").first()
+                    self.assertIsNotNone(ev_cat, "Invalid categoryId must not trigger reparenting or delete events_category")
+                    self.assertIsNone(
+                        session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="not-a-snowflake!").first()
+                    )
+                    self.assertIsNone(
+                        session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="1" * 21).first()
+                    )
+                    ch1 = session.query(ChannelModel).filter_by(backup_id=b_id, discord_id="1008065639467982868").first()
+                    self.assertEqual(ch1.parent_pk, ev_cat.pk)
+                    self.assertEqual(ch1.indexed_kind, "event")
             finally:
                 close_all_engines()
 

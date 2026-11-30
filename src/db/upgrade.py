@@ -1,7 +1,7 @@
 """
 Database schema upgrade utility for Socrates SQLite databases.
 Rebuilds the schema cleanly using Base.metadata and preserves curated data.
-Supports upgrading Schema v1-v6 -> Schema v7 + populating skeletons.sqlite.
+Supports upgrading Schema v1-v7 -> Schema v8 + populating skeletons.sqlite.
 """
 
 import argparse
@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 from res import constants as c
 from utils import exceptions as exc
 from utils import tricks as t
+from utils.path_safety import CHANNEL_ID_RE, safe_join_within, strip_category_prefix
 
 from db.models import (
     Base,
@@ -51,6 +52,7 @@ from db.models import (
     CharacterModel,
     CharacterNameModel,
     EventModel,
+    SceneKind,
     SceneModel,
     SceneParticipantModel,
     SceneIssueModel,
@@ -69,7 +71,9 @@ from db.skeleton_models import (
 )
 from db.config_service import (
     build_category_name_to_id_map,
+    get_category_role_targets,
     populate_config_models_from_dict,
+    resolve_category_desired_kind,
     upgrade_category_names_to_ids,
 )
 from db.scene_service import compute_scene_counts_from_skeletons, snowflake_int
@@ -130,11 +134,243 @@ def _find_data_channel_json_files(backup_path: Optional[str]) -> List[Path]:
 def _resolve_channel_json_path(backup_path: str, channel_rel_path: str) -> Optional[Path]:
     if not backup_path or not channel_rel_path:
         return None
-    c_path = Path(channel_rel_path)
-    for cand in (Path(backup_path) / "Data" / c_path, Path(backup_path) / c_path):
-        if cand.is_file():
-            return cand
-    return None
+    rel_str = str(channel_rel_path).strip().replace("\\", "/")
+    if not rel_str:
+        return None
+    try:
+        cand = safe_join_within(Path(backup_path) / "Data", rel_str)
+    except ValueError as e:
+        t.log("debug", f"Skipping unsafe channel JSON path '{channel_rel_path}': {e}")
+        return None
+    return cand if cand.is_file() else None
+
+
+def _read_channel_json_header(f_path: Path) -> Dict[str, Any]:
+    """Loads the 'channel' header object from a DCE channel JSON file cleanly."""
+    try:
+        chan_data = t.load_from_json(f_path.as_posix())
+    except Exception as e:
+        t.log("debug", f"Skipping unreadable channel JSON '{f_path}': {e}")
+        return {}
+    if isinstance(chan_data, dict) and isinstance(chan_data.get("channel"), dict):
+        return chan_data["channel"]
+    return {}
+
+
+def _backfill_legacy_events_category(
+    session: Session,
+    created_channels: List[ChannelModel],
+    chan_by_backup_discord: Dict[Tuple[str, str], int],
+    chan_pk_map: Dict[int, int],
+    resolved_storage_modes: Dict[str, str],
+    backup_id: str,
+    backup_path: Optional[str],
+    metrics: Dict[str, int],
+) -> Tuple[Dict[int, int], Set[int]]:
+    """
+    Reparents deleted legacy `events_category` channels in 'full' mode onto their real
+    GuildCategory rows using `channel.categoryId`/`channel.category` from Data/*.json,
+    preserving `event-N` names and removing empty `events_category` rows.
+    """
+    reparented_chan_to_new_cat: Dict[int, int] = {}
+    reparented_event_chan_pks: Set[int] = set()
+
+    events_cats = [
+        ch for ch in list(created_channels)
+        if ch.type == "GuildCategory" and ch.discord_id == "events_category"
+    ]
+    for events_cat in events_cats:
+        b_id = events_cat.backup_id
+        can_read_json = bool(
+            backup_path
+            and resolved_storage_modes.get(b_id) == StorageMode.FULL.value
+            and (not backup_id or b_id == str(backup_id))
+        )
+        if can_read_json and backup_path is not None:
+            children = [
+                ch for ch in list(created_channels)
+                if ch.backup_id == b_id and ch.parent_pk == events_cat.pk
+            ]
+            for ch in children:
+                if not bool(ch.is_deleted) or not ch.path:
+                    continue
+                f_path = _resolve_channel_json_path(backup_path, ch.path)
+                if f_path is None:
+                    continue
+                chan_hdr = _read_channel_json_header(f_path)
+                raw_cat_id = chan_hdr.get("categoryId")
+                if isinstance(raw_cat_id, bool) or not isinstance(raw_cat_id, (str, int)):
+                    continue
+                cat_id = str(raw_cat_id).strip()
+                cat_name = str(chan_hdr.get("category") or "").strip()
+                if not cat_id or cat_id == "events_category" or not CHANNEL_ID_RE.fullmatch(cat_id):
+                    continue
+
+                existing_cat_pk = chan_by_backup_discord.get((b_id, cat_id))
+                if existing_cat_pk is not None:
+                    real_cat = session.get(ChannelModel, existing_cat_pk)
+                    if real_cat is None or real_cat.type != "GuildCategory":
+                        continue
+                else:
+                    cleaned_name = strip_category_prefix(cat_name) or cat_name or f"Deleted Category ({cat_id})"
+                    parent_rel = Path(ch.path).parent.as_posix()
+                    cat_path = parent_rel if parent_rel and parent_rel != "." else cat_id
+                    real_cat = ChannelModel(
+                        backup_id=b_id,
+                        discord_id=cat_id,
+                        type="GuildCategory",
+                        parent_pk=None,
+                        name=cleaned_name[:64],
+                        position=int(events_cat.position or 0),
+                        path=cat_path[:255],
+                        is_deleted=True,
+                        sync_status=events_cat.sync_status,
+                    )
+                    session.add(real_cat)
+                    session.flush()
+                    chan_by_backup_discord[(b_id, cat_id)] = real_cat.pk
+                    created_channels.append(real_cat)
+                    metrics["channels"] += 1
+
+                ch.parent_pk = real_cat.pk
+                reparented_chan_to_new_cat[ch.pk] = real_cat.pk
+                reparented_event_chan_pks.add(ch.pk)
+                for th in created_channels:
+                    if th.backup_id == b_id and th.parent_pk == ch.pk:
+                        reparented_chan_to_new_cat[th.pk] = real_cat.pk
+                        reparented_event_chan_pks.add(th.pk)
+
+        remaining_children = [
+            ch for ch in created_channels
+            if ch.backup_id == b_id and ch.parent_pk == events_cat.pk
+        ]
+        if not remaining_children:
+            ev_cat_pk = events_cat.pk
+            for old_k in [k for k, v in chan_pk_map.items() if v == ev_cat_pk]:
+                chan_pk_map.pop(old_k, None)
+            chan_by_backup_discord.pop((b_id, "events_category"), None)
+            if events_cat in created_channels:
+                created_channels.remove(events_cat)
+            session.delete(events_cat)
+            metrics["channels"] -= 1
+            session.flush()
+
+    return reparented_chan_to_new_cat, reparented_event_chan_pks
+
+
+def _remap_event_character_movements(
+    created_events: List[EventModel],
+    scenes_by_new_event_pk: Dict[int, List[SceneModel]],
+    scene_pk_map: Dict[int, int],
+    old_scene_key_to_new_pk: Dict[Tuple[str, str], int],
+    chan_pk_to_discord: Dict[int, str],
+) -> None:
+    """Remaps EventModel.character_movements hops to store resolved integer scene_pk."""
+    for ev_model in created_events:
+        raw_moves = ev_model.character_movements
+        if not isinstance(raw_moves, dict) or not raw_moves:
+            continue
+        ev_scenes = scenes_by_new_event_pk.get(ev_model.pk, [])
+        ev_scene_pks = {sc.pk for sc in ev_scenes}
+        scenes_by_chan_did: Dict[str, List[SceneModel]] = {}
+        for sc in ev_scenes:
+            c_did = chan_pk_to_discord.get(sc.channel_pk, "")
+            if c_did:
+                scenes_by_chan_did.setdefault(c_did, []).append(sc)
+
+        new_movements: Dict[str, List[Dict[str, Any]]] = {}
+        for cid_str, hops in raw_moves.items():
+            if not isinstance(hops, list):
+                continue
+            updated_hops: List[Dict[str, Any]] = []
+            for hop in hops:
+                if not isinstance(hop, dict):
+                    continue
+                h_copy = dict(hop)
+                old_skey = str(h_copy.pop("scene_key", None) or h_copy.get("scene_id") or "")
+                raw_pk = h_copy.get("scene_pk")
+                resolved_pk: Optional[int] = None
+
+                if raw_pk is not None and str(raw_pk).isdigit():
+                    mapped_pk = scene_pk_map.get(int(raw_pk))
+                    if mapped_pk in ev_scene_pks:
+                        resolved_pk = mapped_pk
+                    elif int(raw_pk) in ev_scene_pks:
+                        resolved_pk = int(raw_pk)
+
+                if resolved_pk is None and old_skey:
+                    cand_pk = old_scene_key_to_new_pk.get((ev_model.backup_id, old_skey))
+                    if cand_pk is not None:
+                        resolved_pk = cand_pk
+                    elif old_skey.isdigit():
+                        mapped_pk = scene_pk_map.get(int(old_skey))
+                        if mapped_pk in ev_scene_pks:
+                            resolved_pk = mapped_pk
+
+                if resolved_pk is None:
+                    ch_id = str(h_copy.get("channel_id") or "")
+                    cands = scenes_by_chan_did.get(ch_id, [])
+                    if cands:
+                        f_sf = snowflake_int(h_copy.get("first_message_id"))
+                        matched = None
+                        if f_sf > 0:
+                            for sc in cands:
+                                s_sf = snowflake_int(sc.start_message_id)
+                                e_sf = snowflake_int(sc.end_message_id)
+                                if s_sf <= f_sf <= e_sf:
+                                    matched = sc
+                                    break
+                        resolved_pk = (matched or cands[0]).pk
+
+                if resolved_pk is not None:
+                    h_copy["scene_pk"] = int(resolved_pk)
+                    h_copy["scene_id"] = str(resolved_pk)
+                updated_hops.append(h_copy)
+            new_movements[str(cid_str)] = updated_hops
+        ev_model.character_movements = new_movements
+
+
+def _backfill_channel_indexed_kind(
+    session: Session,
+    created_channels: List[ChannelModel],
+    scene_kinds_by_chan: Dict[int, List[str]],
+    reparented_event_chan_pks: Set[int],
+    old_version: int,
+) -> None:
+    """Backfills ChannelModel.indexed_kind from SceneModel.kind or category config when missing pre-v8."""
+    if old_version >= 8:
+        return
+    chan_by_pk = {ch.pk: ch for ch in created_channels}
+    role_targets_by_backup: Dict[str, Tuple[Set[str], Set[str]]] = {}
+
+    for ch in created_channels:
+        if ch.type == "GuildCategory" or ch.indexed_kind is not None:
+            continue
+        b_id = ch.backup_id
+        if b_id not in role_targets_by_backup:
+            role_targets_by_backup[b_id] = get_category_role_targets(session, b_id)
+        event_targets, chatroom_targets = role_targets_by_backup[b_id]
+
+        parent = chan_by_pk.get(ch.parent_pk) if ch.parent_pk else None
+        if parent is not None and parent.type != "GuildCategory":
+            cat = chan_by_pk.get(parent.parent_pk) if parent.parent_pk else None
+        else:
+            cat = parent
+        if ch.pk in reparented_event_chan_pks:
+            fallback_kind = SceneKind.EVENT.value
+        else:
+            fallback_kind = resolve_category_desired_kind(cat, event_targets, chatroom_targets)
+
+        kinds = scene_kinds_by_chan.get(ch.pk, [])
+        if kinds:
+            uniq = list(dict.fromkeys(kinds))
+            if len(uniq) == 1:
+                ch.indexed_kind = uniq[0]
+            else:
+                non_matching = [k for k in uniq if k != fallback_kind]
+                ch.indexed_kind = non_matching[0] if non_matching else uniq[0]
+        else:
+            ch.indexed_kind = fallback_kind
 
 
 def extract_database_data(engine) -> Dict[str, List[Dict[str, Any]]]:
@@ -401,7 +637,7 @@ def _populate_backup_configs_and_rbac(
                     backup_model.server_id = prev_server_id
                 if not backup_model.server_name and prev_server_name:
                     backup_model.server_name = prev_server_name
-                if explicit_cfg_mode not in (StorageMode.FULL.value, StorageMode.BACKUPLESS.value):
+                if explicit_cfg_mode not in {m.value for m in StorageMode}:
                     backup_model.storage_mode = resolved_storage_modes[b_id]
 
         if not backup_model.path:
@@ -499,7 +735,7 @@ def populate_schema(
             explicit_mode = b.get("storage_mode")
             storage_mode = (
                 str(explicit_mode)
-                if explicit_mode in (StorageMode.FULL.value, StorageMode.BACKUPLESS.value)
+                if explicit_mode in {m.value for m in StorageMode}
                 else inferred_storage_mode
             )
             sync_status = b.get("sync_status") or SyncStatus.IDLE.value
@@ -520,6 +756,7 @@ def populate_schema(
                 log_file=bool(b["log_file"]) if b.get("log_file") is not None else True,
                 debug_files=bool(b["debug_files"]) if b.get("debug_files") is not None else False,
                 sync_status=str(sync_status),
+                active_sync_mode=str(b["active_sync_mode"]) if b.get("active_sync_mode") else None,
                 sync_started_at=parse_datetime(b.get("sync_started_at")),
                 last_synced_at=last_synced,
                 sync_error=b.get("sync_error"),
@@ -541,9 +778,15 @@ def populate_schema(
 
         all_chans = data.get("channels", [])
         categories = [c_row for c_row in all_chans if c_row.get("parent_pk") is None or c_row.get("type") == "GuildCategory"]
+        cat_old_pks = {c_row.get("pk") for c_row in categories if c_row.get("pk") is not None}
         other_chans = [c_row for c_row in all_chans if c_row not in categories]
-        text_chans = [c_row for c_row in other_chans if c_row.get("type") != "GuildPublicThread"]
-        threads = [c_row for c_row in other_chans if c_row.get("type") == "GuildPublicThread"]
+        text_chans = [
+            c_row
+            for c_row in other_chans
+            if c_row.get("parent_pk") in cat_old_pks and "Thread" not in str(c_row.get("type") or "")
+        ]
+        text_obj_ids = {id(c_row) for c_row in text_chans}
+        threads = [c_row for c_row in other_chans if id(c_row) not in text_obj_ids]
 
         for c_group in (categories, text_chans, threads):
             for c_row in c_group:
@@ -585,6 +828,8 @@ def populate_schema(
                     position=int(c_row.get("position", 0)),
                     path=str(c_row.get("path", "")),
                     is_deleted=bool(c_row.get("is_deleted", False)),
+                    indexed_kind=str(c_row["indexed_kind"]) if c_row.get("indexed_kind") else None,
+                    is_excluded_move=bool(c_row.get("is_excluded_move", False)),
                     message_count=c_row.get("message_count"),
                     last_message_id=str(c_row["last_message_id"]) if c_row.get("last_message_id") else None,
                     last_synced_at=inferred_chan_synced,
@@ -597,6 +842,18 @@ def populate_schema(
                 chan_by_backup_discord[(c_backup_id, d_id)] = chan.pk
                 created_channels.append(chan)
                 metrics["channels"] += 1
+
+        # 2a. Legacy events_category backfill (F1) before config name-to-ID promotion
+        reparented_chan_to_new_cat, reparented_event_chan_pks = _backfill_legacy_events_category(
+            session=session,
+            created_channels=created_channels,
+            chan_by_backup_discord=chan_by_backup_discord,
+            chan_pk_map=chan_pk_map,
+            resolved_storage_modes=resolved_storage_modes,
+            backup_id=backup_id,
+            backup_path=backup_path,
+            metrics=metrics,
+        )
 
         # 2b. Backup Category Configs & RBAC (Schema v7)
         cat_cfg_count, rbac_count = _populate_backup_configs_and_rbac(
@@ -886,6 +1143,7 @@ def populate_schema(
 
         # 8. Events
         event_pk_map: Dict[int, int] = {}
+        created_events: List[EventModel] = []
         for ev in data.get("events", []):
             old_pk = ev["pk"]
             ev_model = EventModel(
@@ -902,18 +1160,37 @@ def populate_schema(
             session.add(ev_model)
             session.flush()
             event_pk_map[old_pk] = ev_model.pk
+            created_events.append(ev_model)
             metrics["events"] += 1
 
-        # 9. Scenes & Participants (backfilling persisted message_count)
+        # 9. Scenes & Participants (backfilling persisted message_count & dropping scene_key)
         chan_pk_to_discord = {ch.pk: ch.discord_id for ch in created_channels}
+        chan_by_pk_lookup = {ch.pk: ch for ch in created_channels}
         scene_pk_map: Dict[int, int] = {}
         scene_part_counts_map: Dict[Tuple[int, int], int] = {}
+        old_scene_key_to_new_pk: Dict[Tuple[str, str], int] = {}
+        scenes_by_new_event_pk: Dict[int, List[SceneModel]] = {}
+        scene_kinds_by_chan: Dict[int, List[str]] = {}
 
         for s in data.get("scenes", []):
             old_pk = s["pk"]
             new_chan_pk = chan_pk_map.get(s["channel_pk"])
-            new_cat_pk = chan_pk_map.get(s["category_pk"])
-            if not new_chan_pk or not new_cat_pk:
+            if not new_chan_pk:
+                continue
+            new_cat_pk = reparented_chan_to_new_cat.get(new_chan_pk) or chan_pk_map.get(s.get("category_pk"))
+            if not new_cat_pk:
+                ch_obj = chan_by_pk_lookup.get(new_chan_pk)
+                p_obj = chan_by_pk_lookup.get(ch_obj.parent_pk) if (ch_obj is not None and ch_obj.parent_pk) else None
+                if p_obj is not None:
+                    if p_obj.type == "GuildCategory":
+                        new_cat_pk = p_obj.pk
+                    elif p_obj.parent_pk:
+                        new_cat_pk = p_obj.parent_pk
+                    else:
+                        new_cat_pk = p_obj.pk
+                elif ch_obj is not None:
+                    new_cat_pk = ch_obj.pk
+            if not new_cat_pk:
                 continue
 
             start_mid = str(s["start_message_id"])
@@ -943,14 +1220,16 @@ def populate_schema(
                 else:
                     scene_msg_count = 0
 
+            scene_kind_val = str(s.get("kind") or "scene")
+            new_ev_pk = event_pk_map.get(s.get("event_pk")) if s.get("event_pk") is not None else None
+
             scene = SceneModel(
                 backup_id=str(s["backup_id"]),
-                scene_key=str(s["scene_key"]),
                 channel_pk=new_chan_pk,
                 category_pk=new_cat_pk,
-                event_pk=event_pk_map.get(s.get("event_pk")) if s.get("event_pk") is not None else None,
+                event_pk=new_ev_pk,
                 custom_name=s.get("custom_name"),
-                kind=str(s.get("kind") or "scene"),
+                kind=scene_kind_val,
                 status=str(s["status"]),
                 start_message_id=start_mid,
                 end_message_id=end_mid,
@@ -967,7 +1246,27 @@ def populate_schema(
             session.add(scene)
             session.flush()
             scene_pk_map[old_pk] = scene.pk
+            if s.get("scene_key"):
+                old_scene_key_to_new_pk[(str(s["backup_id"]), str(s["scene_key"]))] = scene.pk
+            if new_ev_pk is not None:
+                scenes_by_new_event_pk.setdefault(new_ev_pk, []).append(scene)
+            scene_kinds_by_chan.setdefault(new_chan_pk, []).append(scene_kind_val)
             metrics["scenes"] += 1
+
+        _remap_event_character_movements(
+            created_events=created_events,
+            scenes_by_new_event_pk=scenes_by_new_event_pk,
+            scene_pk_map=scene_pk_map,
+            old_scene_key_to_new_pk=old_scene_key_to_new_pk,
+            chan_pk_to_discord=chan_pk_to_discord,
+        )
+        _backfill_channel_indexed_kind(
+            session=session,
+            created_channels=created_channels,
+            scene_kinds_by_chan=scene_kinds_by_chan,
+            reparented_event_chan_pks=reparented_event_chan_pks,
+            old_version=old_version,
+        )
 
         seen_parts: Set[Tuple[int, int]] = set()
         for p in data.get("scene_participants", []):
@@ -1105,7 +1404,7 @@ def upgrade_single_backup(
     reindex_scenes: bool = False,
 ) -> Dict[str, Any]:
     """
-    Upgrades a single backup database to CURRENT_SCHEMA_VERSION (v7).
+    Upgrades a single backup database to CURRENT_SCHEMA_VERSION (v8).
     Preserves all curated writers, characters, groups, overrides, scene decisions,
     and backup config/RBAC rows, populates skeletons.sqlite when Data/*.json exist,
     and rolls back both SQLite files on failure.

@@ -166,7 +166,7 @@ export const EventEditModal: React.FC<EventEditModalProps> = ({
 
                 return (
                   <div
-                    key={`${entry.scene_key || pk}`}
+                    key={`${pk || entry.id || entry.channel_id}`}
                     style={{
                       display: 'flex',
                       alignItems: 'center',

@@ -27,6 +27,9 @@ from db.models import (  # noqa: E402
     CURRENT_SCHEMA_VERSION,
     CharacterModel,
     CharacterNameModel,
+    FlaggedKind,
+    FlaggedMessageModel,
+    SceneIssueModel,
     WriterAliasModel,
     WriterModel,
 )
@@ -148,7 +151,7 @@ class TestAuditDatabaseIsolationAndFormatting(unittest.TestCase):
                     self.assertNotIn("audit_logs", tables)
                     version_row = conn.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
                     self.assertEqual(version_row[0], CURRENT_SCHEMA_VERSION)
-                    self.assertEqual(CURRENT_SCHEMA_VERSION, 7)
+                    self.assertEqual(CURRENT_SCHEMA_VERSION, 8)
                 finally:
                     conn.close()
             finally:
@@ -597,6 +600,106 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         r_global_bola = client.get(f"/api/admin/audit-logs?actor_user_id={UID_STRANGER}&status=denied")
         self.assertEqual(r_global_bola.status_code, 200)
         self.assertGreaterEqual(r_global_bola.json()["total"], 1)
+
+    def test_phase6_maintenance_and_manual_delete_rbac_and_audit(self):
+        client = _make_test_client(server.app)
+        now_utc = datetime.now(timezone.utc)
+
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=self.backup_dir.as_posix()) as session:
+            iss_1 = SceneIssueModel(
+                backup_id=TEST_BACKUP_ID,
+                kind="manual",
+                reason="manual",
+                candidate_message_id="77001",
+                created_at=now_utc,
+            )
+            iss_2 = SceneIssueModel(
+                backup_id=TEST_BACKUP_ID,
+                kind="manual",
+                reason="manual",
+                candidate_message_id="77002",
+                created_at=now_utc,
+            )
+            fm_1 = FlaggedMessageModel(
+                backup_id=TEST_BACKUP_ID,
+                message_id="880000000000077001",
+                kind=FlaggedKind.MANUAL.value,
+                content="Manual flagged 1",
+                author={"id": UID_PARTICIPANT, "name": "Part"},
+                flagged_at=now_utc,
+            )
+            fm_2 = FlaggedMessageModel(
+                backup_id=TEST_BACKUP_ID,
+                message_id="880000000000077002",
+                kind=FlaggedKind.MANUAL.value,
+                content="Manual flagged 2",
+                author={"id": UID_PARTICIPANT, "name": "Part"},
+                flagged_at=now_utc,
+            )
+            session.add_all([iss_1, iss_2, fm_1, fm_2])
+            session.commit()
+            iss1_pk, iss2_pk = iss_1.pk, iss_2.pk
+
+        # 1. Viewer & Participant rejected (403) on ALL 5 Phase 6 endpoints
+        for uid, jti, csrf in (
+            (UID_VIEWER, "j-v6", "c-v6"),
+            (UID_PARTICIPANT, "j-p6", "c-p6"),
+        ):
+            client.cookies.clear()
+            client.cookies.update(_session_cookie(uid, guilds=[{"id": TEST_GUILD_ID}], jti=jti, csrf=csrf))
+            hdr = {"X-CSRF-Token": csrf}
+            self.assertEqual(client.delete(f"/api/backups/{TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr).status_code, 403)
+            self.assertEqual(client.delete(f"/api/backups/{TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr).status_code, 403)
+            self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr).status_code, 403)
+            self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr).status_code, 403)
+            self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr).status_code, 403)
+
+        # 2. Curator allowed (200) on single DELETEs, rejected (403) on /maintenance/* endpoints
+        client.cookies.clear()
+        client.cookies.update(_session_cookie(UID_CURATOR, guilds=[{"id": TEST_GUILD_ID}], jti="j-c6", csrf="c-c6"))
+        hdr_cur = {"X-CSRF-Token": "c-c6"}
+        self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_cur).status_code, 403)
+        self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_cur).status_code, 403)
+        self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_cur).status_code, 403)
+
+        r_cur_iss = client.delete(f"/api/backups/{TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr_cur)
+        self.assertEqual(r_cur_iss.status_code, 200)
+        r_cur_fm = client.delete(f"/api/backups/{TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr_cur)
+        self.assertEqual(r_cur_fm.status_code, 200)
+
+        # 3. ServerAdmin allowed (200) on /maintenance/* and single DELETEs
+        client.cookies.clear()
+        client.cookies.update(_session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-a6", csrf="c-a6"))
+        hdr_adm = {"X-CSRF-Token": "c-a6"}
+        r_clr_iss = client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_adm)
+        self.assertEqual(r_clr_iss.status_code, 200)
+        self.assertEqual(r_clr_iss.json(), {"deleted": 1})
+
+        r_clr_fm = client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_adm)
+        self.assertEqual(r_clr_fm.status_code, 200)
+        self.assertEqual(r_clr_fm.json(), {"deleted": 1})
+
+        r_prune = client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_adm)
+        self.assertEqual(r_prune.status_code, 200)
+        self.assertEqual(r_prune.json()["pruned_characters"], 1)
+
+        # Verify audit log recorded denials + all 5 Phase 6 actions
+        with audit_db_session(self.backup_dir.as_posix()) as a_sess:
+            actions = {row.action for row in a_sess.query(AuditLog).all()}
+            self.assertIn("rbac.denied", actions)
+            self.assertIn("scene_issue.delete", actions)
+            self.assertIn("flagged_message.delete", actions)
+            self.assertIn("scene_issue.clear_unresolved_manual", actions)
+            self.assertIn("flagged_message.clear_unresolved_manual", actions)
+            self.assertIn("character.prune_unused", actions)
+
+            # Curator's single issue delete captured before/after snapshot
+            del_row = a_sess.query(AuditLog).filter_by(action="scene_issue.delete", target_id=str(iss1_pk)).one()
+            self.assertEqual(json.loads(del_row.before_json)["candidate_message_id"], "77001")
+            self.assertTrue(json.loads(del_row.after_json)["deleted"])
+            # iss2 was deleted in bulk clear
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=self.backup_dir.as_posix()) as sess_chk:
+                self.assertIsNone(sess_chk.query(SceneIssueModel).filter_by(pk=iss2_pk).first())
 
 
 if __name__ == "__main__":

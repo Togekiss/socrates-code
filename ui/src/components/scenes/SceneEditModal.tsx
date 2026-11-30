@@ -9,7 +9,7 @@ interface SceneEditModalProps {
   backupId: string;
   scene: Scene | ChatSession;
   onClose: () => void;
-  onUpdated: (updated?: { pk: number; scene_key: string; custom_name?: string | null }) => void;
+  onUpdated: (updated?: { pk: number; scene_pk: number; custom_name?: string | null }) => void;
 }
 
 export const SceneEditModal: React.FC<SceneEditModalProps> = ({
@@ -23,8 +23,8 @@ export const SceneEditModal: React.FC<SceneEditModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const sceneIdentifier =
-    scene.scene_pk ?? scene.pk ?? scene.scene_key ?? scene.id;
+  const sceneIdentifier = scene.scene_pk ?? scene.pk ?? scene.id;
+  const sceneDisplayPk = scene.scene_pk ?? scene.pk ?? scene.id;
   const isSession = scene.kind === 'session';
   const itemType = isSession ? 'session' : 'scene';
   const itemTypeCapital = isSession ? 'Session' : 'Scene';
@@ -55,7 +55,7 @@ export const SceneEditModal: React.FC<SceneEditModalProps> = ({
       });
       onUpdated({
         pk: res.pk,
-        scene_key: res.scene_key || scene.scene_key,
+        scene_pk: res.scene_pk ?? res.pk,
         custom_name: cleanName,
       });
       onClose();
@@ -75,7 +75,7 @@ export const SceneEditModal: React.FC<SceneEditModalProps> = ({
       });
       onUpdated({
         pk: res.pk,
-        scene_key: res.scene_key || scene.scene_key,
+        scene_pk: res.scene_pk ?? res.pk,
         custom_name: null,
       });
       onClose();
@@ -95,7 +95,7 @@ export const SceneEditModal: React.FC<SceneEditModalProps> = ({
       <div className="flex-col gap-lg">
         <div className="text-secondary text-sm">
           {channelDisplay} {scene.thread_name ? `(${scene.thread_name})` : ''} •{' '}
-          <span className="font-mono">{scene.scene_key}</span>
+          <span className="font-mono">#{sceneDisplayPk}</span>
         </div>
 
         {error && (

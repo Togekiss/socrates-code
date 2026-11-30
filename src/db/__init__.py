@@ -77,6 +77,8 @@ from .status_service import (
     update_step_status,
     fail_running_steps,
     sync_channels_to_db,
+    get_active_sync_mode,
+    set_active_sync_mode,
 )
 
 
@@ -146,4 +148,6 @@ __all__ = [
     "export_backup_info_snapshot",
     "export_character_list_snapshot",
     "sync_channels_to_db",
+    "get_active_sync_mode",
+    "set_active_sync_mode",
 ]

@@ -150,7 +150,7 @@ export const EventCard: React.FC<EventCardProps> = ({
 
   const renderChannelRow = (entry: EventChannelEntry, isThread: boolean = false) => {
     const entryPk = entry.scene_pk ?? entry.pk ?? 0;
-    const rowKey = entry.scene_key || `${entryPk}`;
+    const rowKey = `${entryPk || entry.id || entry.channel_id}`;
     const isExpanded = expandedRowKey === rowKey;
     const rowParticipants = entry.participants || [];
 
@@ -408,7 +408,7 @@ export const EventCard: React.FC<EventCardProps> = ({
       {/* Event Channels & Indented Threads: 1 channel per full-width row */}
       <div className="event-channels-list">
         {(event.channels || []).map(ch => (
-          <React.Fragment key={ch.scene_key || ch.scene_pk}>
+          <React.Fragment key={ch.scene_pk ?? ch.pk ?? ch.id ?? ch.channel_id}>
             {renderChannelRow(ch, false)}
             {(ch.threads || []).map(th => renderChannelRow(th, true))}
           </React.Fragment>

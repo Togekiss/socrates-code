@@ -45,7 +45,7 @@ def _resolve_storage_mode_from_config(backup_path: Optional[str]) -> str:
         try:
             cfg = t.load_from_json(cfg_file.as_posix())
             mode = (cfg.get("admin", {}) or {}).get("storageMode") or cfg.get("storageMode")
-            if mode in (StorageMode.BACKUPLESS.value, StorageMode.FULL.value):
+            if mode in {m.value for m in StorageMode}:
                 return str(mode)
         except Exception:
             pass
@@ -304,6 +304,7 @@ def save_backup_state(
                 backup.sync_status = SyncStatus.FAILED.value
             else:
                 backup.sync_status = SyncStatus.IDLE.value
+                backup.active_sync_mode = None
                 backup.sync_error = None
                 if not backup.last_synced_at:
                     backup.last_synced_at = datetime.now(timezone.utc)
@@ -409,12 +410,16 @@ def update_step_status(
                 incoming_err = str(error) if error else "Process failed"
                 if not (backup.sync_error and incoming_err.startswith("Process exited with code")):
                     backup.sync_error = incoming_err
+                if error and "canceled by user" in str(error).lower():
+                    backup.active_sync_mode = None
             elif status_val == Status.SUCCESS.value:
                 backup.sync_status = SyncStatus.IDLE.value
+                backup.active_sync_mode = None
                 backup.last_synced_at = now_utc
                 backup.sync_error = None
             elif status_val == Status.PENDING.value:
                 backup.sync_status = SyncStatus.IDLE.value
+                backup.active_sync_mode = None
                 backup.sync_error = None
 
             session.commit()
@@ -438,6 +443,7 @@ def fail_running_steps(
     error: Optional[str] = None,
     write_snapshot: bool = True,
     snapshot_target_path: Optional[str] = None,
+    clear_active_sync_mode: Optional[bool] = None,
 ) -> None:
     """Marks BackupModel.sync_status as failed and updates any running synthetic steps."""
     require_db(backup_path, backup_id=backup_id)
@@ -464,6 +470,13 @@ def fail_running_steps(
             incoming_err = str(error) if error else "Process failed"
             if not (backup.sync_error and incoming_err.startswith("Process exited with code")):
                 backup.sync_error = incoming_err
+            should_clear_mode = (
+                bool(clear_active_sync_mode)
+                if clear_active_sync_mode is not None
+                else ("canceled by user" in incoming_err.lower())
+            )
+            if should_clear_mode:
+                backup.active_sync_mode = None
             session.commit()
 
             if write_snapshot:
@@ -547,7 +560,7 @@ def update_backup_storage_mode(
     storage_mode: str,
 ) -> None:
     """Updates BackupModel.storage_mode in SQLite when the database exists."""
-    if storage_mode not in (StorageMode.BACKUPLESS.value, StorageMode.FULL.value):
+    if storage_mode not in {m.value for m in StorageMode}:
         return
     if not backup_path or not has_db(backup_path, backup_id=backup_id):
         return
@@ -559,3 +572,51 @@ def update_backup_storage_mode(
                 session.commit()
     except Exception as e:
         t.log("debug", f"Failed to update storage_mode in SQLite: {e}")
+
+
+VALID_ACTIVE_SYNC_MODES = frozenset({"incremental", "refresh_discord", "archive"})
+
+
+def get_active_sync_mode(
+    backup_id: str,
+    backup_path: Optional[str] = None,
+) -> Optional[str]:
+    """Returns BackupModel.active_sync_mode from SQLite, or None if unset/unavailable."""
+    if not has_db(backup_path or "", backup_id=backup_id):
+        return None
+    try:
+        with db_session(backup_id=backup_id, backup_path=backup_path) as session:
+            row = (
+                session.query(BackupModel.active_sync_mode)
+                .filter(BackupModel.backup_id == str(backup_id))
+                .first()
+            )
+            return str(row[0]) if (row and row[0]) else None
+    except Exception:
+        return None
+
+
+def set_active_sync_mode(
+    backup_id: str,
+    backup_path: Optional[str],
+    mode: Optional[str],
+) -> Optional[str]:
+    """Sets or clears BackupModel.active_sync_mode in SQLite."""
+    cleaned = str(mode).strip() if mode is not None and str(mode).strip() else None
+    if cleaned is not None and cleaned not in VALID_ACTIVE_SYNC_MODES:
+        raise ValueError(
+            f"Invalid active_sync_mode '{mode}'. Must be one of {sorted(VALID_ACTIVE_SYNC_MODES)} or None."
+        )
+    if not has_db(backup_path or "", backup_id=backup_id):
+        return None
+    with db_session(backup_id=backup_id, backup_path=backup_path) as session:
+        backup = (
+            session.query(BackupModel)
+            .filter(BackupModel.backup_id == str(backup_id))
+            .first()
+        )
+        if backup is None:
+            return None
+        backup.active_sync_mode = cleaned
+        session.commit()
+        return backup.active_sync_mode

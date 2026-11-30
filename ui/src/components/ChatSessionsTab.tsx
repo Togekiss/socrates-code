@@ -307,11 +307,12 @@ export const ChatSessionsTab = ({
             onClose={() => setEditingSession(null)}
             onUpdated={updated => {
               if (updated) {
+                const updatedPk = updated.scene_pk ?? updated.pk;
                 setSessions(prev =>
                   prev.map(s =>
-                    s.scene_key === updated.scene_key ||
-                    s.id === updated.scene_key ||
-                    (updated.pk && (s.pk === updated.pk || s.scene_pk === updated.pk))
+                    s.pk === updatedPk ||
+                    s.scene_pk === updatedPk ||
+                    String(s.id) === String(updatedPk)
                       ? { ...s, custom_name: updated.custom_name }
                       : s
                   )
@@ -345,7 +346,7 @@ export const ChatSessionsTab = ({
         <div className="flex-col gap-sm">
           {sessions.map(session => (
             <SessionCard
-              key={session.pk ?? session.scene_pk ?? session.scene_key ?? session.id}
+              key={session.pk ?? session.scene_pk ?? session.id}
               session={session}
               allCharacters={allCharacters}
               charactersFilter={charactersFilter}

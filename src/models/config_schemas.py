@@ -7,10 +7,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from utils.path_safety import (
     SAFE_BACKUP_RELPATH_RE,
+    strip_category_prefix,
     validate_backup_id,
     validate_channel_ids,
     validate_snowflake,
@@ -60,7 +61,29 @@ class AdminConfigSchema(BaseModel):
     serverName: Optional[str] = Field(default=None, max_length=200)
     backupName: Optional[str] = Field(default=None, max_length=200)
     path: Optional[str] = Field(default=None, max_length=200)
-    storageMode: Optional[Literal["backupless", "full"]] = None
+    storageMode: Optional[Literal["backupless", "full", "offline"]] = None
+
+    @model_validator(mode="after")
+    def _validate_category_role_mutual_exclusion(self) -> "AdminConfigSchema":
+        chatrooms = self.chatroomCategories or []
+        events = self.eventCategories or []
+        if not chatrooms or not events:
+            return self
+        chatroom_norm = {
+            strip_category_prefix(ref).lower()
+            for ref in chatrooms
+            if strip_category_prefix(ref)
+        }
+        overlap = [
+            str(ref).strip()
+            for ref in events
+            if strip_category_prefix(ref) and strip_category_prefix(ref).lower() in chatroom_norm
+        ]
+        if overlap:
+            raise ValueError(
+                f"Categories cannot appear in both chatroomCategories and eventCategories: {', '.join(overlap)}"
+            )
+        return self
 
     @field_validator("verbosity")
     @classmethod
@@ -179,7 +202,7 @@ class _BaseConfigSchema(BaseModel):
     export_formats: Optional[List[str]] = None
     timezone: Optional[str] = Field(default=None, max_length=100)
     SceneBreakThreshold: Optional[int] = Field(default=None, ge=1, le=100000)
-    storageMode: Optional[Literal["backupless", "full"]] = None
+    storageMode: Optional[Literal["backupless", "full", "offline"]] = None
     admin: Optional[AdminConfigSchema] = None
     user: Optional[UserConfigSchema] = None
     steps: Optional[Dict[str, StepConfigSchema]] = None
@@ -204,12 +227,37 @@ class _BaseConfigSchema(BaseModel):
         return v
 
 
+class ImportOptionsSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_backup_id: str
+    import_characters: bool = False
+    import_writers: bool = False
+    import_curation: bool = False
+    import_rbac: bool = False
+
+    @field_validator("source_backup_id")
+    @classmethod
+    def _validate_source_backup_id(cls, v: str) -> str:
+        return validate_backup_id(v)
+
+    @model_validator(mode="after")
+    def _validate_curation_requires_characters(self) -> "ImportOptionsSchema":
+        if self.import_curation and not self.import_characters:
+            raise ValueError("import_characters must be True when import_curation is True.")
+        return self
+
+
+ImportOptions = ImportOptionsSchema
+
+
 class BackupConfigSchema(_BaseConfigSchema):
     model_config = ConfigDict(extra="forbid")
 
     backup_id: Optional[str] = None
     backup_name: Optional[str] = Field(default=None, max_length=200)
     rbac: Optional[RbacConfigSchema] = None
+    import_options: Optional[ImportOptionsSchema] = None
 
     @field_validator("backup_id")
     @classmethod

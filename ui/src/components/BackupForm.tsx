@@ -1,59 +1,114 @@
-import { useState, useEffect } from 'react';
-import { api } from '../api';
-import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { api, getErrorMessage } from '../api';
+import { ChevronDown, ChevronRight, Info, Loader2 } from 'lucide-react';
 import { BackupCategorySelector } from './BackupCategorySelector';
 import { BackupFormModal, BackupStorageModeModalSection } from './BackupFormModal';
-import type { BackupConfig, GlobalConfig, StorageMode } from '../types';
+import { ArchiveBackupModal } from './ArchiveBackupModal';
+import type {
+  ArchiveBackupResponse,
+  BackupCategory,
+  BackupConfig,
+  BackupInfo,
+  GlobalConfig,
+  ImportOptions,
+  StorageMode,
+  SyncStatus,
+} from '../types';
+import { buildKnownCategories, isCategoryRefInList } from '../utils/categories';
+import { ROLE_LEVELS } from '../utils/rbac';
 
 export const BackupForm = ({
   backupId,
   initialConfig,
   globalConfig,
-  hasDataFiles = false,
+  backupCategories,
+  sameServerBackups = [],
+  syncStatus,
+  roleLevel,
   onStart,
   onCancel,
   onSave,
+  onArchived,
   isModal = false,
 }: {
   backupId: string;
   initialConfig: BackupConfig | null;
   globalConfig: GlobalConfig | null;
-  hasDataFiles?: boolean;
+  backupCategories?: BackupCategory[];
+  sameServerBackups?: BackupInfo[];
+  syncStatus?: SyncStatus;
+  roleLevel?: number;
   onStart?: (backupId?: string) => void;
   onCancel: () => void;
   onSave?: (savedConfig: BackupConfig) => void;
+  onArchived?: (res: ArchiveBackupResponse) => void;
   isModal?: boolean;
 }) => {
+  const isNew = backupId === 'New Backup';
+
   const [config, setConfig] = useState<BackupConfig | null>(() => {
     const cfg = initialConfig || globalConfig;
-    if (cfg && cfg.admin && !cfg.admin.backupName) {
-      return { ...cfg, admin: { ...cfg.admin, backupName: cfg.admin.serverName } };
+    if (cfg && cfg.admin) {
+      const normalizedMode: StorageMode =
+        isNew && cfg.admin.storageMode === 'offline'
+          ? 'backupless'
+          : (cfg.admin.storageMode as StorageMode) || 'backupless';
+      return {
+        ...cfg,
+        admin: {
+          ...cfg.admin,
+          backupName: cfg.admin.backupName || cfg.admin.serverName,
+          storageMode: normalizedMode,
+        },
+      };
     }
     return cfg;
   });
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showExtra, setShowExtra] = useState(false);
-  const [showConvertWarning, setShowConvertWarning] = useState(false);
-  const [confirmModeConversion, setConfirmModeConversion] = useState(false);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
   const [serverCategories, setServerCategories] = useState<{ id: string; name: string }[] | null>(null);
   const [loadingCategories, setLoadingCategories] = useState(true);
   const [categoriesError, setCategoriesError] = useState<string | null>(null);
-  const [matchBackupName, setMatchBackupName] = useState(backupId === 'New Backup');
+  const [matchBackupName, setMatchBackupName] = useState(isNew);
   const [allPaths, setAllPaths] = useState<string[]>([]);
   const [pathConflict, setPathConflict] = useState(false);
 
+  // Selective Import state (New Backup only)
+  const [importSourceId, setImportSourceId] = useState<string>('');
+  const [importCharacters, setImportCharacters] = useState<boolean>(false);
+  const [importWriters, setImportWriters] = useState<boolean>(false);
+  const [importCuration, setImportCuration] = useState<boolean>(false);
+  const [importRbac, setImportRbac] = useState<boolean>(false);
+
   useEffect(() => {
     if (initialConfig) {
-      const cfg = { ...initialConfig };
-      if (cfg && cfg.admin && !cfg.admin.backupName) {
-        cfg.admin = { ...cfg.admin, backupName: cfg.admin.serverName };
+      const cfg: BackupConfig = { ...initialConfig };
+      if (cfg.admin) {
+        const normalizedMode: StorageMode =
+          isNew && cfg.admin.storageMode === 'offline'
+            ? 'backupless'
+            : (cfg.admin.storageMode as StorageMode) || 'backupless';
+        cfg.admin = {
+          ...cfg.admin,
+          backupName: cfg.admin.backupName || cfg.admin.serverName,
+          storageMode: normalizedMode,
+        };
       }
       setConfig(cfg);
-      setShowConvertWarning(false);
-      setConfirmModeConversion(false);
+      setShowArchiveModal(false);
+      setSaveError(null);
     }
-  }, [initialConfig]);
+  }, [initialConfig, isNew]);
+
+  useEffect(() => {
+    setImportSourceId('');
+    setImportCharacters(false);
+    setImportWriters(false);
+    setImportCuration(false);
+    setImportRbac(false);
+  }, [backupId, initialConfig?.admin?.serverId]);
 
   useEffect(() => {
     api.getAllBackupPaths().then(res => setAllPaths(res.filter(Boolean))).catch(console.error);
@@ -161,6 +216,19 @@ export const BackupForm = ({
     });
   }, [serverCategories, initialConfig]);
 
+  const knownCategories = useMemo(
+    () => buildKnownCategories(serverCategories, backupCategories),
+    [serverCategories, backupCategories]
+  );
+
+  const currentStorageMode: StorageMode =
+    admin.storageMode === 'full'
+      ? 'full'
+      : admin.storageMode === 'offline' && !isNew
+      ? 'offline'
+      : 'backupless';
+  const isOffline = currentStorageMode === 'offline';
+
   const handleSaveOnly = async () => {
     if (!config) return;
     setIsSaving(true);
@@ -171,7 +239,7 @@ export const BackupForm = ({
       else onCancel();
     } catch (err: unknown) {
       console.error('Failed to save config:', err);
-      setSaveError(err instanceof Error ? err.message : 'Failed to save configuration');
+      setSaveError(getErrorMessage(err, 'Failed to save configuration'));
     } finally {
       setIsSaving(false);
     }
@@ -182,25 +250,43 @@ export const BackupForm = ({
     setIsSaving(true);
     setSaveError(null);
     try {
-      if (backupId === 'New Backup') {
-        const created = await api.createNewBackup(config);
+      if (isNew) {
+        const hasSelectedImport =
+          Boolean(importSourceId) &&
+          (importCharacters || importWriters || importCuration || importRbac);
+        const importOptions: ImportOptions | undefined = hasSelectedImport
+          ? {
+              source_backup_id: importSourceId,
+              import_characters: importCuration ? true : importCharacters,
+              import_writers: importWriters,
+              import_curation: importCuration,
+              import_rbac: importRbac,
+            }
+          : undefined;
+        const created = await api.createNewBackup(config, importOptions);
         if (onStart) onStart(created?.backup_id);
         return;
-      } else if (isModal && confirmModeConversion) {
-        const currentMode: StorageMode = admin.storageMode === 'full' ? 'full' : 'backupless';
-        const targetMode: StorageMode = currentMode === 'full' ? 'backupless' : 'full';
-        const convertedConfig: BackupConfig = {
-          ...config,
-          admin: { ...admin, storageMode: targetMode },
-        };
-        await api.syncBackup(backupId, { mode: 'rescan_discord', config: convertedConfig });
-      } else {
-        await api.syncBackup(backupId, { mode: 'incremental', config });
       }
+      await api.syncBackup(backupId, { mode: 'incremental', config });
       if (onStart) onStart();
     } catch (err: unknown) {
       console.error('Failed to start backup:', err);
-      setSaveError(err instanceof Error ? err.message : 'Failed to start backup');
+      setSaveError(getErrorMessage(err, 'Failed to start backup'));
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveAndReindex = async () => {
+    if (!config || isNew) return;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await api.updateBackupConfig(backupId, config);
+      await api.reindexBackup(backupId, { rescan_json: false });
+      if (onStart) onStart();
+    } catch (err: unknown) {
+      console.error('Failed to save config and start offline re-index:', err);
+      setSaveError(getErrorMessage(err, 'Failed to save configuration and re-index'));
       setIsSaving(false);
     }
   };
@@ -231,8 +317,24 @@ export const BackupForm = ({
 
   const addChatroomCategory = (value: string) => {
     const val = value.trim();
-    if (val && !chatroomCategoriesList.includes(val)) {
+    if (!val) return;
+    if (isCategoryRefInList(val, eventCategoriesList, knownCategories)) {
+      setSaveError('A category cannot belong to both Chatroom Categories and Event Categories.');
+      return;
+    }
+    setSaveError(null);
+    if (!isCategoryRefInList(val, chatroomCategoriesList, knownCategories)) {
       const newChatList = [...chatroomCategoriesList, val];
+      if (isOffline) {
+        setConfig({
+          ...config,
+          admin: {
+            ...admin,
+            chatroomCategories: newChatList,
+          },
+        });
+        return;
+      }
       const newIgnore = (admin.categoriesToIgnore || []).filter((c: string) => c !== val);
       const newKeep =
         isKeepMode && !(admin.categoriesToKeep || []).includes(val)
@@ -259,8 +361,24 @@ export const BackupForm = ({
 
   const addEventCategory = (value: string) => {
     const val = value.trim();
-    if (val && !eventCategoriesList.includes(val)) {
+    if (!val) return;
+    if (isCategoryRefInList(val, chatroomCategoriesList, knownCategories)) {
+      setSaveError('A category cannot belong to both Chatroom Categories and Event Categories.');
+      return;
+    }
+    setSaveError(null);
+    if (!isCategoryRefInList(val, eventCategoriesList, knownCategories)) {
       const newEventList = [...eventCategoriesList, val];
+      if (isOffline) {
+        setConfig({
+          ...config,
+          admin: {
+            ...admin,
+            eventCategories: newEventList,
+          },
+        });
+        return;
+      }
       const newIgnore = (admin.categoriesToIgnore || []).filter((c: string) => c !== val);
       const baseKeep = admin.categoriesToKeep || [];
       const nextKeep = isKeepMode
@@ -305,6 +423,12 @@ export const BackupForm = ({
     borderRadius: 'var(--radius-sm)',
     fontSize: '0.875rem',
   };
+
+  const canArchive =
+    !isNew &&
+    !isOffline &&
+    (roleLevel === undefined || roleLevel >= ROLE_LEVELS.server_admin);
+  const isSyncLocked = syncStatus === 'syncing' || syncStatus === 'paused';
 
   const formFields = (
     <>
@@ -351,23 +475,16 @@ export const BackupForm = ({
         )}
       </div>
 
-      {isModal ? (
+      {!isNew ? (
         <BackupStorageModeModalSection
-          currentMode={admin.storageMode === 'full' ? 'full' : 'backupless'}
-          hasDataFiles={hasDataFiles}
-          showConvertWarning={showConvertWarning}
-          confirmModeConversion={confirmModeConversion}
-          onToggleConvertWarning={() => {
-            setShowConvertWarning(prev => {
-              if (prev) setConfirmModeConversion(false);
-              return !prev;
-            });
-          }}
-          onConfirmChange={setConfirmModeConversion}
+          currentMode={currentStorageMode}
+          canArchive={canArchive}
+          isSyncLocked={isSyncLocked}
+          onOpenArchiveModal={() => setShowArchiveModal(true)}
         />
       ) : (
-        <div>
-          <label style={{ display: 'block', marginBottom: '0.35rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+        <div className="flex-col gap-xs">
+          <label style={{ display: 'block', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
             Storage Mode
           </label>
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
@@ -375,7 +492,7 @@ export const BackupForm = ({
               <input
                 type="radio"
                 name={`storageMode_${backupId}`}
-                checked={(admin.storageMode || 'backupless') === 'backupless'}
+                checked={currentStorageMode === 'backupless'}
                 onChange={() =>
                   setConfig({
                     ...config,
@@ -391,7 +508,7 @@ export const BackupForm = ({
               <input
                 type="radio"
                 name={`storageMode_${backupId}`}
-                checked={admin.storageMode === 'full'}
+                checked={currentStorageMode === 'full'}
                 onChange={() =>
                   setConfig({
                     ...config,
@@ -404,11 +521,169 @@ export const BackupForm = ({
               </span>
             </label>
           </div>
+          <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+            Storage mode (Backupless vs. Full Backup) is permanent once created (only one-way Archive Backup to Offline mode is supported later).
+          </span>
+        </div>
+      )}
+
+      {isNew && sameServerBackups.length > 0 && (
+        <div
+          className="flex-col gap-sm"
+          style={{
+            padding: '0.9rem 1rem',
+            background: 'var(--bg-tertiary)',
+            border: '1px solid var(--border-color)',
+            borderRadius: 'var(--radius-sm)',
+          }}
+        >
+          <div className="flex-col gap-xs">
+            <label
+              htmlFor="new-backup-import-source"
+              style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: 600 }}
+            >
+              Import from existing backup
+            </label>
+            <select
+              id="new-backup-import-source"
+              value={importSourceId}
+              onChange={e => setImportSourceId(e.target.value)}
+              style={inputStyle}
+            >
+              <option value="">-- Do not import (start fresh) --</option>
+              {sameServerBackups.map(b => {
+                const bid = String(b.backup_id || b.id || '');
+                const label = b.backup_name || b.name || b.server_name || bid;
+                return (
+                  <option key={bid} value={bid}>
+                    {label} (ID: {bid})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          {importSourceId && (
+            <>
+              <div className="flex-col gap-xs" style={{ marginTop: '0.25rem' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    cursor: importCuration ? 'not-allowed' : 'pointer',
+                    fontSize: '0.875rem',
+                    opacity: importCuration ? 0.85 : 1,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={importCuration ? true : importCharacters}
+                    disabled={importCuration}
+                    onChange={e => setImportCharacters(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Characters &amp; Groups</strong>{' '}
+                    {importCuration && (
+                      <span className="text-muted">(required &amp; locked when importing Curation)</span>
+                    )}
+                  </span>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    cursor: 'pointer',
+                    fontSize: '0.875rem',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={importWriters}
+                    onChange={e => setImportWriters(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Writers</strong>
+                  </span>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    cursor: 'pointer',
+                    fontSize: '0.875rem',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={importCuration}
+                    onChange={e => {
+                      const checked = e.target.checked;
+                      setImportCuration(checked);
+                      if (checked) {
+                        setImportCharacters(true);
+                      }
+                    }}
+                  />
+                  <span>
+                    <strong>Curation</strong>{' '}
+                    <span className="text-muted">
+                      (resolved/manual issues, flagged messages, custom scene/event names)
+                    </span>
+                  </span>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    cursor: 'pointer',
+                    fontSize: '0.875rem',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={importRbac}
+                    onChange={e => setImportRbac(e.target.checked)}
+                  />
+                  <span>
+                    <strong>RBAC rules</strong>
+                  </span>
+                </label>
+              </div>
+
+              {!importCharacters && !importWriters && !importCuration && !importRbac && (
+                <div className="text-muted" style={{ fontSize: '0.8rem' }}>
+                  Select at least one dataset above to import from the chosen backup.
+                </div>
+              )}
+
+              <div
+                className="banner-info mb-0 flex-row items-start gap-xs"
+                style={{ padding: '0.65rem 0.85rem', fontSize: '0.8rem', lineHeight: 1.45 }}
+              >
+                <Info size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong>Fresh Sync &amp; Reconciliation:</strong> Channel records and{' '}
+                  <code>skeletons.sqlite</code> are <strong>NOT</strong> cloned from the source backup.
+                  A fresh Discord sync will run using your selected categories above and reconcile
+                  imported curation against synced messages; items in excluded or deleted channels (or
+                  incompatible category roles) are automatically skipped.
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
 
       <BackupCategorySelector
         backupId={backupId}
+        isOffline={isOffline}
         isKeepMode={isKeepMode}
         toggleKeepMode={toggleKeepMode}
         categoriesList={categoriesList}
@@ -421,6 +696,7 @@ export const BackupForm = ({
         addEventCategory={addEventCategory}
         removeEventCategory={removeEventCategory}
         serverCategories={serverCategories}
+        backupCategories={backupCategories}
         loadingCategories={loadingCategories}
         categoriesError={categoriesError}
       />
@@ -466,16 +742,38 @@ export const BackupForm = ({
   );
 
   if (isModal) {
+    if (showArchiveModal && (currentStorageMode === 'full' || currentStorageMode === 'backupless')) {
+      return (
+        <ArchiveBackupModal
+          backupId={backupId}
+          backupName={(admin.backupName as string) || (admin.serverName as string) || backupId}
+          currentMode={currentStorageMode}
+          onClose={() => setShowArchiveModal(false)}
+          onArchived={res => {
+            setShowArchiveModal(false);
+            if (res.status === 'started') {
+              onStart?.();
+            } else if (onArchived) {
+              onArchived(res);
+            } else {
+              onCancel();
+            }
+          }}
+        />
+      );
+    }
+
     return (
       <BackupFormModal
         backupId={backupId}
         admin={admin}
         isSaving={isSaving}
         saveError={saveError}
-        disableSaveOnly={confirmModeConversion}
+        isOffline={isOffline}
         onCancel={onCancel}
         handleSaveOnly={handleSaveOnly}
         handleSaveAndRun={handleSaveAndRun}
+        handleSaveAndReindex={handleSaveAndReindex}
       >
         {formFields}
       </BackupFormModal>

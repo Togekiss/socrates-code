@@ -93,7 +93,7 @@ export const SceneMergeSection: React.FC<SceneMergeSectionProps> = ({
     ? `This is the first ${itemType} in this channel.`
     : !prevInfo.can_merge
     ? prevInfo.disabled_reason || `Cannot merge with previous ${itemType}.`
-    : `Merge with ${prevInfo.scene_key}${prevInfo.custom_name ? ` ("${prevInfo.custom_name}")` : ''}`;
+    : `Merge with ${prevInfo.scene_pk != null ? `#${prevInfo.scene_pk}` : `previous ${itemType}`}${prevInfo.custom_name ? ` ("${prevInfo.custom_name}")` : ''}`;
 
   const nextTooltip = loading
     ? 'Checking neighbors...'
@@ -101,7 +101,7 @@ export const SceneMergeSection: React.FC<SceneMergeSectionProps> = ({
     ? `This is the last ${itemType} in this channel.`
     : !nextInfo.can_merge
     ? nextInfo.disabled_reason || `Cannot merge with next ${itemType}.`
-    : `Merge with ${nextInfo.scene_key}${nextInfo.custom_name ? ` ("${nextInfo.custom_name}")` : ''}`;
+    : `Merge with ${nextInfo.scene_pk != null ? `#${nextInfo.scene_pk}` : `next ${itemType}`}${nextInfo.custom_name ? ` ("${nextInfo.custom_name}")` : ''}`;
 
   return (
     <div

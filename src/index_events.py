@@ -179,7 +179,6 @@ def _build_segment_from_messages(
 
     seg = EventSegment({
         "id": seg_id,
-        "scene_key": seg_id,
         "kind": "event",
         "channel_id": channel_id,
         "channelId": channel_id,
@@ -269,6 +268,8 @@ def find_all_event_segments_in_channel(
                 cur_chunk = []
                 cur_resolved_start = m_id
                 cur_resolved_inside = []
+            elif cur_chunk and resolved_decisions.get(m_id) == "merged" and m_id and m_id not in cur_resolved_inside:
+                cur_resolved_inside.append(m_id)
             cur_chunk.append((idx, msg))
             if m_id in manual_splits:
                 raw_thread_chunks.append((cur_chunk, "closed", cur_resolved_start, cur_resolved_inside))
@@ -391,6 +392,9 @@ def find_all_event_segments_in_channel(
             if raw_segments:
                 raw_segments[-1]["status"] = "closed"
             continue
+
+        if current_msgs and resolved_decisions.get(msg_id) == "merged" and msg_id and msg_id not in current_res_inside:
+            current_res_inside.append(msg_id)
 
         current_msgs.append((idx, msg))
 
@@ -691,15 +695,13 @@ def group_segments_into_events(
             target_ev["thread_segments"].append(th_seg)
             _recompute_cluster_aggregates(target_ev)
 
-    # Assign deterministic scene keys within each cluster and compute movements
+    # Assign temporary segment IDs within each cluster and compute movements
     global_seg_counter = 1
     for ev_idx, ev in enumerate(clusters, start=1):
         ev["id"] = f"ev-{ev_idx}"
         ev["event_key"] = f"ev-{ev_idx}"
         for seg in ev["text_segments"] + ev["thread_segments"]:
-            s_key = f"ev-{ev_idx}-{global_seg_counter}"
-            seg["id"] = s_key
-            seg["scene_key"] = s_key
+            seg["id"] = f"ev-{ev_idx}-{global_seg_counter}"
             global_seg_counter += 1
         ev["character_movements"] = compute_event_movements(ev)
 
@@ -789,10 +791,12 @@ def compute_event_movements(event_cluster: Dict[str, Any]) -> Dict[str, List[Dic
             if not s.get("is_thread") and s.get("type", "channel") != "thread" and s.get("channel_type", "GuildTextChat") == "GuildTextChat"
         ]
 
-    char_messages: Dict[str, List[Tuple[datetime, int, str, str, str, str, str]]] = {}
+    char_messages: Dict[str, List[Tuple[datetime, int, str, str, Optional[int], str, str, str]]] = {}
 
     for seg in text_segs:
-        seg_key = str(seg.get("scene_key") or seg.get("id") or "")
+        raw_pk = seg.get("scene_pk") or seg.get("pk")
+        seg_pk = int(raw_pk) if raw_pk is not None and str(raw_pk).isdigit() else None
+        seg_id = str(seg_pk) if seg_pk is not None else str(seg.get("id") or "")
         chan_id = str(seg.get("channel_id") or seg.get("channelId") or "")
         chan_name = str(seg.get("channel_name") or seg.get("channel") or "")
         msgs = seg.get("messages") or []
@@ -810,22 +814,21 @@ def compute_event_movements(event_cluster: Dict[str, Any]) -> Dict[str, List[Dic
             dt = _msg_dt(m) or datetime.min.replace(tzinfo=timezone.utc)
             dt_iso = dt.isoformat()
             char_messages.setdefault(char_key, []).append(
-                (dt, msg_id_int, msg_id_str, dt_iso, seg_key, chan_id, chan_name)
+                (dt, msg_id_int, msg_id_str, dt_iso, seg_pk, seg_id, chan_id, chan_name)
             )
 
     movements: Dict[str, List[Dict[str, Any]]] = {}
     for char_key, m_list in char_messages.items():
         m_list.sort(key=lambda x: (x[0], x[1]))
         runs: List[EventDictObject] = []
-        for dt, _, msg_id_str, dt_iso, seg_key, chan_id, chan_name in m_list:
+        for dt, _, msg_id_str, dt_iso, seg_pk, seg_id, chan_id, chan_name in m_list:
             if runs and runs[-1]["channel_id"] == chan_id:
                 runs[-1]["last_message_id"] = msg_id_str
                 runs[-1]["last_at"] = dt_iso
                 runs[-1]["message_count"] += 1
             else:
-                runs.append(EventDictObject({
-                    "scene_key": seg_key,
-                    "scene_id": seg_key,
+                hop_entry: Dict[str, Any] = {
+                    "scene_id": seg_id,
                     "channel_id": chan_id,
                     "channel_name": chan_name,
                     "first_message_id": msg_id_str,
@@ -833,12 +836,98 @@ def compute_event_movements(event_cluster: Dict[str, Any]) -> Dict[str, List[Dic
                     "last_message_id": msg_id_str,
                     "last_at": dt_iso,
                     "message_count": 1,
-                }))
+                }
+                if seg_pk is not None:
+                    hop_entry["scene_pk"] = seg_pk
+                runs.append(EventDictObject(hop_entry))
 
         smoothed = _smooth_character_runs(runs)
         movements[char_key] = smoothed
 
     return movements
+
+
+def _load_event_item_data(
+    item: Any,
+    *,
+    is_thread: bool,
+    category_name: str,
+    parent_channel: Optional[Any],
+    data_folder: str,
+    backup_id: Optional[str],
+    backup_path: Optional[str],
+    use_skeletons: bool,
+    has_skels_db: bool,
+    resolved_flags_map: Dict[str, Any],
+    excerpts_map: Optional[Dict[str, str]],
+    allows_local_json: Optional[bool] = None,
+    rescan_json: bool = False,
+) -> Optional[Dict[str, Any]]:
+    from fix_bad_messages import prepare_channel_messages, prepare_channel_skeletons
+    from db.scene_service import backup_allows_local_json, load_channel_skeletons
+    from db.session import has_db
+    from utils.path_safety import safe_join_within
+
+    if allows_local_json is None:
+        allows_local_json = True
+        if backup_id and backup_path and has_db(backup_path, backup_id=backup_id):
+            allows_local_json = backup_allows_local_json(backup_id, backup_path)
+
+    def _from_skeletons() -> Optional[Dict[str, Any]]:
+        if not (backup_id and backup_path and has_skels_db):
+            return None
+        skels = load_channel_skeletons(backup_id, backup_path, item.id)
+        if not skels:
+            return None
+        prepared_msgs = prepare_channel_skeletons(skels, resolved_flags_map, excerpts_map=excerpts_map)
+        chan_meta: Dict[str, Any] = {
+            "id": str(item.id),
+            "name": str(item.name),
+            "type": "GuildPublicThread" if is_thread else "GuildTextChat",
+            "category": str(parent_channel.name if (is_thread and parent_channel) else category_name),
+        }
+        if is_thread and parent_channel is not None:
+            chan_meta["categoryId"] = str(parent_channel.id)
+        return {"channel": chan_meta, "messages": prepared_msgs}
+
+    if use_skeletons:
+        ch_data = _from_skeletons()
+        if ch_data is not None:
+            return ch_data
+
+    if not allows_local_json:
+        if rescan_json:
+            raise exc.IndexScenesError(
+                "Cannot rescan local event JSONs when backup storage_mode does not permit local JSON access."
+            )
+        return None
+
+    item_file: Optional[Path] = None
+    if getattr(item, "path", None) and data_folder:
+        try:
+            cand = safe_join_within(data_folder, str(item.path).replace("\\", "/"))
+            if cand.is_file():
+                item_file = cand
+        except ValueError:
+            item_file = None
+
+    if item_file is None:
+        return None if use_skeletons else _from_skeletons()
+
+    raw_data = t.load_from_json(item_file.as_posix())
+    prepared_msgs = prepare_channel_messages(raw_data.get("messages", []), resolved_flags_map)
+    ch_data = dict(raw_data)
+    ch_data["messages"] = prepared_msgs
+    if "channel" in ch_data and isinstance(ch_data["channel"], dict):
+        ch_data["channel"] = dict(ch_data["channel"])
+        ch_data["channel"]["id"] = str(item.id)
+        ch_data["channel"]["name"] = str(item.name)
+        if is_thread and parent_channel is not None:
+            ch_data["channel"]["categoryId"] = str(parent_channel.id)
+            ch_data["channel"]["category"] = str(parent_channel.name)
+        else:
+            ch_data["channel"]["category"] = str(category_name)
+    return ch_data
 
 
 def index_event_categories(
@@ -856,17 +945,25 @@ def index_event_categories(
 ) -> List[EventCluster]:
     """
     Runs Stage 1 segmentation across event_categories (from `skeletons.sqlite` when available
-    and `rescan_json=False`, else from channel/thread JSON files), Stage 2 multi-channel
-    clustering & thread attachment, and Stage 3 character movement calculation.
+    and `rescan_json=False`, else from channel/thread JSON files with `skeletons.sqlite` fallback
+    if JSON is missing), Stage 2 multi-channel clustering & thread attachment, and Stage 3
+    character movement calculation.
     """
-    from fix_bad_messages import prepare_channel_messages, prepare_channel_skeletons
-    from db.session import has_skeleton_db
-    from db.scene_service import load_channel_skeletons
+    from db.scene_service import backup_allows_local_json
+    from db.session import has_db, has_skeleton_db
 
     data_folder = data_folder or folder or c.DATA_FOLDER
     b_id = backup_id or getattr(c, "BACKUP_ID", None)
     b_path = backup_path or getattr(c, "BACKUP_BASE", None)
-    use_skeletons = (not rescan_json) and bool(b_id and b_path and has_skeleton_db(b_path, backup_id=b_id))
+    has_skels_db = bool(b_id and b_path and has_skeleton_db(b_path, backup_id=b_id))
+    allows_local_json = True
+    if b_id and b_path and has_db(b_path, backup_id=b_id):
+        allows_local_json = backup_allows_local_json(b_id, b_path)
+    if rescan_json and not allows_local_json:
+        raise exc.IndexScenesError(
+            "Cannot rescan local event JSONs when backup storage_mode does not permit local JSON access."
+        )
+    use_skeletons = (not rescan_json) and has_skels_db
 
     resolved_flags_map = resolved_flags_map or {}
     manual_splits_by_channel = manual_splits_by_channel or {}
@@ -877,81 +974,53 @@ def index_event_categories(
 
     for cat in event_categories:
         for ch in cat.channels:
-            ch_data: Optional[Dict[str, Any]] = None
-            if use_skeletons:
-                skels = load_channel_skeletons(b_id, b_path, ch.id)
-                if skels:
-                    prepared_msgs = prepare_channel_skeletons(skels, resolved_flags_map, excerpts_map=excerpts_map)
-                    ch_data = {
-                        "channel": {
-                            "id": str(ch.id),
-                            "name": str(ch.name),
-                            "type": "GuildTextChat",
-                            "category": str(cat.name),
-                        },
-                        "messages": prepared_msgs,
-                    }
-
-            if ch_data is None:
-                ch_file = (Path(data_folder) / ch.path).as_posix() if ch.path else ""
-                if not ch_file or not Path(ch_file).exists():
-                    continue
-                raw_ch_data = t.load_from_json(ch_file)
-                prepared_msgs = prepare_channel_messages(raw_ch_data.get("messages", []), resolved_flags_map)
-                ch_data = dict(raw_ch_data)
-                ch_data["messages"] = prepared_msgs
-                if "channel" in ch_data and isinstance(ch_data["channel"], dict):
-                    ch_data["channel"] = dict(ch_data["channel"])
-                    ch_data["channel"]["id"] = str(ch.id)
-                    ch_data["channel"]["name"] = str(ch.name)
-                    ch_data["channel"]["category"] = str(cat.name)
-
-            ch_splits = manual_splits_by_channel.get(str(ch.id), set())
-            segs = find_all_event_segments_in_channel(
-                ch_data,
-                manual_split_after_ids=ch_splits,
-                resolved_decisions=resolved_decisions,
+            ch_data = _load_event_item_data(
+                ch,
+                is_thread=False,
+                category_name=str(cat.name),
+                parent_channel=None,
+                data_folder=data_folder,
+                backup_id=b_id,
+                backup_path=b_path,
+                use_skeletons=use_skeletons,
+                has_skels_db=has_skels_db,
+                resolved_flags_map=resolved_flags_map,
+                excerpts_map=excerpts_map,
+                allows_local_json=allows_local_json,
+                rescan_json=rescan_json,
             )
-            all_text_segments.extend(segs)
-
-            for th in ch.threads:
-                th_data: Optional[Dict[str, Any]] = None
-                if use_skeletons:
-                    th_skels = load_channel_skeletons(b_id, b_path, th.id)
-                    if th_skels:
-                        prepared_th_msgs = prepare_channel_skeletons(th_skels, resolved_flags_map, excerpts_map=excerpts_map)
-                        th_data = {
-                            "channel": {
-                                "id": str(th.id),
-                                "name": str(th.name),
-                                "type": "GuildPublicThread",
-                                "categoryId": str(ch.id),
-                                "category": str(ch.name),
-                            },
-                            "messages": prepared_th_msgs,
-                        }
-
-                if th_data is None:
-                    th_file = (Path(data_folder) / th.path).as_posix() if th.path else ""
-                    if not th_file or not Path(th_file).exists():
-                        continue
-                    raw_th_data = t.load_from_json(th_file)
-                    prepared_th_msgs = prepare_channel_messages(raw_th_data.get("messages", []), resolved_flags_map)
-                    th_data = dict(raw_th_data)
-                    th_data["messages"] = prepared_th_msgs
-                    if "channel" in th_data and isinstance(th_data["channel"], dict):
-                        th_data["channel"] = dict(th_data["channel"])
-                        th_data["channel"]["id"] = str(th.id)
-                        th_data["channel"]["name"] = str(th.name)
-                        th_data["channel"]["categoryId"] = str(ch.id)
-                        th_data["channel"]["category"] = str(ch.name)
-
-                th_splits = manual_splits_by_channel.get(str(th.id), set())
-                th_segs = find_all_event_segments_in_channel(
-                    th_data,
-                    manual_split_after_ids=th_splits,
+            if ch_data is not None:
+                ch_splits = manual_splits_by_channel.get(str(ch.id), set())
+                segs = find_all_event_segments_in_channel(
+                    ch_data,
+                    manual_split_after_ids=ch_splits,
                     resolved_decisions=resolved_decisions,
                 )
-                all_thread_segments.extend(th_segs)
+                all_text_segments.extend(segs)
+
+            for th in ch.threads:
+                th_data = _load_event_item_data(
+                    th,
+                    is_thread=True,
+                    category_name=str(cat.name),
+                    parent_channel=ch,
+                    data_folder=data_folder,
+                    backup_id=b_id,
+                    backup_path=b_path,
+                    use_skeletons=use_skeletons,
+                    has_skels_db=has_skels_db,
+                    resolved_flags_map=resolved_flags_map,
+                    excerpts_map=excerpts_map,
+                    allows_local_json=allows_local_json,
+                    rescan_json=rescan_json,
+                )
+                if th_data is not None:
+                    th_splits = manual_splits_by_channel.get(str(th.id), set())
+                    th_segs = find_all_event_segments_in_channel(
+                        th_data,
+                        manual_split_after_ids=th_splits,
+                        resolved_decisions=resolved_decisions,
+                    )
+                    all_thread_segments.extend(th_segs)
 
     return group_segments_into_events(all_text_segments, all_thread_segments)

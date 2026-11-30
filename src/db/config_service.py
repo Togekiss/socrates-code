@@ -29,7 +29,12 @@ from db.models import (
 from db.session import db_session, get_engine, has_db, init_db
 from utils import exceptions as exc
 from utils import tricks as t
-from utils.path_safety import SNOWFLAKE_RE, strip_category_prefix
+from utils.path_safety import (
+    SNOWFLAKE_RE,
+    category_matches,
+    expand_category_names,
+    strip_category_prefix,
+)
 
 
 DEFAULT_VERBOSITY: Dict[str, bool] = {
@@ -191,9 +196,10 @@ def _normalize_loaded_json_config(raw: Any, fallback_path: str = "") -> Dict[str
     merged_admin["serverName"] = str(admin_src.get("serverName") or src.get("server_name") or "")
     merged_admin["serverId"] = str(admin_src.get("serverId") or src.get("server_id") or "")
     storage_mode = admin_src.get("storageMode") or src.get("storageMode") or StorageMode.BACKUPLESS.value
+    valid_storage_modes = {m.value for m in StorageMode}
     merged_admin["storageMode"] = (
         str(storage_mode)
-        if storage_mode in (StorageMode.BACKUPLESS.value, StorageMode.FULL.value)
+        if storage_mode in valid_storage_modes
         else StorageMode.BACKUPLESS.value
     )
     for json_key, _ in _CATEGORY_KIND_KEYS:
@@ -271,6 +277,109 @@ def populate_rbac_models_from_dict(
         session.expire(backup_model, ["rbac_entries"])
 
 
+def _canonical_category_tokens(
+    refs: Iterable[Any],
+    normalized_map: Dict[str, str],
+) -> List[Tuple[str, str]]:
+    tokens: List[Tuple[str, str]] = []
+    for raw in refs:
+        display = str(raw or "").strip()
+        if not display:
+            continue
+        resolved = _normalize_category_ref(display, normalized_map)
+        token = strip_category_prefix(resolved).lower() if resolved else ""
+        if token:
+            tokens.append((display, token))
+    return tokens
+
+
+def validate_category_role_mutual_exclusion(
+    chatroom_refs: Optional[Iterable[Any]],
+    event_refs: Optional[Iterable[Any]],
+    name_to_id_map: Optional[Dict[str, str]] = None,
+) -> None:
+    """Raises ValueError if any category appears in both chatroomCategories and eventCategories."""
+    if not chatroom_refs or not event_refs:
+        return
+    normalized_map = _build_normalized_name_map(name_to_id_map)
+    chatroom_tokens = {
+        token
+        for _, token in _canonical_category_tokens(chatroom_refs, normalized_map)
+    }
+    if not chatroom_tokens:
+        return
+    overlap: List[str] = []
+    seen_overlap: Set[str] = set()
+    for display, token in _canonical_category_tokens(event_refs, normalized_map):
+        if token in chatroom_tokens and display not in seen_overlap:
+            seen_overlap.add(display)
+            overlap.append(display)
+    if overlap:
+        raise ValueError(
+            f"Categories cannot appear in both chatroomCategories and eventCategories: {', '.join(overlap)}"
+        )
+
+
+def validate_backup_config_role_overlap(
+    backup_id: Optional[str],
+    backup_path: Optional[str],
+    config_data: Optional[Dict[str, Any]],
+    before_cfg: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Validates chatroomCategories vs eventCategories mutual exclusion against
+    merged effective config and DB GuildCategory name-to-ID aliases.
+    """
+    cfg = config_data if isinstance(config_data, dict) else {}
+    admin_in = cfg.get("admin") if isinstance(cfg.get("admin"), dict) else {}
+    if "chatroomCategories" not in admin_in and "eventCategories" not in admin_in:
+        return
+
+    resolved_dir = _resolve_backup_dir(backup_id=backup_id, backup_path=backup_path)
+    eff_before = before_cfg
+    if eff_before is None and (backup_id or resolved_dir):
+        try:
+            eff_before = load_backup_config_dict(backup_id=backup_id, backup_path=resolved_dir)
+        except Exception:
+            eff_before = None
+
+    before_admin = (
+        eff_before.get("admin")
+        if isinstance(eff_before, dict) and isinstance(eff_before.get("admin"), dict)
+        else {}
+    )
+    eff_chatrooms = (
+        admin_in.get("chatroomCategories")
+        if "chatroomCategories" in admin_in
+        else before_admin.get("chatroomCategories", [])
+    )
+    eff_events = (
+        admin_in.get("eventCategories")
+        if "eventCategories" in admin_in
+        else before_admin.get("eventCategories", [])
+    )
+
+    name_to_id_map: Dict[str, str] = {}
+    if has_db(backup_id=backup_id, backup_path=resolved_dir):
+        try:
+            with db_session(backup_id=backup_id, backup_path=resolved_dir) as session:
+                b_filter = (
+                    ChannelModel.backup_id == str(backup_id)
+                    if backup_id is not None
+                    else True
+                )
+                channels = session.query(ChannelModel).filter(b_filter).all()
+                name_to_id_map = build_category_name_to_id_map(channels)
+        except Exception:
+            name_to_id_map = {}
+
+    validate_category_role_mutual_exclusion(
+        eff_chatrooms,
+        eff_events,
+        name_to_id_map=name_to_id_map,
+    )
+
+
 def populate_config_models_from_dict(
     session: Session,
     backup_model: BackupModel,
@@ -281,9 +390,46 @@ def populate_config_models_from_dict(
     Populates BackupModel config columns, BackupCategoryConfigModel rows, and
     (if present) BackupRbacEntryModel rows from a config dictionary.
     """
+    b_id = str(backup_model.backup_id)
     cfg = config_data if isinstance(config_data, dict) else {}
     admin = cfg.get("admin") if isinstance(cfg.get("admin"), dict) else {}
     verbosity = admin.get("verbosity") if isinstance(admin.get("verbosity"), dict) else {}
+
+    effective_name_map = name_to_id_map
+    if effective_name_map is None and ("chatroomCategories" in admin or "eventCategories" in admin):
+        channels = session.query(ChannelModel).filter(ChannelModel.backup_id == b_id).all()
+        effective_name_map = build_category_name_to_id_map(channels)
+
+    if "chatroomCategories" in admin or "eventCategories" in admin:
+        if "chatroomCategories" in admin:
+            eff_chatrooms = list(admin.get("chatroomCategories") or []) if isinstance(admin.get("chatroomCategories"), (list, tuple, set)) else []
+        else:
+            eff_chatrooms = [
+                r.category_ref
+                for r in session.query(BackupCategoryConfigModel)
+                .filter(
+                    BackupCategoryConfigModel.backup_id == b_id,
+                    BackupCategoryConfigModel.kind == CategoryConfigKind.CHATROOM.value,
+                )
+                .all()
+            ]
+        if "eventCategories" in admin:
+            eff_events = list(admin.get("eventCategories") or []) if isinstance(admin.get("eventCategories"), (list, tuple, set)) else []
+        else:
+            eff_events = [
+                r.category_ref
+                for r in session.query(BackupCategoryConfigModel)
+                .filter(
+                    BackupCategoryConfigModel.backup_id == b_id,
+                    BackupCategoryConfigModel.kind == CategoryConfigKind.EVENT.value,
+                )
+                .all()
+            ]
+        validate_category_role_mutual_exclusion(
+            eff_chatrooms,
+            eff_events,
+            name_to_id_map=effective_name_map,
+        )
 
     backup_name = admin.get("backupName") or cfg.get("backup_name")
     if backup_name is not None and str(backup_name).strip():
@@ -306,7 +452,7 @@ def populate_config_models_from_dict(
         backup_model.path = cleaned_path or None
 
     storage_mode = admin.get("storageMode") or cfg.get("storageMode")
-    if storage_mode in (StorageMode.BACKUPLESS.value, StorageMode.FULL.value):
+    if storage_mode in {m.value for m in StorageMode}:
         backup_model.storage_mode = str(storage_mode)
 
     if "keepMode" in admin:
@@ -325,7 +471,7 @@ def populate_config_models_from_dict(
     session.flush()
 
     b_id = str(backup_model.backup_id)
-    normalized_map = _build_normalized_name_map(name_to_id_map)
+    normalized_map = _build_normalized_name_map(effective_name_map)
 
     if isinstance(cfg.get("admin"), dict):
         for json_key, kind_val in _CATEGORY_KIND_KEYS:
@@ -629,6 +775,18 @@ def save_backup_config_dict(
                     existing = loaded
             except Exception:
                 existing = {}
+        existing_admin = existing.get("admin") if isinstance(existing.get("admin"), dict) else {}
+        eff_chatrooms = (
+            admin.get("chatroomCategories")
+            if "chatroomCategories" in admin
+            else existing_admin.get("chatroomCategories", [])
+        )
+        eff_events = (
+            admin.get("eventCategories")
+            if "eventCategories" in admin
+            else existing_admin.get("eventCategories", [])
+        )
+        validate_category_role_mutual_exclusion(eff_chatrooms, eff_events)
         to_save = _normalize_loaded_json_config(cfg, fallback_path=fallback_rel)
         if "rbac" not in cfg and isinstance(existing.get("rbac"), dict):
             to_save["rbac"] = {
@@ -796,3 +954,42 @@ def upgrade_category_names_to_ids(
     if upgraded_count > 0:
         session.flush()
     return upgraded_count
+
+
+def get_category_role_targets(
+    session: Session,
+    backup_id: str,
+) -> Tuple[Set[str], Set[str]]:
+    """Returns (event_targets, chatroom_targets) expanded for BackupCategoryConfigModel matching."""
+    rows = (
+        session.query(BackupCategoryConfigModel)
+        .filter(
+            BackupCategoryConfigModel.backup_id == str(backup_id),
+            BackupCategoryConfigModel.kind.in_(
+                (CategoryConfigKind.EVENT.value, CategoryConfigKind.CHATROOM.value)
+            ),
+        )
+        .all()
+    )
+    event_refs = [r.category_ref for r in rows if r.kind == CategoryConfigKind.EVENT.value]
+    chatroom_refs = [r.category_ref for r in rows if r.kind == CategoryConfigKind.CHATROOM.value]
+    return expand_category_names(event_refs), expand_category_names(chatroom_refs)
+
+
+def resolve_category_desired_kind(
+    cat: Optional[ChannelModel],
+    event_targets: Set[str],
+    chatroom_targets: Set[str],
+) -> str:
+    """Resolves configured SceneKind ('event' | 'session' | 'scene') for a GuildCategory."""
+    from db.models import SceneKind
+
+    if cat is not None:
+        if (
+            cat.discord_id == "events_category"
+            or category_matches(cat.discord_id, cat.name, event_targets)
+        ):
+            return SceneKind.EVENT.value
+        if category_matches(cat.discord_id, cat.name, chatroom_targets):
+            return SceneKind.SESSION.value
+    return SceneKind.SCENE.value

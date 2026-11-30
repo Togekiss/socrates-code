@@ -14,7 +14,7 @@ _CATEGORY_PREFIX_RE = re.compile(r"^\d+#\s*")
 
 def strip_category_prefix(name: Any) -> str:
     """Strips a leading '<pos># ' position prefix from category names saved by DCE or UI selectors."""
-    return _CATEGORY_PREFIX_RE.sub("", str(name or "")).strip()
+    return _CATEGORY_PREFIX_RE.sub("", str(name or "").strip()).strip()
 
 
 def expand_category_names(names: Optional[Iterable[Any]]) -> Set[str]:

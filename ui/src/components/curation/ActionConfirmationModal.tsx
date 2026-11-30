@@ -24,6 +24,7 @@ export const ActionConfirmationModal: React.FC<ActionConfirmationModalProps> = (
   const [error, setError] = useState<string | null>(null);
 
   const resolution: IssueResolution = action === 'merge' ? 'merged' : 'split';
+  const sceneLabel = issue.scene_pk != null ? `#${issue.scene_pk}` : `#${issue.id}`;
 
   const handleConfirm = async () => {
     setLoading(true);
@@ -100,15 +101,15 @@ export const ActionConfirmationModal: React.FC<ActionConfirmationModalProps> = (
         <div className="text-md text-primary" style={{ lineHeight: 1.5 }}>
           {action === 'merge' ? (
             <>
-              Merge <strong className="text-accent">Scene {issue.scene_key}</strong>
-              {issue.next_scene_key && (
-                <> and <strong className="text-accent">Scene {issue.next_scene_key}</strong></>
+              Merge <strong className="text-accent">Scene {sceneLabel}</strong>
+              {issue.next_scene_pk != null && (
+                <> and <strong className="text-accent">Scene #{issue.next_scene_pk}</strong></>
               )}{' '}
               in <strong>#{issue.channel_name}</strong> into a single continuous scene?
             </>
           ) : (
             <>
-              Split <strong className="text-accent">Scene {issue.scene_key}</strong> in{' '}
+              Split <strong className="text-accent">Scene {sceneLabel}</strong> in{' '}
               <strong>#{issue.channel_name}</strong> into two distinct scenes at message{' '}
               <code className="text-accent">{issue.candidate_message_id}</code>?
             </>
@@ -164,7 +165,7 @@ export const ActionConfirmationModal: React.FC<ActionConfirmationModalProps> = (
             onChange={e => setActionNotes(e.target.value)}
             placeholder={
               action === 'merge'
-                ? `e.g. Merged Scene ${issue.scene_key} and ${issue.next_scene_key || 'subsequent scene'}...`
+                ? `e.g. Merged Scene ${sceneLabel} and ${issue.next_scene_pk != null ? `#${issue.next_scene_pk}` : 'subsequent scene'}...`
                 : `e.g. Split at message ${issue.candidate_message_id}...`
             }
             rows={2}

@@ -31,8 +31,10 @@ export interface MeResponse {
 }
 
 export type StepStatus = 'pending' | 'running' | 'success' | 'failed';
-export type StorageMode = 'backupless' | 'full';
+export type StorageMode = 'backupless' | 'full' | 'offline';
 export type SyncStatus = 'idle' | 'syncing' | 'paused' | 'failed';
+export type ActiveSyncMode = 'incremental' | 'refresh_discord' | 'archive';
+export type IndexedKind = 'scene' | 'session' | 'event';
 
 export interface BackupStepStatus {
   [stepName: string]: StepStatus;
@@ -44,8 +46,12 @@ export interface BackupChannelSummary {
   position?: number;
   path?: string;
   is_deleted?: boolean;
+  indexed_kind?: IndexedKind | null;
+  is_excluded_move?: boolean;
   number_of_messages?: number;
   number_of_scenes?: number;
+  number_of_sessions?: number;
+  number_of_events?: number;
   number_of_threads?: number;
   threads?: BackupChannelSummary[];
 }
@@ -56,7 +62,10 @@ export interface BackupCategory {
   position?: number;
   path?: string;
   is_deleted?: boolean;
+  indexed_kind?: IndexedKind | null;
   number_of_scenes?: number;
+  number_of_sessions?: number;
+  number_of_events?: number;
   number_of_channels?: number;
   number_of_threads?: number;
   channels?: BackupChannelSummary[];
@@ -70,6 +79,8 @@ export interface BackupInfo {
   status: 'pending' | 'running' | 'success' | 'failed';
   steps?: BackupStepStatus;
   storage_mode?: StorageMode;
+  active_sync_mode?: ActiveSyncMode | null;
+  has_pending_role_changes?: boolean;
   sync_status?: SyncStatus;
   sync_started_at?: string | null;
   last_synced_at?: string | null;
@@ -121,6 +132,62 @@ export interface AdminConfig {
   [key: string]: unknown;
 }
 
+export interface ImportOptions {
+  source_backup_id: string;
+  import_characters: boolean;
+  import_writers: boolean;
+  import_curation: boolean;
+  import_rbac: boolean;
+}
+
+export interface ArchiveBackupOptions {
+  download_jsons?: boolean;
+  final_sync?: boolean;
+}
+
+export interface ArchiveBackupResponse {
+  status: string;
+  backup_id: string;
+  storage_mode: StorageMode;
+  previous_storage_mode?: StorageMode;
+  active_sync_mode?: ActiveSyncMode | null;
+  sync_status?: SyncStatus;
+  mode?: string;
+}
+
+export interface PruneUnusedCharactersResponse {
+  pruned_characters: number;
+  pruned_groups?: number;
+  unnested_children: number;
+  preserved_characters: number;
+  pruned_names?: string[];
+  pruned_group_names?: string[];
+  unnested_names?: string[];
+}
+
+export interface ClearManualCurationResponse {
+  deleted: number;
+}
+
+export interface DeleteManualSceneIssueResponse {
+  deleted: boolean;
+  issue_id: number;
+  kind: string;
+  reason: string;
+  scene_pk?: number | null;
+  next_scene_pk?: number | null;
+  candidate_message_id?: string | null;
+}
+
+export interface DeleteManualFlaggedMessageResponse {
+  deleted: boolean;
+  id: number;
+  pk: number;
+  message_id: string;
+  kind: string;
+  channel_pk?: number | null;
+}
+
 export interface BackupConfig {
   server_id?: string;
   server_name?: string;
@@ -133,6 +200,7 @@ export interface BackupConfig {
   timezone?: string;
   storageMode?: StorageMode;
   admin?: AdminConfig;
+  import_options?: ImportOptions;
   [key: string]: unknown;
 }
 
@@ -285,7 +353,6 @@ export interface Scene {
   id: number | string;
   pk?: number;
   scene_pk?: number;
-  scene_key: string;
   custom_name?: string | null;
   kind?: 'scene' | 'session' | 'event';
   category_name?: string;
@@ -320,7 +387,6 @@ export interface ChatSession {
   pk?: number;
   scene_pk?: number;
   index?: number;
-  scene_key: string;
   custom_name?: string | null;
   kind: 'session';
   category: string;
@@ -344,6 +410,8 @@ export interface ChatSession {
 }
 
 export interface EventMovementHop {
+  scene_pk?: number | null;
+  scene_id?: string;
   channel_id: string;
   channel_name: string;
   custom_name?: string | null;
@@ -354,9 +422,9 @@ export interface EventMovementHop {
 }
 
 export interface EventChannelEntry {
+  id?: string;
   scene_pk: number;
   pk?: number;
-  scene_key: string;
   channel_id: string;
   channel_name: string;
   custom_name?: string | null;
@@ -396,7 +464,7 @@ export interface EventRecord {
 
 export interface SuggestedCharacter { char_id: number; name: string; writer_name?: string; reason: string; }
 
-export type IssueKind = 'auto_split' | 'soft_boundary';
+export type IssueKind = 'auto_split' | 'soft_boundary' | 'manual';
 export type IssueResolution = 'split' | 'merged';
 export type IssueReason = 'separate_roster' | 'start_tag_roster_change' | 'start_tag_same_roster' | 'roster_change' | 'manual' | 'inactivity_gap' | 'tupper_end_tag';
 export type SceneStatus = 'open' | 'closed' | 'no_end_tag';
@@ -404,16 +472,16 @@ export type FlaggedKind = 'failed_tupper' | 'ooc_boundary' | 'ooc_message' | 'ma
 export type FlaggedResolution = 'override' | 'ignored' | 'kept';
 
 export interface ManualSplitResponse {
-  status: string; action: string; issue_id: number; scene_pk: number; scene_key: string;
-  next_scene_pk: number; next_scene_key: string; resolution: string; resolved_at: string;
+  status: string; action: string; issue_id: number; scene_pk: number;
+  next_scene_pk: number; resolution: string; resolved_at: string;
   resolved_note: string | null; action_performed: boolean;
 }
 
 export interface SceneIssue {
-  id: number; kind: IssueKind; reason: IssueReason | string; scene_pk: number | null; scene_key: string;
+  id: number; kind: IssueKind | string; reason: IssueReason | string; scene_pk: number | null;
   scene_kind?: 'scene' | 'session' | 'event'; channel_name: string; channel_discord_id: string;
   channel_is_deleted?: boolean; candidate_is_deleted?: boolean; is_deleted?: boolean;
-  next_scene_pk?: number | null; next_scene_key?: string | null; candidate_message_id?: string | null;
+  next_scene_pk?: number | null; candidate_message_id?: string | null;
   candidate_index?: number | null; candidate_excerpt?: string | null;
   previous_chars?: number[] | null; next_chars?: number[] | null;
   previous_char_names?: string[] | null; next_char_names?: string[] | null;
@@ -476,7 +544,6 @@ export interface AdminTestActionResponse {
 export interface SceneMergeNeighborInfo {
   exists: boolean;
   scene_pk: number | null;
-  scene_key: string | null;
   custom_name: string | null;
   can_merge: boolean;
   disabled_reason: string | null;
@@ -488,7 +555,6 @@ export interface SceneMergeNeighborInfo {
 export interface SceneMergeNeighborsResponse {
   status: string;
   scene_pk: number;
-  scene_key: string;
   kind: string;
   prev: SceneMergeNeighborInfo;
   next: SceneMergeNeighborInfo;
@@ -498,16 +564,16 @@ export interface MergeSceneResponse {
   status: 'success' | 'requires_confirmation';
   warning?: string;
   direction?: 'prev' | 'next';
-  target_scene_key?: string;
   target_pk?: number;
   issue_id?: number | null;
   merged_scene?: {
+    id?: string;
     pk: number;
-    scene_key: string;
+    scene_pk?: number;
     custom_name: string | null;
     kind: string;
   };
-  deleted_scene_key?: string;
+  deleted_scene_pk?: number;
 }
 
 export interface DiscordRole {

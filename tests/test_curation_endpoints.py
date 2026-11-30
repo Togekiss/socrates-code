@@ -19,6 +19,7 @@ from tests.reset_test_backup import reset_test_backup
 import utils.tricks as t
 # pyrefly: ignore [missing-import]
 from db.models import (
+    ChannelModel,
     CharacterModel,
     FlaggedKind,
     FlaggedMessageModel,
@@ -525,7 +526,7 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
             "id",
             "kind",
             "reason",
-            "scene_key",
+            "scene_pk",
             "channel_name",
             "channel_discord_id",
             "discord_link",
@@ -1341,8 +1342,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         # 1. Verify ping-pong and trailing 1-msg smoothing on character runs
         runs_pingpong = [
             {
-                "scene_id": "ev-1-1",
-                "scene_key": "ev-1-1",
+                "scene_id": "101",
                 "channel_id": "1001",
                 "channel_name": "event-1",
                 "first_message_id": "10",
@@ -1352,8 +1352,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
                 "message_count": 3,
             },
             {
-                "scene_id": "ev-1-2",
-                "scene_key": "ev-1-2",
+                "scene_id": "102",
                 "channel_id": "1002",
                 "channel_name": "event-2",
                 "first_message_id": "13",
@@ -1363,8 +1362,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
                 "message_count": 1,
             },
             {
-                "scene_id": "ev-1-1",
-                "scene_key": "ev-1-1",
+                "scene_id": "101",
                 "channel_id": "1001",
                 "channel_name": "event-1",
                 "first_message_id": "14",
@@ -1374,8 +1372,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
                 "message_count": 1,
             },
             {
-                "scene_id": "ev-1-2",
-                "scene_key": "ev-1-2",
+                "scene_id": "102",
                 "channel_id": "1002",
                 "channel_name": "event-2",
                 "first_message_id": "15",
@@ -1397,8 +1394,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             dict(smoothed[0], message_count=3),
             dict(smoothed[1], message_count=2),
             {
-                "scene_id": "ev-1-1",
-                "scene_key": "ev-1-1",
+                "scene_id": "101",
                 "channel_id": "1001",
                 "channel_name": "event-1",
                 "first_message_id": "17",
@@ -1731,7 +1727,8 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             self.assertNotEqual(new_ev.event_key, orig_key)
             self.assertTrue(orig_ev.is_curated)
             self.assertTrue(new_ev.is_curated)
-            self.assertEqual(s2.scene_key, f"{new_ev.event_key}-1")
+            self.assertIsNotNone(s2.pk)
+            self.assertEqual(s2.event_pk, new_ev.pk)
 
             # 2. Merge scene2 back into s1 (cross-event merge)
             new_ev_pk = new_ev.pk
@@ -1789,7 +1786,6 @@ class TestEventsEngineAndCuration(unittest.TestCase):
 
             sc1 = SceneModel(
                 backup_id="1791895360",
-                scene_key="ev-test-1-1",
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 event_pk=ev1.pk,
@@ -1806,7 +1802,6 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             )
             sc_intervene = SceneModel(
                 backup_id="1791895360",
-                scene_key="intervene-1",
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 kind="scene",
@@ -1822,7 +1817,6 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             )
             sc2 = SceneModel(
                 backup_id="1791895360",
-                scene_key="ev-test-2-1",
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 event_pk=ev2.pk,
@@ -1892,28 +1886,30 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         self.assertTrue(len(scenes) > 0, "Expected at least one scene in test backup")
 
         target = scenes[0]
-        s_key = target["scene_key"]
         s_pk = target.get("pk") or target.get("scene_pk")
         self.assertIsNotNone(s_pk)
+        self.assertEqual(target.get("id"), str(s_pk))
+        self.assertNotIn("scene_key", target)
 
-        # 2. Update custom_name by scene_key
+        # 2. Update custom_name by stringified pk
         put_res = update_scene(
             backup_id="1791895360",
-            scene_id=s_key,
+            scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="The Grand Opening")
         )
         self.assertEqual(put_res["status"], "success")
         self.assertEqual(put_res["custom_name"], "The Grand Opening")
-        self.assertEqual(put_res["scene_key"], s_key)
+        self.assertEqual(put_res["scene_pk"], s_pk)
+        self.assertEqual(put_res["id"], str(s_pk))
 
         # Verify via get_scenes
         verify_res = get_scenes("1791895360")
-        matched = [s for s in verify_res["scenes"] if s["scene_key"] == s_key]
+        matched = [s for s in verify_res["scenes"] if s["scene_pk"] == s_pk]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["custom_name"], "The Grand Opening")
         self.assertEqual(matched[0]["pk"], s_pk)
 
-        # 3. Update custom_name by numeric pk
+        # 3. Update custom_name by numeric pk string
         put_pk_res = update_scene(
             backup_id="1791895360",
             scene_id=str(s_pk),
@@ -1924,7 +1920,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         # 4. Clear custom_name with empty string
         clear_res = update_scene(
             backup_id="1791895360",
-            scene_id=s_key,
+            scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="")
         )
         self.assertIsNone(clear_res["custom_name"])
@@ -1939,26 +1935,27 @@ class TestSceneCustomNameCuration(unittest.TestCase):
             self.assertIsNotNone(scene)
             scene.kind = "session"
             session.commit()
-            s_key = scene.scene_key
+            s_pk = scene.pk
 
         # 1. Fetch sessions (use per_page=500 so all seeded sessions + converted scene appear)
         res = get_sessions("1791895360", per_page=500)
         sessions = res.get("sessions", [])
         self.assertTrue(len(sessions) > 0, "Expected at least one session in test backup")
 
-        target = [s for s in sessions if s["scene_key"] == s_key][0]
+        target = [s for s in sessions if s["scene_pk"] == s_pk][0]
+        self.assertEqual(target["pk"], s_pk)
 
         # 2. Update custom_name
         put_res = update_scene(
             backup_id="1791895360",
-            scene_id=s_key,
+            scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="Late Night Banter")
         )
         self.assertEqual(put_res["custom_name"], "Late Night Banter")
 
         # 3. Verify via get_sessions
         verify_res = get_sessions("1791895360", per_page=500)
-        matched = [s for s in verify_res["sessions"] if s["scene_key"] == s_key]
+        matched = [s for s in verify_res["sessions"] if s["scene_pk"] == s_pk]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["custom_name"], "Late Night Banter")
 
@@ -1982,14 +1979,14 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         s_target = scenes[0]
         update_scene(
             backup_id="1791895360",
-            scene_id=s_target["scene_key"],
+            scene_id=str(s_target["scene_pk"]),
             req=UpdateSceneMetadataRequest(custom_name="Super Secret Rendezvous")
         )
 
         # Search matching custom_name
         search_res = get_scenes("1791895360", search="Secret")
         self.assertEqual(len(search_res["scenes"]), 1)
-        self.assertEqual(search_res["scenes"][0]["scene_key"], s_target["scene_key"])
+        self.assertEqual(search_res["scenes"][0]["scene_pk"], s_target["scene_pk"])
         self.assertEqual(search_res["scenes"][0]["custom_name"], "Super Secret Rendezvous")
 
         # Search with non-matching term
@@ -2006,7 +2003,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         self.assertEqual(len(asc_res), len(desc_res))
         self.assertLessEqual(asc_res[0]["start"]["timestamp"], asc_res[-1]["start"]["timestamp"])
         self.assertGreaterEqual(desc_res[0]["start"]["timestamp"], desc_res[-1]["start"]["timestamp"])
-        self.assertEqual(asc_res[0]["scene_key"], desc_res[-1]["scene_key"])
+        self.assertEqual(asc_res[0]["scene_pk"], desc_res[-1]["scene_pk"])
 
         # Convert 2 scenes to session to verify session sorting as well
         base_path = get_backup_path("1791895360")
@@ -2085,14 +2082,25 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 class TestSceneMergeAdjacentCuration(unittest.TestCase):
     """Tests merging adjacent scenes/sessions, neighbor boundary checks, issue resolution, and curator warnings."""
 
+    @staticmethod
+    def _barside_scenes(session):
+        return (
+            session.query(SceneModel)
+            .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
+            .filter(SceneModel.backup_id == "1791895360", ChannelModel.name == "barside")
+            .order_by(SceneModel.start_index.asc())
+            .all()
+        )
+
     def setUp(self):
         from datetime import datetime, timezone
         reset_test_backup()
         migrate_for_tests("1791895360")
         base_path = t.get_backup_path("1791895360")
         with db_session(backup_id="1791895360", backup_path=base_path) as session:
-            sc1 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-1").first()
-            sc2 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-2").first()
+            barside = self._barside_scenes(session)
+            sc1 = barside[0] if len(barside) >= 1 else None
+            sc2 = barside[1] if len(barside) >= 2 else None
             if sc1 and sc2:
                 session.add(SceneIssueModel(
                     backup_id="1791895360",
@@ -2110,13 +2118,9 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
     def test_merge_neighbors_first_and_last_scenes(self):
         base_path = t.get_backup_path("1791895360")
         with db_session(backup_id="1791895360", backup_path=base_path) as session:
-            sc1 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-1").first()
-            last_barside = (
-                session.query(SceneModel)
-                .filter(SceneModel.backup_id == "1791895360", SceneModel.channel_pk == sc1.channel_pk)
-                .order_by(SceneModel.start_index.desc())
-                .first()
-            )
+            barside = self._barside_scenes(session)
+            sc1 = barside[0]
+            last_barside = barside[-1]
             sc1_id = str(sc1.pk)
             sc_last_id = str(last_barside.pk)
 
@@ -2152,8 +2156,8 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
     def test_merge_adjacent_resolves_existing_issue(self):
         base_path = t.get_backup_path("1791895360")
         with db_session(backup_id="1791895360", backup_path=base_path) as session:
-            sc1 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-1").first()
-            sc2 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-2").first()
+            barside = self._barside_scenes(session)
+            sc1, sc2 = barside[0], barside[1]
             sc1_id = str(sc1.pk)
             iss = (
                 session.query(SceneIssueModel)
@@ -2183,8 +2187,8 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
     def test_merge_adjacent_without_issue_creates_resolved_issue_and_can_undo(self):
         base_path = t.get_backup_path("1791895360")
         with db_session(backup_id="1791895360", backup_path=base_path) as session:
-            sc2 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-2").first()
-            sc3 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-3").first()
+            barside = self._barside_scenes(session)
+            sc2, sc3 = barside[1], barside[2]
             # Clear any auto-detected issue between sc2 and sc3 to test the no-issue manual merge path
             session.query(SceneIssueModel).filter(
                 SceneIssueModel.backup_id == "1791895360",
@@ -2247,8 +2251,8 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
     def test_merge_curator_split_requires_confirmation_and_force(self):
         base_path = t.get_backup_path("1791895360")
         with db_session(backup_id="1791895360", backup_path=base_path) as session:
-            sc1 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-1").first()
-            sc2 = session.query(SceneModel).filter_by(backup_id="1791895360", scene_key="14-1-2").first()
+            barside = self._barside_scenes(session)
+            sc1, sc2 = barside[0], barside[1]
             sc1_id = str(sc1.pk)
             iss = (
                 session.query(SceneIssueModel)
@@ -2579,7 +2583,6 @@ class TestBackuplessCurationWorkflows(unittest.TestCase):
             session.flush()
             esc1 = SceneModel(
                 backup_id=self.TEST_BACKUP_ID,
-                scene_key="ev-bl-1-1",
                 channel_pk=ev_chan.pk,
                 category_pk=ev_chan.pk,
                 event_pk=ev_a.pk,
@@ -2595,7 +2598,6 @@ class TestBackuplessCurationWorkflows(unittest.TestCase):
             )
             esc2 = SceneModel(
                 backup_id=self.TEST_BACKUP_ID,
-                scene_key="ev-bl-2-1",
                 channel_pk=ev_chan.pk,
                 category_pk=ev_chan.pk,
                 event_pk=ev_b.pk,
@@ -2886,6 +2888,984 @@ class TestPhase3HydrationAndNonBlockingLocks(unittest.TestCase):
             backup = session.query(BackupModel).filter_by(backup_id=self.TEST_BACKUP_ID).one()
             backup.sync_status = "idle"
             session.commit()
+
+
+@skip_in_production_or_missing_fixture()
+class TestPhase3StrictStorageModeJsonGuard(unittest.TestCase):
+    """Tests Phase 3 Rule E1: Data/*.json readers strictly enforce BackupModel.storage_mode in ('full', 'offline')."""
+
+    TEST_BACKUP_ID = "1791895360"
+
+    def setUp(self):
+        reset_test_backup()
+        close_all_engines()
+        SceneManager.clear_cache()
+        from tests.seed_test_backup import seed_test_backup
+        seed_test_backup(self.TEST_BACKUP_ID)
+
+    def tearDown(self):
+        SceneManager.clear_cache()
+        close_all_engines()
+        reset_test_backup()
+
+    def test_storage_mode_guards_fetch_excerpt_and_load_skeletons_or_json_fallback(self):
+        import json
+        from db import curation_service
+        from db.models import BackupModel, ChannelModel
+        from db.scene_service import fetch_message_excerpt
+        from db.skeleton_models import MessageSkeletonModel, SkeletonFlags
+        from db.session import skeleton_db_session
+
+        base_path = t.get_backup_path(self.TEST_BACKUP_ID)
+        with db_session(backup_id=self.TEST_BACKUP_ID, backup_path=base_path) as session:
+            ch = session.query(ChannelModel).filter(
+                ChannelModel.backup_id == self.TEST_BACKUP_ID,
+                ChannelModel.type != "GuildCategory",
+            ).first()
+            self.assertIsNotNone(ch)
+            ch_id = str(ch.discord_id)
+            ch_rel = str(ch.path)
+
+        msg_id = "987654321098765432"
+        # Ensure skeletons.sqlite has ZERO rows for ch_id so _load_skeletons_or_json_fallback exercises JSON fallback
+        with skeleton_db_session(backup_id=self.TEST_BACKUP_ID, backup_path=base_path) as sk_s:
+            sk_s.query(MessageSkeletonModel).filter_by(channel_discord_id=int(ch_id)).delete(synchronize_session=False)
+            sk_s.commit()
+
+        # Plant a Data/<ch.path> file with distinctive text
+        json_file = Path(base_path) / "Data" / ch_rel
+        json_file.parent.mkdir(parents=True, exist_ok=True)
+        json_file.write_text(
+            json.dumps(
+                {
+                    "channel": {"id": ch_id, "name": "test"},
+                    "messages": [
+                        {
+                            "id": msg_id,
+                            "type": "Default",
+                            "timestamp": "2023-11-14T22:15:00+00:00",
+                            "content": "LOCAL_JSON_DISK_TEXT",
+                            "author": {"id": "777001", "name": "Tester"},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # 1. 'backupless' mode MUST ignore leftover Data/*.json completely
+        with db_session(backup_id=self.TEST_BACKUP_ID, backup_path=base_path) as session:
+            b = session.query(BackupModel).filter_by(backup_id=self.TEST_BACKUP_ID).one()
+            b.storage_mode = "backupless"
+            session.commit()
+            ch_obj = session.query(ChannelModel).filter_by(backup_id=self.TEST_BACKUP_ID, discord_id=ch_id).one()
+            ex_backupless = fetch_message_excerpt(self.TEST_BACKUP_ID, base_path, ch_obj, msg_id)
+            self.assertNotEqual(ex_backupless, "LOCAL_JSON_DISK_TEXT")
+            loaded_bl = curation_service._load_skeletons_or_json_fallback(
+                self.TEST_BACKUP_ID, base_path, ch_obj
+            )
+            self.assertEqual(loaded_bl, [], "backupless must never fall back to reading Data/*.json")
+
+        # 2. 'full' and 'offline' modes MUST permit reading Data/*.json
+        for allowed_mode in ("full", "offline"):
+            with db_session(backup_id=self.TEST_BACKUP_ID, backup_path=base_path) as session:
+                b = session.query(BackupModel).filter_by(backup_id=self.TEST_BACKUP_ID).one()
+                b.storage_mode = allowed_mode
+                session.commit()
+                ch_obj = session.query(ChannelModel).filter_by(backup_id=self.TEST_BACKUP_ID, discord_id=ch_id).one()
+                ex_allowed = fetch_message_excerpt(self.TEST_BACKUP_ID, base_path, ch_obj, msg_id)
+                self.assertEqual(ex_allowed, "LOCAL_JSON_DISK_TEXT")
+                loaded_ok = curation_service._load_skeletons_or_json_fallback(
+                    self.TEST_BACKUP_ID, base_path, ch_obj
+                )
+                matched_ok = next((r for r in loaded_ok if str(r.message_id) == msg_id), None)
+                self.assertIsNotNone(matched_ok)
+
+    def test_indexers_ignore_leftover_json_on_zero_skeletons_and_reject_rescan_in_backupless(self):
+        import json
+        import utils.exceptions as exc
+        from db.models import BackupModel, ChannelModel
+        from db.session import skeleton_db_session
+        from db.skeleton_models import MessageSkeletonModel
+        from index_events import _load_event_item_data, index_event_categories
+        from index_scenes import index_scenes, process_channel
+        from index_sessions import process_chatroom_channel
+        from models import Category, Channel
+
+        base_path = t.get_backup_path(self.TEST_BACKUP_ID)
+        with db_session(backup_id=self.TEST_BACKUP_ID, backup_path=base_path) as session:
+            b = session.query(BackupModel).filter_by(backup_id=self.TEST_BACKUP_ID).one()
+            b.storage_mode = "backupless"
+            ch = session.query(ChannelModel).filter(
+                ChannelModel.backup_id == self.TEST_BACKUP_ID,
+                ChannelModel.type != "GuildCategory",
+            ).first()
+            self.assertIsNotNone(ch)
+            ch_did = str(ch.discord_id)
+            ch_rel = str(ch.path)
+            ch_name = str(ch.name)
+            session.commit()
+
+        # Clear skeletons for ch_did so it has 0 skeletons while planting a Data/<ch_rel> JSON on disk
+        with skeleton_db_session(backup_id=self.TEST_BACKUP_ID, backup_path=base_path) as sk_s:
+            sk_s.query(MessageSkeletonModel).filter_by(channel_discord_id=int(ch_did)).delete(synchronize_session=False)
+            sk_s.commit()
+
+        json_file = Path(base_path) / "Data" / ch_rel
+        json_file.parent.mkdir(parents=True, exist_ok=True)
+        json_file.write_text(
+            json.dumps(
+                {
+                    "guild": {"id": "1", "name": "G"},
+                    "channel": {"id": ch_did, "name": ch_name, "type": "GuildTextChat", "category": "RP"},
+                    "messages": [
+                        {
+                            "id": "999999999999999001",
+                            "type": "Default",
+                            "timestamp": "2024-01-01T00:00:00+00:00",
+                            "content": "Should NEVER be read in backupless mode",
+                            "author": {"id": "1", "name": "Hero"},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        ch_obj = Channel(id=ch_did, name=ch_name, position=1, path=ch_rel)
+        cat_obj = Category(id="1019770957172326470", name="RP", position=1, path="RP", channels=[ch_obj])
+
+        rp_scenes, rp_flags = process_channel(
+            ch_obj,
+            "1",
+            backup_id=self.TEST_BACKUP_ID,
+            backup_path=base_path,
+            rescan_json=False,
+        )
+        self.assertEqual((rp_scenes, rp_flags), ([], []))
+
+        chat_sessions = process_chatroom_channel(
+            ch_obj,
+            "1",
+            backup_id=self.TEST_BACKUP_ID,
+            backup_path=base_path,
+            rescan_json=False,
+        )
+        self.assertEqual(chat_sessions, [])
+
+        ev_item_data = _load_event_item_data(
+            ch_obj,
+            is_thread=False,
+            category_name="Events",
+            parent_channel=None,
+            data_folder=(Path(base_path) / "Data").as_posix(),
+            backup_id=self.TEST_BACKUP_ID,
+            backup_path=base_path,
+            use_skeletons=True,
+            has_skels_db=True,
+            resolved_flags_map={},
+            excerpts_map={},
+        )
+        self.assertIsNone(ev_item_data)
+
+        with self.assertRaises(exc.IndexScenesError):
+            index_scenes(backup_id=self.TEST_BACKUP_ID, backup_path=base_path, rescan_json=True)
+        with self.assertRaises(exc.IndexScenesError):
+            index_event_categories(
+                [cat_obj],
+                data_folder=(Path(base_path) / "Data").as_posix(),
+                backup_id=self.TEST_BACKUP_ID,
+                backup_path=base_path,
+                rescan_json=True,
+            )
+
+        # Backupless offline re-index (rescan_json=False) when skeletons.sqlite is completely absent
+        # must return [] / None cleanly instead of raising IndexScenesError or reading leftover Data/*.json
+        from db.session import get_skeleton_sqlite_path
+
+        close_all_engines()
+        skel_db_file = Path(get_skeleton_sqlite_path(base_path))
+        if skel_db_file.exists():
+            os.remove(skel_db_file)
+
+        self.assertEqual(
+            index_event_categories(
+                [cat_obj],
+                data_folder=(Path(base_path) / "Data").as_posix(),
+                backup_id=self.TEST_BACKUP_ID,
+                backup_path=base_path,
+                rescan_json=False,
+            ),
+            [],
+        )
+        self.assertIsNone(
+            _load_event_item_data(
+                ch_obj,
+                is_thread=False,
+                category_name="Events",
+                parent_channel=None,
+                data_folder=(Path(base_path) / "Data").as_posix(),
+                backup_id=self.TEST_BACKUP_ID,
+                backup_path=base_path,
+                use_skeletons=False,
+                has_skels_db=False,
+                resolved_flags_map={},
+                excerpts_map={},
+                rescan_json=False,
+            )
+        )
+        self.assertEqual(
+            process_channel(
+                ch_obj,
+                "1",
+                backup_id=self.TEST_BACKUP_ID,
+                backup_path=base_path,
+                rescan_json=False,
+            ),
+            ([], []),
+        )
+        self.assertEqual(
+            process_chatroom_channel(
+                ch_obj,
+                "1",
+                backup_id=self.TEST_BACKUP_ID,
+                backup_path=base_path,
+                rescan_json=False,
+            ),
+            [],
+        )
+
+
+class TestPhase6MaintenanceCleanup(unittest.TestCase):
+    """Tests Phase 6 character pruning (including multi-level unnest safety) and manual curation cleanup."""
+
+    def _create_backup(self, tmp_dir: str, bid: str, *, debug_files: bool = False) -> Path:
+        from db.models import BackupModel
+        from db.session import init_db
+
+        b_dir = Path(tmp_dir) / "Backups" / f"Backup_{bid}"
+        b_dir.mkdir(parents=True, exist_ok=True)
+        init_db(engine_or_backup_id=bid, backup_path=b_dir.as_posix())
+        with db_session(backup_id=bid, backup_path=b_dir.as_posix()) as session:
+            session.add(
+                BackupModel(
+                    backup_id=bid,
+                    backup_name=f"Backup_{bid}",
+                    server_id="857848490683269161",
+                    server_name="Test Guild",
+                    debug_files=debug_files,
+                )
+            )
+            session.commit()
+        return b_dir
+
+    def test_prune_unused_characters_preserves_references_and_unnests_children_safely(self):
+        import json
+        import tempfile
+        from datetime import datetime, timezone
+        from db import character_service
+        from db.models import (
+            CharacterGroupModel,
+            CharacterNameModel,
+            GroupNameModel,
+            IssueKind,
+            IssueReason,
+            SceneKind,
+            SceneParticipantModel,
+            SceneStatus,
+        )
+        from db.session import skeleton_db_session
+        from db.skeleton_models import MessageSkeletonModel, SkeletonFlags
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            try:
+                bid = "660000101"
+                b_dir = self._create_backup(tmp_dir, bid, debug_files=True)
+                b_path = b_dir.as_posix()
+                now_utc = datetime.now(timezone.utc)
+
+                with db_session(backup_id=bid, backup_path=b_path) as session:
+                    writer = WriterModel(backup_id=bid, display_name="WriterOne", discord_user_id="100000000000000001")
+                    session.add(writer)
+                    session.flush()
+
+                    grp = CharacterGroupModel(backup_id=bid)
+                    session.add(grp)
+                    session.flush()
+                    session.add(GroupNameModel(group_pk=grp.pk, name="Main Cast", position=0))
+
+                    grp_unused = CharacterGroupModel(backup_id=bid)
+                    session.add(grp_unused)
+                    session.flush()
+                    session.add(GroupNameModel(group_pk=grp_unused.pk, name="Unused Cast", position=0))
+
+                    grp_empty_pre = CharacterGroupModel(backup_id=bid)
+                    session.add(grp_empty_pre)
+                    session.flush()
+                    session.add(GroupNameModel(group_pk=grp_empty_pre.pk, name="Already Empty Cast", position=0))
+
+                    ch_cat = ChannelModel(
+                        backup_id=bid,
+                        discord_id="1001",
+                        type="GuildCategory",
+                        name="RP",
+                        position=1,
+                        path="1001",
+                    )
+                    session.add(ch_cat)
+                    session.flush()
+
+                    ch_room = ChannelModel(
+                        backup_id=bid,
+                        discord_id="2001",
+                        type="GuildTextChat",
+                        parent_pk=ch_cat.pk,
+                        name="tavern",
+                        position=1,
+                        path="2001.json",
+                    )
+                    session.add(ch_room)
+                    session.flush()
+
+                    scene = SceneModel(
+                        backup_id=bid,
+                        channel_pk=ch_room.pk,
+                        category_pk=ch_cat.pk,
+                        kind=SceneKind.SCENE.value,
+                        status=SceneStatus.CLOSED.value,
+                        start_message_id="5001",
+                        end_message_id="5005",
+                        message_count=2,
+                        start_at=now_utc,
+                        end_at=now_utc,
+                        start_author_id="1",
+                        end_author_id="1",
+                    )
+                    session.add(scene)
+                    session.flush()
+
+                    # Helper to insert character + aliases
+                    def add_char(cid: int, names, parent_pk=None, version_type=None, writer_pk=None, group_pk=None):
+                        cm = CharacterModel(
+                            backup_id=bid,
+                            char_id=cid,
+                            parent_pk=parent_pk,
+                            version_type=version_type,
+                            writer_pk=writer_pk,
+                            group_pk=group_pk,
+                            origin="canon",
+                            activity="active",
+                        )
+                        session.add(cm)
+                        session.flush()
+                        for pos, nm in enumerate(names):
+                            session.add(CharacterNameModel(character_pk=cm.pk, name=nm, position=pos))
+                        return cm
+
+                    # 1: Referenced in skeletons.sqlite (with writer, group, and aliases)
+                    c_skel = add_char(1, ["SkeletonHero", "SkelAlias"], writer_pk=writer.pk, group_pk=grp.pk)
+                    # 2: Referenced ONLY via SceneParticipantModel
+                    c_part = add_char(2, ["ParticipantChar"], group_pk=grp.pk)
+                    session.add(SceneParticipantModel(scene_pk=scene.pk, character_pk=c_part.pk, position=0, message_count=1))
+                    # 3: Referenced ONLY via resolved FlaggedMessageModel.override_author (by char_id)
+                    add_char(3, ["OverrideIdChar"])
+                    # 4: Referenced ONLY via unresolved manual FlaggedMessageModel.override_author (by name)
+                    add_char(4, ["OverrideNameChar", "ONameAlias"])
+                    # 5: Referenced ONLY via SceneIssueModel.previous_chars
+                    add_char(5, ["IssueRefChar"])
+                    # 6: Unused parent whose child (7) IS used -> 6 pruned, 7 unnested & preserved!
+                    c_unused_parent = add_char(6, ["UnusedParent"])
+                    add_char(7, ["SurvivingChild", "ChildAlias"], parent_pk=c_unused_parent.pk, version_type="alter_ego", writer_pk=writer.pk)
+                    # 8 -> 9 -> 10: Unused grandparent -> Surviving parent -> Surviving child (8 pruned, 9 unnested, 10 stays nested under 9)
+                    c_gp_unused = add_char(8, ["UnusedGrandparent"])
+                    c_p_surv = add_char(9, ["SurvivingMidParent"], parent_pk=c_gp_unused.pk, version_type="alter_ego")
+                    add_char(10, ["SurvivingGrandchild"], parent_pk=c_p_surv.pk, version_type="npc")
+                    # 11 -> 12 -> 13: Unused grandparent -> Unused parent -> Surviving child (11 & 12 pruned, 13 unnested!)
+                    c_gp2 = add_char(11, ["UnusedGP2"])
+                    c_p2 = add_char(12, ["UnusedP2"], parent_pk=c_gp2.pk, version_type="alter_ego")
+                    add_char(13, ["SurvivingLeaf"], parent_pk=c_p2.pk, version_type="familiar")
+                    # 14 -> 15 -> 16: Surviving grandparent -> Unused parent -> Surviving child (15 pruned, 16 unnested, 14 & 16 survive)
+                    c_gp3 = add_char(14, ["SurvivingGP3"])
+                    c_p3 = add_char(15, ["UnusedP3"], parent_pk=c_gp3.pk, version_type="alter_ego")
+                    add_char(16, ["SurvivingChildOfUnusedP3"], parent_pk=c_p3.pk, version_type="npc")
+                    # 17: Completely unused character whose name collides with a HUMAN Discord user's username -> MUST BE PRUNED! (and empties Unused Cast)
+                    add_char(17, ["HumanCollisionName"], group_pk=grp_unused.pk)
+                    # 18: Unused child of a surviving parent (1) -> MUST BE PRUNED!
+                    add_char(18, ["UnusedChildOfSurviving"], parent_pk=c_skel.pk, version_type="npc")
+                    # 19: Isolated - preserved ONLY via override_author with BOTH char_id and non-bot Discord user id
+                    add_char(19, ["OverrideBothIdsChar"])
+                    # 20: Isolated - preserved ONLY via override_author as plain string alias
+                    add_char(20, ["OverridePlainStringChar", "PlainStringAlias"])
+                    # 21: Isolated - preserved ONLY via override_author as raw JSON string with char_id
+                    add_char(21, ["OverrideRawJsonChar"])
+                    # 22: Isolated - preserved ONLY via FlaggedMessageModel.author with isBot=True and matching name
+                    add_char(22, ["BotAuthorFlagChar"])
+                    # 23: Isolated - preserved ONLY via SceneModel.start_author_id
+                    add_char(23, ["SceneStartOnlyChar"])
+                    # 24: Isolated - preserved ONLY via SceneModel.end_author_id
+                    add_char(24, ["SceneEndOnlyChar"])
+                    # 25: Isolated - preserved ONLY via SceneIssueModel.next_chars
+                    add_char(25, ["IssueNextOnlyChar"])
+                    # 26: Isolated - preserved ONLY via override_author dict with non-bot user id + matching name
+                    add_char(26, ["OverrideUserIdAndNameChar"])
+                    # 27: Isolated - preserved ONLY via override_author raw JSON string with id
+                    add_char(27, ["RawJsonIdChar"])
+
+                    scene_boundaries = SceneModel(
+                        backup_id=bid,
+                        channel_pk=ch_room.pk,
+                        category_pk=ch_cat.pk,
+                        kind=SceneKind.SCENE.value,
+                        status=SceneStatus.CLOSED.value,
+                        start_message_id="5010",
+                        end_message_id="5015",
+                        message_count=2,
+                        start_at=now_utc,
+                        end_at=now_utc,
+                        start_author_id="23",
+                        end_author_id="24",
+                    )
+                    session.add(scene_boundaries)
+                    session.flush()
+
+                    # Flagged messages
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6001",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.FAILED_TUPPER.value,
+                            content="resolved override by id",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            resolution=FlaggedResolution.OVERRIDE.value,
+                            override_author={"id": "3", "name": "OverrideIdChar", "isBot": True},
+                            resolved_at=now_utc,
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6002",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.MANUAL.value,
+                            content="manual override by name",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            override_author={"name": "ONameAlias"},
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6003",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.FAILED_TUPPER.value,
+                            content="override with both user id and char_id",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            resolution=FlaggedResolution.OVERRIDE.value,
+                            override_author={
+                                "char_id": 19,
+                                "id": "999999999999999999",
+                                "name": "HumanCollisionName",
+                                "isBot": False,
+                            },
+                            resolved_at=now_utc,
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6004",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.MANUAL.value,
+                            content="override as plain string",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            override_author="PlainStringAlias",
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6005",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.MANUAL.value,
+                            content="override as raw json string char_id",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            override_author=json.dumps({"char_id": 21, "name": "OverrideRawJsonChar"}),
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6006",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.FAILED_TUPPER.value,
+                            content="bot author name reference",
+                            author={"id": "888777666555444333", "name": "BotAuthorFlagChar", "isBot": True},
+                            flagged_at=now_utc,
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6007",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.MANUAL.value,
+                            content="override with non-bot user id and name",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            override_author={
+                                "id": "999999999999999999",
+                                "name": "OverrideUserIdAndNameChar",
+                                "isBot": False,
+                            },
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="6008",
+                            channel_pk=ch_room.pk,
+                            kind=FlaggedKind.MANUAL.value,
+                            content="override as raw json string id",
+                            author={"id": "999888777666555444", "name": "HumanCollisionName", "isBot": False},
+                            flagged_at=now_utc,
+                            override_author=json.dumps({"id": "27", "name": "UnmatchedAlias"}),
+                        )
+                    )
+                    session.add(
+                        SceneIssueModel(
+                            backup_id=bid,
+                            scene_pk=scene.pk,
+                            kind=IssueKind.SOFT_BOUNDARY.value,
+                            reason=IssueReason.ROSTER_CHANGE.value,
+                            candidate_message_id="5003",
+                            previous_chars=[5],
+                            next_chars=[1],
+                            created_at=now_utc,
+                        )
+                    )
+                    session.add(
+                        SceneIssueModel(
+                            backup_id=bid,
+                            scene_pk=scene_boundaries.pk,
+                            kind=IssueKind.SOFT_BOUNDARY.value,
+                            reason=IssueReason.ROSTER_CHANGE.value,
+                            candidate_message_id="5012",
+                            previous_chars=None,
+                            next_chars=[25],
+                            created_at=now_utc,
+                        )
+                    )
+                    session.commit()
+
+                # Populate skeletons.sqlite referencing char_ids 1, 7, 9, 10, 13, 14, 16
+                with skeleton_db_session(backup_id=bid, backup_path=b_path) as sk_s:
+                    for idx, cid in enumerate((1, 7, 9, 10, 13, 14, 16), start=1):
+                        sk_s.add(
+                            MessageSkeletonModel(
+                                channel_discord_id=2001,
+                                message_id=7000 + idx,
+                                author_id=cid,
+                                timestamp_unix=1700000000 + idx,
+                                flags=int(SkeletonFlags.IS_DEFAULT | SkeletonFlags.IS_TUPPER),
+                            )
+                        )
+                    sk_s.commit()
+
+                res = character_service.prune_unused_characters(bid, b_path)
+                # Unused: 6, 8, 11, 12, 15, 17, 18 -> 7 pruned
+                # Unnested: 7 (from 6), 9 (from 8), 13 (from 12), 16 (from 15) -> 4 unnested
+                # Preserved: 1..5, 7, 9, 10, 13, 14, 16, 19..27 -> 20 preserved
+                self.assertEqual(res["pruned_characters"], 7)
+                self.assertEqual(res["pruned_groups"], 2)
+                self.assertEqual(set(res["pruned_group_names"]), {"Unused Cast", "Already Empty Cast"})
+                self.assertEqual(res["unnested_children"], 4)
+                self.assertEqual(res["preserved_characters"], 20)
+                self.assertEqual(
+                    set(res["unnested_names"]),
+                    {"SurvivingChild", "SurvivingMidParent", "SurvivingLeaf", "SurvivingChildOfUnusedP3"},
+                )
+
+                with db_session(backup_id=bid, backup_path=b_path) as session:
+                    chars = session.query(CharacterModel).filter_by(backup_id=bid).all()
+                    by_cid = {c.char_id: c for c in chars}
+                    self.assertEqual(
+                        set(by_cid.keys()),
+                        {1, 2, 3, 4, 5, 7, 9, 10, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 26, 27},
+                    )
+
+                    # Preserved aliases, writer, group intact
+                    self.assertEqual([n.name for n in sorted(by_cid[1].names, key=lambda x: x.position)], ["SkeletonHero", "SkelAlias"])
+                    self.assertIsNotNone(by_cid[1].writer_pk)
+                    self.assertIsNotNone(by_cid[1].group_pk)
+                    self.assertIsNotNone(by_cid[2].group_pk)
+                    self.assertEqual(session.query(CharacterGroupModel).filter_by(backup_id=bid).count(), 1)
+                    self.assertEqual(session.query(GroupNameModel).count(), 1)
+                    self.assertEqual(session.query(WriterModel).filter_by(backup_id=bid).count(), 1)
+
+                    # Unnested children have parent_pk=None, version_type=None, and kept aliases/writer
+                    for unnested_cid in (7, 9, 13, 16):
+                        self.assertIsNone(by_cid[unnested_cid].parent_pk)
+                        self.assertIsNone(by_cid[unnested_cid].version_type)
+                    self.assertEqual([n.name for n in sorted(by_cid[7].names, key=lambda x: x.position)], ["SurvivingChild", "ChildAlias"])
+                    self.assertIsNotNone(by_cid[7].writer_pk)
+
+                    # Grandchild 10 stayed nested under surviving parent 9
+                    self.assertEqual(by_cid[10].parent_pk, by_cid[9].pk)
+                    self.assertEqual(by_cid[10].version_type, "npc")
+
+                # Snapshot Info/character_list.json updated cleanly
+                snap_file = b_dir / "Info" / "character_list.json"
+                self.assertTrue(snap_file.is_file())
+                snap_data = json.loads(snap_file.read_text(encoding="utf-8"))
+                snap_cids = {c["char_id"] for c in snap_data.get("characters", [])}
+                for top_cid in (1, 2, 3, 4, 5, 7, 9, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 26, 27):
+                    self.assertIn(top_cid, snap_cids)
+                for pruned_cid in (6, 8, 11, 12, 15, 17, 18):
+                    self.assertNotIn(pruned_cid, snap_cids)
+
+                # Isolated boolean-trap check: stray True must NOT falsely preserve char_id=1
+                bid_bool = "660000109"
+                b_bool_dir = self._create_backup(tmp_dir, bid_bool, debug_files=True)
+                b_bool_path = b_bool_dir.as_posix()
+                with db_session(backup_id=bid_bool, backup_path=b_bool_path) as b_sess:
+                    c_bool_target = CharacterModel(
+                        backup_id=bid_bool,
+                        char_id=1,
+                        origin="canon",
+                        activity="active",
+                    )
+                    c_bool_keep = CharacterModel(
+                        backup_id=bid_bool,
+                        char_id=2,
+                        origin="canon",
+                        activity="active",
+                    )
+                    b_sess.add_all([c_bool_target, c_bool_keep])
+                    b_sess.flush()
+                    b_sess.add(CharacterNameModel(character_pk=c_bool_target.pk, name="BoolTrapOne", position=0))
+                    b_sess.add(CharacterNameModel(character_pk=c_bool_keep.pk, name="KeptCharTwo", position=0))
+                    b_sess.add(
+                        FlaggedMessageModel(
+                            backup_id=bid_bool,
+                            message_id="9001",
+                            kind=FlaggedKind.MANUAL.value,
+                            content="stray bool author/override",
+                            author=True,
+                            override_author=True,
+                            flagged_at=now_utc,
+                        )
+                    )
+                    b_sess.add(
+                        FlaggedMessageModel(
+                            backup_id=bid_bool,
+                            message_id="9002",
+                            kind=FlaggedKind.MANUAL.value,
+                            content="stray bool dict char_id/id",
+                            author={"id": True, "isBot": False},
+                            override_author={"char_id": True, "id": True},
+                            flagged_at=now_utc,
+                        )
+                    )
+                    b_sess.add(
+                        SceneIssueModel(
+                            backup_id=bid_bool,
+                            kind=IssueKind.SOFT_BOUNDARY.value,
+                            reason=IssueReason.ROSTER_CHANGE.value,
+                            candidate_message_id="9003",
+                            previous_chars=[True],
+                            next_chars=[True, 2],
+                            created_at=now_utc,
+                        )
+                    )
+                    b_sess.commit()
+
+                res_bool = character_service.prune_unused_characters(bid_bool, b_bool_path)
+                self.assertEqual(res_bool["pruned_characters"], 1)
+                self.assertEqual(res_bool["preserved_characters"], 1)
+                with db_session(backup_id=bid_bool, backup_path=b_bool_path) as b_sess:
+                    rem_cids = {c.char_id for c in b_sess.query(CharacterModel).filter_by(backup_id=bid_bool).all()}
+                    self.assertEqual(rem_cids, {2})
+            finally:
+                close_all_engines()
+
+    def test_manual_issue_and_flagged_single_and_bulk_delete_validation(self):
+        import json
+        import tempfile
+        from datetime import datetime, timezone
+        from db import curation_service
+        from db.models import IssueKind, IssueReason, IssueResolution
+        import utils.exceptions as exc_mod
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            try:
+                bid = "660000102"
+                other_bid = "660000103"
+                b_dir = self._create_backup(tmp_dir, bid, debug_files=True)
+                other_dir = self._create_backup(tmp_dir, other_bid, debug_files=False)
+                b_path = b_dir.as_posix()
+                now_utc = datetime.now(timezone.utc)
+
+                with db_session(backup_id=bid, backup_path=b_path) as session:
+                    # SceneIssue rows
+                    iss_manual_kind = SceneIssueModel(
+                        backup_id=bid,
+                        kind="manual",
+                        reason="manual",
+                        candidate_message_id="1001",
+                        created_at=now_utc,
+                    )
+                    iss_manual_reopened = SceneIssueModel(
+                        backup_id=bid,
+                        kind=IssueKind.SOFT_BOUNDARY.value,
+                        reason=IssueReason.MANUAL.value,
+                        candidate_message_id="1002",
+                        created_at=now_utc,
+                    )
+                    iss_manual_resolved = SceneIssueModel(
+                        backup_id=bid,
+                        kind=IssueKind.SOFT_BOUNDARY.value,
+                        reason=IssueReason.MANUAL.value,
+                        candidate_message_id="1003",
+                        created_at=now_utc,
+                        resolved_at=now_utc,
+                        resolution=IssueResolution.SPLIT.value,
+                    )
+                    iss_normalized_merged = SceneIssueModel(
+                        backup_id=bid,
+                        kind=IssueKind.AUTO_SPLIT.value,
+                        reason=IssueReason.MANUAL.value,
+                        candidate_message_id="1004",
+                        created_at=now_utc,
+                        resolved_at=now_utc,
+                        resolution=IssueResolution.MERGED.value,
+                    )
+                    iss_auto_unres = SceneIssueModel(
+                        backup_id=bid,
+                        kind=IssueKind.AUTO_SPLIT.value,
+                        reason=IssueReason.SEPARATE_ROSTER.value,
+                        candidate_message_id="1005",
+                        created_at=now_utc,
+                    )
+                    iss_auto_res = SceneIssueModel(
+                        backup_id=bid,
+                        kind=IssueKind.SOFT_BOUNDARY.value,
+                        reason=IssueReason.INACTIVITY_GAP.value,
+                        candidate_message_id="1006",
+                        created_at=now_utc,
+                        resolved_at=now_utc,
+                        resolution=IssueResolution.MERGED.value,
+                    )
+                    session.add_all([
+                        iss_manual_kind,
+                        iss_manual_reopened,
+                        iss_manual_resolved,
+                        iss_normalized_merged,
+                        iss_auto_unres,
+                        iss_auto_res,
+                    ])
+
+                    # FlaggedMessage rows
+                    fm_manual_1 = FlaggedMessageModel(
+                        backup_id=bid,
+                        message_id="800000000000000001",
+                        kind=FlaggedKind.MANUAL.value,
+                        content="Manual 1",
+                        author={"id": "555", "name": "User"},
+                        flagged_at=now_utc,
+                    )
+                    fm_manual_2 = FlaggedMessageModel(
+                        backup_id=bid,
+                        message_id="800000000000000002",
+                        kind=FlaggedKind.MANUAL.value,
+                        content="Manual 2",
+                        author={"id": "555", "name": "User"},
+                        flagged_at=now_utc,
+                    )
+                    fm_manual_resolved = FlaggedMessageModel(
+                        backup_id=bid,
+                        message_id="800000000000000003",
+                        kind=FlaggedKind.MANUAL.value,
+                        content="Manual resolved",
+                        author={"id": "555", "name": "User"},
+                        flagged_at=now_utc,
+                        resolution=FlaggedResolution.KEPT.value,
+                        resolved_at=now_utc,
+                    )
+                    fm_auto_unres = FlaggedMessageModel(
+                        backup_id=bid,
+                        message_id="800000000000000004",
+                        kind=FlaggedKind.FAILED_TUPPER.value,
+                        content="Auto unres",
+                        author={"id": "555", "name": "User"},
+                        flagged_at=now_utc,
+                    )
+                    fm_auto_res = FlaggedMessageModel(
+                        backup_id=bid,
+                        message_id="800000000000000005",
+                        kind=FlaggedKind.OOC_BOUNDARY.value,
+                        content="Auto res",
+                        author={"id": "555", "name": "User"},
+                        flagged_at=now_utc,
+                        resolution=FlaggedResolution.IGNORED.value,
+                        resolved_at=now_utc,
+                    )
+                    session.add_all([fm_manual_1, fm_manual_2, fm_manual_resolved, fm_auto_unres, fm_auto_res])
+                    session.commit()
+
+                    pk_manual_kind = iss_manual_kind.pk
+                    pk_manual_reopened = iss_manual_reopened.pk
+                    pk_manual_resolved = iss_manual_resolved.pk
+                    pk_normalized_merged = iss_normalized_merged.pk
+                    pk_auto_unres = iss_auto_unres.pk
+                    pk_fm_manual_2 = fm_manual_2.pk
+
+                with db_session(backup_id=other_bid, backup_path=other_dir.as_posix()) as o_sess:
+                    o_iss = SceneIssueModel(
+                        pk=999,
+                        backup_id=other_bid,
+                        kind="manual",
+                        reason="manual",
+                        candidate_message_id="9999",
+                        created_at=now_utc,
+                    )
+                    o_fm = FlaggedMessageModel(
+                        backup_id=other_bid,
+                        message_id="800000000000000999",
+                        kind=FlaggedKind.MANUAL.value,
+                        content="Other backup",
+                        author={"id": "555", "name": "User"},
+                        flagged_at=now_utc,
+                    )
+                    o_sess.add_all([o_iss, o_fm])
+                    o_sess.commit()
+                    other_iss_pk = o_iss.pk
+
+                # Also verify backup_id scoping in shared-DB mode (e.g. Postgres / multi-backup DB)
+                with db_session(backup_id=bid, backup_path=b_path) as session:
+                    from db.models import BackupModel
+                    session.add(BackupModel(backup_id="660000199", backup_name="SameDbOther"))
+                    session.flush()
+                    session.add(
+                        SceneIssueModel(
+                            pk=888,
+                            backup_id="660000199",
+                            kind="manual",
+                            reason="manual",
+                            candidate_message_id="8888",
+                            created_at=now_utc,
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id="660000199",
+                            message_id="800000000000000888",
+                            kind=FlaggedKind.MANUAL.value,
+                            content="Shared DB other",
+                            author={"id": "555", "name": "User"},
+                            flagged_at=now_utc,
+                        )
+                    )
+                    session.commit()
+
+                # Reject auto-detected, resolved, and missing/cross-backup single deletes
+                with self.assertRaises(exc_mod.ValidationError):
+                    curation_service.delete_manual_scene_issue(bid, pk_auto_unres, b_path)
+                with self.assertRaises(exc_mod.ValidationError):
+                    curation_service.delete_manual_scene_issue(bid, pk_manual_resolved, b_path)
+                with self.assertRaises(exc_mod.ValidationError):
+                    curation_service.delete_manual_scene_issue(bid, pk_normalized_merged, b_path)
+                with self.assertRaises(exc_mod.NotFoundError):
+                    curation_service.delete_manual_scene_issue(bid, other_iss_pk, b_path)
+                with self.assertRaises(exc_mod.NotFoundError):
+                    curation_service.delete_manual_scene_issue(bid, 888, b_path)
+
+                with self.assertRaises(exc_mod.ValidationError):
+                    curation_service.delete_manual_flagged_message(bid, "800000000000000004", b_path)
+                with self.assertRaises(exc_mod.ValidationError):
+                    curation_service.delete_manual_flagged_message(bid, "800000000000000003", b_path)
+                with self.assertRaises(exc_mod.NotFoundError):
+                    curation_service.delete_manual_flagged_message(bid, "800000000000000999", b_path)
+                with self.assertRaises(exc_mod.NotFoundError):
+                    curation_service.delete_manual_flagged_message(bid, "800000000000000888", b_path)
+
+                # Single deletes succeed (flagged supports both Snowflake message_id and pk)
+                del_iss = curation_service.delete_manual_scene_issue(bid, pk_manual_kind, b_path)
+                self.assertTrue(del_iss["deleted"])
+                self.assertEqual(del_iss["issue_id"], pk_manual_kind)
+
+                del_fm = curation_service.delete_manual_flagged_message(bid, "800000000000000001", b_path)
+                self.assertTrue(del_fm["deleted"])
+                self.assertEqual(del_fm["message_id"], "800000000000000001")
+
+                # Snapshot updated (fm_manual_1 removed, fm_manual_2 & fm_auto_unres present)
+                bad_json = json.loads((b_dir / "Info" / "bad_messages.json").read_text(encoding="utf-8"))
+                self.assertNotIn("800000000000000001", bad_json)
+                self.assertIn("800000000000000002", bad_json)
+                self.assertIn("800000000000000004", bad_json)
+
+                # Delete second manual flagged message by numeric pk too
+                del_fm_by_pk = curation_service.delete_manual_flagged_message(bid, pk_fm_manual_2, b_path)
+                self.assertTrue(del_fm_by_pk["deleted"])
+                self.assertEqual(del_fm_by_pk["message_id"], "800000000000000002")
+
+                # Add two more unresolved manual flagged messages & one manual issue, then test bulk clear
+                with db_session(backup_id=bid, backup_path=b_path) as session:
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="800000000000000010",
+                            kind=FlaggedKind.MANUAL.value,
+                            content="Bulk 1",
+                            author={"id": "555", "name": "User"},
+                            flagged_at=now_utc,
+                        )
+                    )
+                    session.add(
+                        FlaggedMessageModel(
+                            backup_id=bid,
+                            message_id="800000000000000011",
+                            kind=FlaggedKind.MANUAL.value,
+                            content="Bulk 2",
+                            author={"id": "555", "name": "User"},
+                            flagged_at=now_utc,
+                        )
+                    )
+                    session.commit()
+
+                # Bulk clear issues: only iss_manual_reopened remains unresolved manual -> deleted == 1
+                bulk_iss = curation_service.clear_unresolved_manual_scene_issues(bid, b_path)
+                self.assertEqual(bulk_iss, {"deleted": 1})
+
+                # Bulk clear flagged: 2 unresolved manual items -> deleted == 2
+                bulk_fm = curation_service.clear_unresolved_manual_flagged_messages(bid, b_path)
+                self.assertEqual(bulk_fm, {"deleted": 2})
+
+                with db_session(backup_id=bid, backup_path=b_path) as session:
+                    rem_iss_mids = {r.candidate_message_id for r in session.query(SceneIssueModel).filter_by(backup_id=bid).all()}
+                    self.assertEqual(rem_iss_mids, {"1003", "1004", "1005", "1006"})
+                    self.assertIsNone(session.query(SceneIssueModel).filter_by(pk=pk_manual_reopened).first())
+
+                    rem_fm_mids = {r.message_id for r in session.query(FlaggedMessageModel).filter_by(backup_id=bid).all()}
+                    self.assertEqual(
+                        rem_fm_mids,
+                        {"800000000000000003", "800000000000000004", "800000000000000005"},
+                    )
+                    # Same-DB sibling backup untouched
+                    self.assertEqual(session.query(SceneIssueModel).filter_by(backup_id="660000199").count(), 1)
+                    self.assertEqual(session.query(FlaggedMessageModel).filter_by(backup_id="660000199").count(), 1)
+
+                # Other backup untouched
+                with db_session(backup_id=other_bid, backup_path=other_dir.as_posix()) as o_sess:
+                    self.assertEqual(o_sess.query(SceneIssueModel).filter_by(backup_id=other_bid).count(), 1)
+                    self.assertEqual(o_sess.query(FlaggedMessageModel).filter_by(backup_id=other_bid).count(), 1)
+            finally:
+                close_all_engines()
 
 
 if __name__ == "__main__":

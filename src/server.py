@@ -6,6 +6,7 @@ import hmac
 import os
 import re
 import secrets
+import shutil
 import sys
 import json
 import subprocess
@@ -41,7 +42,7 @@ from fastapi.responses import StreamingResponse, FileResponse, RedirectResponse,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, ConfigDict
-from typing import Dict, Any, List, Literal, Optional, Set, Tuple
+from typing import Callable, Dict, Any, List, Literal, Optional, Set, Tuple
 import httpx
 import jwt
 from pathlib import Path
@@ -62,11 +63,24 @@ from utils.path_safety import (
     validate_backup_id,
     validate_snowflake,
 )
-from models.config_schemas import BackupConfigSchema, GlobalConfigSchema, validate_backup_config_payload
-from db import audit_service, character_service, config_service, curation_service, status_service
+from models.config_schemas import (
+    BackupConfigSchema,
+    GlobalConfigSchema,
+    ImportOptionsSchema,
+    validate_backup_config_payload,
+)
+from db import (
+    audit_service,
+    character_service,
+    config_service,
+    curation_service,
+    import_service,
+    offline_service,
+    status_service,
+)
 from db.serializers import clear_runtime_step_overrides
-from db.models import BackupModel, Step, Status, IssueResolution, SyncStatus
-from db.session import db_session
+from db.models import BackupModel, Step, Status, StorageMode, IssueResolution, SyncStatus
+from db.session import close_engine, db_session, has_db
 from sqlalchemy.exc import SQLAlchemyError
 
 
@@ -254,6 +268,13 @@ class ReindexBackupRequest(BaseModel):
     rescan_json: bool = False
 
 
+class ArchiveBackupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    download_jsons: bool = True
+    final_sync: bool = False
+
+
 class AuthCallback(BaseModel):
     code: str
     state: Optional[str] = None
@@ -438,17 +459,15 @@ def _snapshot_backup_record(backup_id: str, base_path: str, kind: str, identifie
                     "member_ids": sorted(m.char_id for m in g.characters),
                 }
             if kind == "scene":
-                key_or_pk = str(identifier)
-                q = session.query(SceneModel).filter_by(backup_id=str(backup_id))
-                if key_or_pk.isdigit():
-                    s = q.filter((SceneModel.pk == int(key_or_pk)) | (SceneModel.scene_key == key_or_pk)).first()
-                else:
-                    s = q.filter(SceneModel.scene_key == key_or_pk).first()
+                key_or_pk = str(identifier).strip()
+                if not key_or_pk.isdigit():
+                    return None
+                s = session.query(SceneModel).filter_by(backup_id=str(backup_id), pk=int(key_or_pk)).first()
                 if not s:
                     return None
                 return {
                     "pk": s.pk,
-                    "scene_key": s.scene_key,
+                    "scene_pk": s.pk,
                     "custom_name": s.custom_name,
                     "kind": s.kind,
                     "status": s.status,
@@ -470,17 +489,24 @@ def _snapshot_backup_record(backup_id: str, base_path: str, kind: str, identifie
                     return None
                 return {
                     "pk": issue.pk,
+                    "kind": issue.kind,
+                    "reason": issue.reason,
+                    "candidate_message_id": issue.candidate_message_id,
                     "resolution": issue.resolution,
                     "resolved_note": issue.resolved_note,
                     "scene_pk": issue.scene_pk,
                 }
             if kind == "flagged_message":
-                fm = session.query(FlaggedMessageModel).filter_by(backup_id=str(backup_id), message_id=str(identifier)).first()
+                ident_str = str(identifier).strip()
+                fm = session.query(FlaggedMessageModel).filter_by(backup_id=str(backup_id), message_id=ident_str).first()
+                if not fm and ident_str.isdigit() and int(ident_str) < 10**12:
+                    fm = session.query(FlaggedMessageModel).filter_by(backup_id=str(backup_id), pk=int(ident_str)).first()
                 if not fm:
                     return None
                 return {
                     "pk": fm.pk,
                     "message_id": fm.message_id,
+                    "kind": fm.kind,
                     "resolution": fm.resolution,
                     "resolved_note": fm.resolved_note,
                     "override_content": fm.override_content,
@@ -1861,9 +1887,50 @@ def _extract_storage_mode(payload: Optional[Dict[str, Any]]) -> Optional[str]:
         raw_mode = admin_sec.get("storageMode")
     elif payload.get("storageMode"):
         raw_mode = payload.get("storageMode")
-    if raw_mode in ("backupless", "full"):
+    if raw_mode in ("backupless", "full", "offline"):
         return str(raw_mode)
     return None
+
+
+def _get_backup_sync_and_storage_state(
+    backup_id: str,
+    base_path: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    sync_status_val: Optional[str] = None
+    storage_mode_val: Optional[str] = None
+    if has_db(base_path, backup_id=backup_id):
+        try:
+            with db_session(backup_id=backup_id, backup_path=base_path) as session:
+                b_row = (
+                    session.query(BackupModel)
+                    .filter(BackupModel.backup_id == str(backup_id))
+                    .first()
+                )
+                if b_row is not None:
+                    sync_status_val = str(b_row.sync_status or SyncStatus.IDLE.value)
+                    if b_row.storage_mode:
+                        storage_mode_val = str(b_row.storage_mode)
+        except Exception:
+            pass
+    if storage_mode_val is None:
+        try:
+            cfg = config_service.load_backup_config_dict(backup_id=backup_id, backup_path=base_path)
+            storage_mode_val = _extract_storage_mode(cfg)
+        except Exception:
+            storage_mode_val = None
+    return sync_status_val, storage_mode_val
+
+
+def _assert_storage_mode_unchanged(
+    payload: Optional[Dict[str, Any]],
+    current_mode: Optional[str],
+) -> None:
+    requested_mode = _extract_storage_mode(payload)
+    if requested_mode is not None and current_mode is not None and requested_mode != current_mode:
+        raise HTTPException(
+            status_code=400,
+            detail="Storage mode cannot be changed on an existing backup. Use Archive Backup or create a new backup instead.",
+        )
 
 
 @app.put("/api/backups/{backup_id}/config")
@@ -1872,8 +1939,16 @@ def update_backup_config(backup_id: str, config: BackupConfigSchema, user = Depe
     try:
         safe_payload = validate_backup_config_payload(config)
         safe_payload.pop("rbac", None)
+        safe_payload.pop("import_options", None)
     except Exception:
         raise HTTPException(status_code=422, detail="Invalid configuration payload")
+
+    cur_sync_status, cur_storage_mode = _get_backup_sync_and_storage_state(backup_id, base_path)
+    if cur_sync_status in (SyncStatus.SYNCING.value, SyncStatus.PAUSED.value):
+        raise HTTPException(
+            status_code=409,
+            detail="Finish or cancel the current sync before editing configuration.",
+        )
 
     before_cfg = None
     try:
@@ -1882,12 +1957,24 @@ def update_backup_config(backup_id: str, config: BackupConfigSchema, user = Depe
             before_cfg.pop("rbac", None)
     except Exception:
         before_cfg = None
+    if cur_storage_mode is None:
+        cur_storage_mode = _extract_storage_mode(before_cfg)
+
+    _assert_storage_mode_unchanged(safe_payload, cur_storage_mode)
 
     try:
+        config_service.validate_backup_config_role_overlap(
+            backup_id, base_path, safe_payload, before_cfg=before_cfg
+        )
         _save_backup_config_preserving_rbac(base_path, safe_payload, backup_id=backup_id)
-        new_mode = _extract_storage_mode(safe_payload)
-        if new_mode:
-            status_service.update_backup_storage_mode(backup_id, base_path, new_mode)
+        if cur_sync_status == SyncStatus.FAILED.value and has_db(base_path, backup_id=backup_id):
+            with db_session(backup_id=backup_id, backup_path=base_path) as session:
+                b_row = session.query(BackupModel).filter(BackupModel.backup_id == str(backup_id)).first()
+                if b_row is not None:
+                    b_row.sync_status = SyncStatus.IDLE.value
+                    b_row.active_sync_mode = None
+                    b_row.sync_error = None
+            clear_runtime_step_overrides(str(backup_id))
         _audit(
             action="config.update",
             target_type="config",
@@ -1900,6 +1987,10 @@ def update_backup_config(backup_id: str, config: BackupConfigSchema, user = Depe
             after=safe_payload,
         )
         return {"status": "success"}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise _internal_error(f"Failed to save config for backup {backup_id}", e, backup_id=backup_id)
 
@@ -1907,7 +1998,15 @@ def update_backup_config(backup_id: str, config: BackupConfigSchema, user = Depe
 ALLOWED_STEPS: Dict[str, Dict[str, Any]] = {
     "backup_server.py": {
         "keep_discord_token": True,
-        "allowed_flags": frozenset({"--resume", "--rescan", "--rescan-discord"}),
+        "allowed_flags": frozenset({
+            "--resume",
+            "--rescan",
+            "--rescan-discord",
+            "--archive",
+            "--human-friendly-paths",
+            "--discover-all-threads",
+            "--no-discover-all-threads",
+        }),
     },
     "index_scenes.py": {
         "keep_discord_token": False,
@@ -2051,11 +2150,14 @@ def _validate_full_mode_json_files(backup_id: str, base_path: str) -> None:
                 storage_mode = None
 
     data_dir = Path(base_path) / "Data"
-    has_jsons = data_dir.is_dir() and any(data_dir.rglob("*.json"))
-    if storage_mode != StorageMode.FULL.value or not has_jsons:
+    has_jsons = data_dir.is_dir() and any(
+        not p.name.startswith("_") and not p.name.endswith("_scenes.json")
+        for p in data_dir.rglob("*.json")
+    )
+    if storage_mode not in (StorageMode.FULL.value, StorageMode.OFFLINE.value) or not has_jsons:
         raise HTTPException(
             status_code=400,
-            detail="Local JSON rescan requires 'full' storage_mode with downloaded Data/*.json files.",
+            detail="Local JSON rescan requires 'full' or 'offline' storage_mode with Data/*.json files.",
         )
 
 
@@ -2120,15 +2222,29 @@ def sync_backup(
     if status_service.is_backup_syncing(backup_id, base_path):
         raise HTTPException(status_code=409, detail="Backup sync is already in progress.")
 
-    was_paused = status_service.is_backup_paused(backup_id, base_path)
+    cur_sync_status, cur_storage_mode = _get_backup_sync_and_storage_state(backup_id, base_path)
+    if cur_storage_mode == StorageMode.OFFLINE.value:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot sync an offline/archived backup. Use Offline Re-index instead.",
+        )
+
+    was_paused = (cur_sync_status == SyncStatus.PAUSED.value) or status_service.is_backup_paused(backup_id, base_path)
 
     payload = _coerce_config_payload(req_obj.config, BackupConfigSchema) if req_obj.config is not None else None
     if payload:
+        payload.pop("import_options", None)
+        _assert_storage_mode_unchanged(payload, cur_storage_mode)
+        if was_paused:
+            raise HTTPException(
+                status_code=409,
+                detail="Finish or cancel the current sync before editing configuration.",
+            )
         try:
+            config_service.validate_backup_config_role_overlap(backup_id, base_path, payload)
             _save_backup_config_preserving_rbac(base_path, payload, backup_id=backup_id)
-            new_mode = _extract_storage_mode(payload)
-            if new_mode:
-                status_service.update_backup_storage_mode(backup_id, base_path, new_mode)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             raise _internal_error(f"Failed to save backup config for {backup_id}", e, backup_id=backup_id)
 
@@ -2148,11 +2264,17 @@ def sync_backup(
                 ["--rescan-json"],
             )
     else:
-        extra_flags = (
-            ["--resume"]
-            if (mode == "resume" or (was_paused and mode == "incremental"))
-            else (["--rescan-discord"] if mode == "rescan_discord" else [])
-        )
+        if mode == "resume" or (was_paused and mode == "incremental"):
+            active_sync_mode = status_service.get_active_sync_mode(backup_id, base_path)
+            extra_flags = ["--resume"]
+            if active_sync_mode == "refresh_discord":
+                extra_flags.append("--rescan-discord")
+            elif active_sync_mode == "archive":
+                extra_flags.append("--archive")
+        elif mode == "rescan_discord":
+            extra_flags = ["--rescan-discord"]
+        else:
+            extra_flags = []
         status_service.update_step_status(
             backup_id, base_path, Step.UPDATE.value, Status.RUNNING.value, write_snapshot=False
         )
@@ -2190,13 +2312,29 @@ def run_backup(
     if status_service.is_backup_syncing(backup_id, base_path):
         raise HTTPException(status_code=409, detail="Backup sync is already in progress.")
 
+    cur_sync_status, cur_storage_mode = _get_backup_sync_and_storage_state(backup_id, base_path)
+    if cur_storage_mode == StorageMode.OFFLINE.value:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot sync an offline/archived backup. Use Offline Re-index instead.",
+        )
+
+    was_paused = (cur_sync_status == SyncStatus.PAUSED.value) or status_service.is_backup_paused(backup_id, base_path)
+
     payload = _coerce_config_payload(config, BackupConfigSchema) if config is not None else None
     if payload:
+        payload.pop("import_options", None)
+        _assert_storage_mode_unchanged(payload, cur_storage_mode)
+        if was_paused:
+            raise HTTPException(
+                status_code=409,
+                detail="Finish or cancel the current sync before editing configuration.",
+            )
         try:
+            config_service.validate_backup_config_role_overlap(backup_id, base_path, payload)
             _save_backup_config_preserving_rbac(base_path, payload, backup_id=backup_id)
-            new_mode = _extract_storage_mode(payload)
-            if new_mode:
-                status_service.update_backup_storage_mode(backup_id, base_path, new_mode)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             raise _internal_error(f"Failed to save backup config for {backup_id}", e, backup_id=backup_id)
 
@@ -2214,6 +2352,116 @@ def run_backup(
         after={"config_updated": bool(payload)},
     )
     return {"status": "started"}
+
+
+@app.post("/api/backups/{backup_id}/archive")
+def archive_backup(
+    backup_id: str,
+    req: Optional[ArchiveBackupRequest] = Body(default=None),
+    background_tasks: BackgroundTasks = None,
+    user = Depends(get_current_user),
+):
+    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
+    if isinstance(req, dict):
+        req_obj = ArchiveBackupRequest(**req)
+    else:
+        req_obj = req if req is not None else ArchiveBackupRequest()
+
+    try:
+        check_not_syncing(backup_id, base_path)
+    except exc.ConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    cur_sync_status, current_mode = _get_backup_sync_and_storage_state(backup_id, base_path)
+    if cur_sync_status == SyncStatus.PAUSED.value or status_service.is_backup_paused(backup_id, base_path):
+        raise HTTPException(
+            status_code=409,
+            detail="Finish or cancel the current sync before archiving this backup.",
+        )
+    effective_mode = current_mode or StorageMode.BACKUPLESS.value
+    if effective_mode == StorageMode.OFFLINE.value:
+        raise HTTPException(status_code=400, detail="Backup is already in offline storage mode.")
+
+    is_immediate = (
+        (effective_mode == StorageMode.FULL.value and not req_obj.final_sync)
+        or (effective_mode == StorageMode.BACKUPLESS.value and not req_obj.download_jsons)
+    )
+
+    if is_immediate:
+        try:
+            res = offline_service.archive_backup_immediate(backup_id, base_path)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            raise _internal_error(f"Failed to archive backup {backup_id}", e, backup_id=backup_id)
+
+        api_log(
+            backup_id,
+            "info",
+            f"Archived backup '{backup_id}' immediately ({res['previous_storage_mode']} -> offline).",
+        )
+        _audit(
+            action="backup.archive",
+            target_type="backup",
+            target_id=str(backup_id),
+            actor=actor,
+            actor_role=role_name,
+            backup_id=str(backup_id),
+            backup_dir=base_path,
+            before={"storage_mode": effective_mode},
+            after={
+                "storage_mode": StorageMode.OFFLINE.value,
+                "mode": "immediate",
+                "download_jsons": req_obj.download_jsons,
+                "final_sync": req_obj.final_sync,
+            },
+        )
+        return {
+            "status": "archived",
+            "backup_id": str(backup_id),
+            "previous_storage_mode": res["previous_storage_mode"],
+            "storage_mode": StorageMode.OFFLINE.value,
+            "sync_status": SyncStatus.IDLE.value,
+        }
+
+    status_service.set_active_sync_mode(backup_id, base_path, "archive")
+    status_service.update_step_status(
+        backup_id, base_path, Step.UPDATE.value, Status.RUNNING.value, write_snapshot=False
+    )
+    t.global_log("info", f"API: Starting archive sync for backup {backup_id} (mode={effective_mode})...")
+    if background_tasks is not None:
+        background_tasks.add_task(
+            run_script_in_background,
+            "backup_server.py",
+            backup_id,
+            None,
+            ["--archive"],
+        )
+
+    _audit(
+        action="backup.archive",
+        target_type="backup",
+        target_id=str(backup_id),
+        actor=actor,
+        actor_role=role_name,
+        backup_id=str(backup_id),
+        backup_dir=base_path,
+        before={"storage_mode": effective_mode},
+        after={
+            "storage_mode": effective_mode,
+            "active_sync_mode": "archive",
+            "mode": "background",
+            "download_jsons": req_obj.download_jsons,
+            "final_sync": req_obj.final_sync,
+        },
+    )
+    return {
+        "status": "started",
+        "mode": "archive",
+        "backup_id": str(backup_id),
+        "storage_mode": effective_mode,
+        "active_sync_mode": "archive",
+    }
 
 
 @app.post("/api/backups/{backup_id}/reindex")
@@ -2262,6 +2510,24 @@ def reindex_backup(
     return {"status": "started", "rescan_json": rescan_json}
 
 
+def _rollback_created_backup(backup_id: str, abs_path: str, remove_dir: bool) -> None:
+    try:
+        close_engine(backup_id=backup_id, backup_path=abs_path, sync=False, invalidate_cache=True)
+    except Exception:
+        pass
+    if os.environ.get("DATABASE_URL"):
+        try:
+            with db_session(backup_id=backup_id, backup_path=abs_path) as session:
+                b_row = session.query(BackupModel).filter(BackupModel.backup_id == str(backup_id)).first()
+                if b_row is not None:
+                    session.delete(b_row)
+        except Exception:
+            pass
+    if remove_dir and Path(abs_path).exists():
+        shutil.rmtree(abs_path, ignore_errors=True)
+    t.invalidate_backups_index_cache()
+
+
 @app.post("/api/backups")
 def create_new_backup(
     config: BackupConfigSchema,
@@ -2271,8 +2537,16 @@ def create_new_backup(
     actor = _ensure_instance_admin(user)
     try:
         safe_payload = validate_backup_config_payload(config)
-    except Exception:
-        raise HTTPException(status_code=422, detail="Invalid configuration payload")
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid configuration payload: {e}")
+
+    import_options_raw = safe_payload.pop("import_options", None)
+    requested_storage_mode = _extract_storage_mode(safe_payload)
+    if requested_storage_mode == StorageMode.OFFLINE.value:
+        raise HTTPException(
+            status_code=400,
+            detail="New Discord backups only support 'backupless' or 'full' storage modes.",
+        )
 
     admin_cfg = safe_payload.get("admin")
     if not isinstance(admin_cfg, dict):
@@ -2280,6 +2554,30 @@ def create_new_backup(
         safe_payload["admin"] = admin_cfg
 
     data_root = get_data_root()
+    target_server_id = str(admin_cfg.get("serverId") or safe_payload.get("server_id") or "").strip()
+
+    import_opts: Optional[ImportOptionsSchema] = None
+    source_meta: Optional[Dict[str, Any]] = None
+    if import_options_raw is not None:
+        try:
+            import_opts = ImportOptionsSchema.model_validate(import_options_raw)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Invalid import_options payload: {e}")
+
+        resolve_authorized_backup(import_opts.source_backup_id, actor, min_role="viewer")
+        try:
+            source_meta = import_service.validate_import_source(
+                source_backup_id=import_opts.source_backup_id,
+                target_server_id=target_server_id,
+                data_root=data_root,
+            )
+        except exc.ConflictError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except exc.NotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except (exc.ValidationError, ValueError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     raw_path = admin_cfg.get("path")
     if raw_path:
         try:
@@ -2304,6 +2602,17 @@ def create_new_backup(
         for b in existing_index
         if b.get("path")
     }
+    if import_opts is not None:
+        existing_ids.add(str(import_opts.source_backup_id))
+    if source_meta is not None:
+        if source_meta.get("source_backup_id"):
+            existing_ids.add(str(source_meta["source_backup_id"]))
+        if source_meta.get("source_backup_path"):
+            try:
+                src_rel = Path(source_meta["source_backup_path"]).relative_to(data_root).as_posix()
+                existing_paths.add(src_rel.replace("\\", "/").lower())
+            except ValueError:
+                pass
 
     backups_root = Path(data_root) / "Backups"
     backups_root.mkdir(parents=True, exist_ok=True)
@@ -2317,13 +2626,22 @@ def create_new_backup(
     while str(bid_int) in existing_ids:
         bid_int += 1
     backup_id = str(bid_int)
+    if import_opts is not None and backup_id == str(import_opts.source_backup_id):
+        raise HTTPException(status_code=400, detail="Target backup_id cannot match source_backup_id.")
 
     rel_path = f"Backups/{folder_name}"
     try:
         abs_path = ensure_safe_backup_path(rel_path, data_root).as_posix()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid backup path")
+    if (
+        source_meta is not None
+        and source_meta.get("source_backup_path")
+        and os.path.realpath(abs_path) == os.path.realpath(str(source_meta["source_backup_path"]))
+    ):
+        raise HTTPException(status_code=400, detail="Target backup path cannot match source backup path.")
 
+    created_target_dir = not Path(abs_path).exists()
     os.makedirs(abs_path, exist_ok=True)
     os.makedirs((Path(abs_path) / "Info").as_posix(), exist_ok=True)
 
@@ -2340,6 +2658,7 @@ def create_new_backup(
     if not admin_cfg.get("serverName") and safe_payload.get("server_name"):
         admin_cfg["serverName"] = safe_payload["server_name"]
 
+    import_summary: Optional[Dict[str, int]] = None
     try:
         config_service.save_backup_config_dict(
             backup_id=backup_id,
@@ -2348,6 +2667,7 @@ def create_new_backup(
             create_db_if_missing=True,
         )
         now_utc = datetime.now(timezone.utc)
+        target_storage_mode = requested_storage_mode or StorageMode.BACKUPLESS.value
         with db_session(backup_id=backup_id, backup_path=abs_path) as session:
             b_row = session.query(BackupModel).filter(BackupModel.backup_id == str(backup_id)).first()
             if b_row is not None:
@@ -2356,6 +2676,19 @@ def create_new_backup(
                 b_row.sync_status = SyncStatus.SYNCING.value
                 b_row.sync_started_at = now_utc
                 b_row.sync_error = None
+                if b_row.storage_mode:
+                    target_storage_mode = str(b_row.storage_mode)
+
+        if import_opts is not None and source_meta is not None:
+            import_summary = import_service.import_from_backup_pre_sync(
+                source_id=source_meta["source_backup_id"],
+                source_path=source_meta["source_backup_path"],
+                target_id=backup_id,
+                target_path=abs_path,
+                target_storage_mode=target_storage_mode,
+                options=import_opts,
+            )
+
         status_service.update_step_status(
             backup_id,
             abs_path,
@@ -2367,7 +2700,11 @@ def create_new_backup(
         if is_sqlite_tmp_cache_enabled():
             sync_dirty_sqlite_dbs(force=True)
         t.invalidate_backups_index_cache()
+    except HTTPException:
+        _rollback_created_backup(backup_id, abs_path, created_target_dir)
+        raise
     except Exception as e:
+        _rollback_created_backup(backup_id, abs_path, created_target_dir)
         raise _internal_error("create_new_backup initialize_sql", e)
 
     t.global_log("info", f"API: Created new backup '{backup_id}' at {rel_path}; launching initial sync...")
@@ -2375,6 +2712,17 @@ def create_new_backup(
         background_tasks.add_task(run_script_in_background, "backup_server.py", backup_id)
     else:
         run_script_in_background("backup_server.py", backup_id)
+
+    audit_after = dict(safe_payload)
+    audit_metadata: Optional[Dict[str, Any]] = None
+    if import_opts is not None:
+        import_meta = {
+            **import_opts.model_dump(),
+            "source_storage_mode": source_meta.get("storage_mode") if source_meta else None,
+            "counts": import_summary,
+        }
+        audit_after["import_options"] = import_meta
+        audit_metadata = {"import_options": import_meta}
 
     _audit(
         action="backup.create",
@@ -2385,10 +2733,14 @@ def create_new_backup(
         backup_id=backup_id,
         backup_dir=abs_path,
         write_global=True,
-        after=safe_payload,
+        after=audit_after,
+        metadata=audit_metadata,
     )
 
-    return {"status": "started", "backup_id": backup_id, "path": rel_path}
+    res_payload: Dict[str, Any] = {"status": "started", "backup_id": backup_id, "path": rel_path}
+    if import_summary is not None:
+        res_payload["import_summary"] = import_summary
+    return res_payload
 
 
 # --- CHARACTER ENDPOINTS ---
@@ -3661,8 +4013,37 @@ def get_scene_issues(
 
 
 def check_not_syncing(backup_id: str, base_path: str):
-    if status_service.is_backup_syncing(backup_id, base_path):
-        raise exc.ConflictError("Cannot modify scenes or curation decisions while sync is in progress.")
+    if status_service.is_backup_syncing(backup_id, base_path) or status_service.is_backup_paused(backup_id, base_path):
+        raise exc.ConflictError("Cannot modify scenes or curation decisions while sync is in progress or paused.")
+
+
+def _run_guarded_mutation(
+    backup_id: str,
+    base_path: str,
+    label: str,
+    fn: Callable[[], Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Runs a sync-guarded curation/maintenance mutation with uniform cache invalidation and error mapping."""
+    try:
+        check_not_syncing(backup_id, base_path)
+        res = fn()
+        from models import SceneManager
+        SceneManager.clear_cache(backup_id)
+        return res
+    except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
+        raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"{label} conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
+    except exc.NotFoundError as e:
+        api_log(backup_id, "error", f"{label} not found: {e}")
+        raise HTTPException(status_code=404, detail=str(e))
+    except (exc.ValidationError, ValueError) as e:
+        api_log(backup_id, "error", f"{label} validation error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        api_log(backup_id, "error", f"{label} failed: {e}")
+        raise _internal_error("endpoint error", e)
 
 
 @app.put("/api/backups/{backup_id}/scene-issues/{issue_id}/resolve")
@@ -3775,6 +4156,35 @@ def create_manual_scene_split(backup_id: str, req: ManualSplitRequest, user = De
     except Exception as e:
         api_log(backup_id, "error", f"Manual scene split failed: {e}")
         raise _internal_error("endpoint error", e)
+
+
+@app.delete("/api/backups/{backup_id}/scene-issues/{issue_id}")
+def delete_manual_scene_issue(backup_id: str, issue_id: int, user = Depends(get_current_user)):
+    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
+    before_issue = _snapshot_backup_record(backup_id, base_path, "scene_issue", issue_id)
+    res = _run_guarded_mutation(
+        backup_id,
+        base_path,
+        "Deleting manual scene issue",
+        lambda: curation_service.delete_manual_scene_issue(
+            backup_id=backup_id,
+            issue_id=issue_id,
+            base_path=base_path,
+        ),
+    )
+    _audit(
+        action="scene_issue.delete",
+        target_type="scene_issue",
+        target_id=str(issue_id),
+        actor=actor,
+        actor_role=role_name,
+        backup_id=backup_id,
+        backup_dir=base_path,
+        before=before_issue,
+        after=res,
+    )
+    api_log(backup_id, "base", f"Manual scene issue #{issue_id} deleted.")
+    return res
 
 
 @app.get("/api/backups/{backup_id}/flagged-messages")
@@ -3951,12 +4361,18 @@ def get_flagged_message_full_content(backup_id: str, message_id: str, user = Dep
 
     result: Optional[Dict[str, Any]] = None
 
-    # 1. Local JSON check when in full mode or when local Data/<channel.path> exists on disk
-    if chan_rel_path:
+    # 1. Local JSON check when storage_mode allows Data/*.json ('full' or 'offline')
+    if chan_rel_path and storage_mode in (StorageMode.FULL.value, StorageMode.OFFLINE.value):
+        candidate_roots = (
+            (Path(base_path) / "Data",)
+            if storage_mode == StorageMode.OFFLINE.value
+            else (Path(base_path) / "Data", Path(base_path))
+        )
         candidate_paths: List[Path] = []
-        for root_dir in (Path(base_path) / "Data", Path(base_path)):
+        norm_rel = chan_rel_path.replace("\\", "/")
+        for root_dir in candidate_roots:
             try:
-                cand = safe_join_within(root_dir, chan_rel_path)
+                cand = safe_join_within(root_dir, norm_rel)
                 candidate_paths.append(cand)
             except ValueError:
                 pass
@@ -3979,9 +4395,17 @@ def get_flagged_message_full_content(backup_id: str, message_id: str, user = Dep
                 if result is not None:
                     break
 
-    # 2. Backupless / Discord API hydration
+    # 2. Offline fallback (zero Discord API calls) or Backupless/Full Discord API hydration
     if result is None:
-        if skel_is_deleted:
+        if storage_mode == StorageMode.OFFLINE.value:
+            result = {
+                "content": excerpt_content,
+                "is_deleted": is_deleted_flag,
+                "is_truncated": is_truncated,
+                "hydrated": False,
+                "source": "deleted_fallback" if is_deleted_flag else "excerpt_fallback",
+            }
+        elif skel_is_deleted:
             result = {
                 "content": excerpt_content,
                 "is_deleted": True,
@@ -4284,6 +4708,120 @@ def delete_message_override(backup_id: str, message_id: str, user = Depends(get_
     except Exception as e:
         api_log(backup_id, "error", f"Deleting message override failed: {e}")
         raise _internal_error("endpoint error", e)
+
+
+@app.delete("/api/backups/{backup_id}/flagged-messages/{message_id}")
+def delete_manual_flagged_message(backup_id: str, message_id: str, user = Depends(get_current_user)):
+    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
+    before_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id)
+    res = _run_guarded_mutation(
+        backup_id,
+        base_path,
+        "Deleting manual flagged message",
+        lambda: curation_service.delete_manual_flagged_message(
+            backup_id=backup_id,
+            message_id=message_id,
+            base_path=base_path,
+        ),
+    )
+    _audit(
+        action="flagged_message.delete",
+        target_type="flagged_message",
+        target_id=str(res.get("message_id") or message_id),
+        actor=actor,
+        actor_role=role_name,
+        backup_id=backup_id,
+        backup_dir=base_path,
+        before=before_fm,
+        after=res,
+    )
+    api_log(backup_id, "base", f"Manual flagged message #{res.get('message_id') or message_id} deleted.")
+    return res
+
+
+# --- MAINTENANCE CLEANUP ENDPOINTS ---
+
+
+@app.post("/api/backups/{backup_id}/maintenance/prune-unused-characters")
+def prune_unused_characters(backup_id: str, user = Depends(get_current_user)):
+    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
+    res = _run_guarded_mutation(
+        backup_id,
+        base_path,
+        "Pruning unused characters",
+        lambda: character_service.prune_unused_characters(
+            backup_id=backup_id,
+            base_path=base_path,
+        ),
+    )
+    _audit(
+        action="character.prune_unused",
+        target_type="character",
+        target_id=str(backup_id),
+        actor=actor,
+        actor_role=role_name,
+        backup_id=backup_id,
+        backup_dir=base_path,
+        after=res,
+    )
+    api_log(
+        backup_id,
+        "base",
+        f"Pruned {res['pruned_characters']} unused character(s) and {res.get('pruned_groups', 0)} empty group(s), unnested {res['unnested_children']} child(ren), preserved {res['preserved_characters']} character(s).",
+    )
+    return res
+
+
+@app.post("/api/backups/{backup_id}/maintenance/clear-unresolved-manual-issues")
+def clear_unresolved_manual_issues(backup_id: str, user = Depends(get_current_user)):
+    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
+    res = _run_guarded_mutation(
+        backup_id,
+        base_path,
+        "Clearing unresolved manual scene issues",
+        lambda: curation_service.clear_unresolved_manual_scene_issues(
+            backup_id=backup_id,
+            base_path=base_path,
+        ),
+    )
+    _audit(
+        action="scene_issue.clear_unresolved_manual",
+        target_type="scene_issue",
+        target_id=str(backup_id),
+        actor=actor,
+        actor_role=role_name,
+        backup_id=backup_id,
+        backup_dir=base_path,
+        after=res,
+    )
+    api_log(backup_id, "base", f"Cleared {res['deleted']} unresolved manual scene issue(s).")
+    return res
+
+
+@app.post("/api/backups/{backup_id}/maintenance/clear-unresolved-manual-flagged")
+def clear_unresolved_manual_flagged(backup_id: str, user = Depends(get_current_user)):
+    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
+    res = _run_guarded_mutation(
+        backup_id,
+        base_path,
+        "Clearing unresolved manual flagged messages",
+        lambda: curation_service.clear_unresolved_manual_flagged_messages(
+            backup_id=backup_id,
+            base_path=base_path,
+        ),
+    )
+    _audit(
+        action="flagged_message.clear_unresolved_manual",
+        target_type="flagged_message",
+        target_id=str(backup_id),
+        actor=actor,
+        actor_role=role_name,
+        backup_id=backup_id,
+        backup_dir=base_path,
+        after=res,
+    )
+    api_log(backup_id, "base", f"Cleared {res['deleted']} unresolved manual flagged message(s).")
+    return res
 
 
 # --- USER PROFILE & LOGS ENDPOINTS ---

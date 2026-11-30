@@ -1,30 +1,43 @@
 import React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { Archive, Database, HardDrive } from 'lucide-react';
 import { Modal, Button, Badge } from './ui';
 import type { StorageMode } from '../types';
 
 export interface BackupStorageModeModalSectionProps {
   currentMode: StorageMode;
-  hasDataFiles?: boolean;
-  showConvertWarning: boolean;
-  confirmModeConversion: boolean;
-  onToggleConvertWarning: () => void;
-  onConfirmChange: (checked: boolean) => void;
+  canArchive: boolean;
+  isSyncLocked: boolean;
+  onOpenArchiveModal: () => void;
 }
 
 export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSectionProps> = ({
   currentMode,
-  hasDataFiles = false,
-  showConvertWarning,
-  confirmModeConversion,
-  onToggleConvertWarning,
-  onConfirmChange,
+  canArchive,
+  isSyncLocked,
+  onOpenArchiveModal,
 }) => {
   const isFull = currentMode === 'full';
-  const convertButtonLabel = isFull ? 'Convert to Backupless' : 'Convert to Full backup';
-  const modeDescription = isFull
-    ? 'Converting to Backupless stops updating Data/*.json files on sync and relies on lightweight SQLite skeletons with on-demand Discord message hydration.'
-    : 'Converting to Full backup downloads full DCE-compatible Data/*.json message archives alongside SQLite skeletons during sync.';
+  const isOffline = currentMode === 'offline';
+
+  const modeBadgeVariant = isFull ? 'info' : isOffline ? 'neutral' : 'accent';
+  const modeLabel = isFull
+    ? 'Full Backup'
+    : isOffline
+    ? 'Offline / Archived'
+    : 'Backupless';
+  const modeIcon = isFull ? (
+    <HardDrive size={13} />
+  ) : isOffline ? (
+    <Archive size={13} />
+  ) : (
+    <Database size={13} />
+  );
+
+  const modeDescription = isOffline
+    ? 'Frozen local/archived backup. Discord syncing is disabled; Offline Re-index and local JSON rescans (if Data/*.json files exist) remain available.'
+    : isFull
+    ? 'Stores SQLite skeletons alongside full DCE-compatible Data/*.json archives. Storage mode is immutable between Backupless and Full; use Archive Backup for a one-way transition to Offline mode.'
+    : 'Stores lightweight SQLite skeletons with on-demand Discord message hydration. Storage mode is immutable between Backupless and Full; use Archive Backup for a one-way transition to Offline mode.';
 
   return (
     <div className="flex-col gap-sm">
@@ -43,88 +56,34 @@ export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSecti
         <div className="flex-col gap-xs" style={{ flex: '1 1 280px' }}>
           <div className="flex-row items-center gap-xs flex-wrap">
             <span style={{ fontSize: '0.875rem', fontWeight: 600 }}>Current mode:</span>
-            <Badge variant={isFull ? 'accent' : 'neutral'}>
-              {isFull ? 'Full Backup' : 'Backupless'}
+            <Badge variant={modeBadgeVariant}>
+              {modeIcon}
+              <span>{modeLabel}</span>
             </Badge>
           </div>
-          <span className="text-muted" style={{ fontSize: '0.8rem' }}>
+          <span className="text-muted" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
             {modeDescription}
           </span>
         </div>
 
-        <Button
-          type="button"
-          variant={showConvertWarning ? 'ghost' : 'secondary'}
-          size="sm"
-          onClick={onToggleConvertWarning}
-        >
-          {showConvertWarning ? 'Cancel conversion' : convertButtonLabel}
-        </Button>
-      </div>
-
-      {showConvertWarning && (
-        <div className="banner-danger mb-0 flex-col items-start gap-sm" role="alert">
-          <div className="flex-row items-start gap-xs" style={{ fontWeight: 600, fontSize: '0.875rem' }}>
-            <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-            <span>
-              {isFull
-                ? 'Warning: Converting Full Backup → Backupless'
-                : 'Warning: Converting Backupless → Full Backup'}
-            </span>
-          </div>
-
-          <div style={{ fontSize: '0.825rem', lineHeight: 1.45 }}>
-            {isFull ? (
-              <>
-                <p style={{ margin: '0 0 0.4rem 0' }}>
-                  Existing <code>Data/*.json</code> files will stop updating and go stale, and
-                  on-demand message hydration will query live Discord instead of local JSON files.
-                </p>
-                <p style={{ margin: 0 }}>
-                  If the local JSON files were modified externally or belong to a deleted or heavily
-                  pruned server, converting and syncing may require a full re-index and risk
-                  mismatched channels or messages being tagged as deleted. Clicking &ldquo;Save &amp;
-                  Update now&rdquo; will run a Full Discord Rescan.
-                </p>
-              </>
-            ) : (
-              <>
-                <p style={{ margin: '0 0 0.4rem 0' }}>
-                  Saving this conversion will automatically trigger a{' '}
-                  <strong>Full Discord Rescan</strong> to download complete channel histories into{' '}
-                  <code>Data/*.json</code>.
-                </p>
-                {hasDataFiles && (
-                  <p style={{ margin: 0, fontWeight: 600 }}>
-                    An existing <code>Data/</code> folder was detected for this backup. This will
-                    overwrite all previous <code>Data/*.json</code> files. If you want to keep the old
-                    JSON files, move them to a safe location before proceeding. Are you sure to
-                    proceed?
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.45rem',
-              cursor: 'pointer',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-            }}
+        {!isOffline && canArchive && (
+          <Button
+            type="button"
+            variant="warning"
+            size="sm"
+            disabled={isSyncLocked}
+            onClick={onOpenArchiveModal}
+            icon={<Archive size={14} />}
+            title={
+              isSyncLocked
+                ? 'Finish or cancel the current sync before archiving this backup.'
+                : 'Convert this backup one-way into Offline / Archived mode'
+            }
           >
-            <input
-              type="checkbox"
-              checked={confirmModeConversion}
-              onChange={e => onConfirmChange(e.target.checked)}
-            />
-            <span>I understand, proceed</span>
-          </label>
-        </div>
-      )}
+            Archive Backup
+          </Button>
+        )}
+      </div>
     </div>
   );
 };
@@ -134,10 +93,11 @@ interface BackupFormModalProps {
   admin: Record<string, unknown>;
   isSaving: boolean;
   saveError: string | null;
-  disableSaveOnly?: boolean;
+  isOffline?: boolean;
   onCancel: () => void;
   handleSaveOnly: () => void;
   handleSaveAndRun: () => void;
+  handleSaveAndReindex?: () => void;
   children: React.ReactNode;
 }
 
@@ -146,10 +106,11 @@ export const BackupFormModal: React.FC<BackupFormModalProps> = ({
   admin,
   isSaving,
   saveError,
-  disableSaveOnly = false,
+  isOffline = false,
   onCancel,
   handleSaveOnly,
   handleSaveAndRun,
+  handleSaveAndReindex,
   children,
 }) => {
   const backupTitle =
@@ -173,21 +134,32 @@ export const BackupFormModal: React.FC<BackupFormModalProps> = ({
         Cancel
       </Button>
       <Button
-        variant="secondary"
+        variant={isOffline && !handleSaveAndReindex ? 'primary' : 'secondary'}
         onClick={handleSaveOnly}
-        disabled={isSaving || disableSaveOnly}
-        loading={isSaving && !disableSaveOnly}
-        title={disableSaveOnly ? 'Storage mode conversion requires clicking "Save & Update now"' : undefined}
+        disabled={isSaving}
+        loading={isSaving}
       >
         Save configuration
       </Button>
-      <Button
-        variant="primary"
-        onClick={handleSaveAndRun}
-        loading={isSaving}
-      >
-        Save &amp; Update now
-      </Button>
+      {isOffline ? (
+        handleSaveAndReindex && (
+          <Button
+            variant="primary"
+            onClick={handleSaveAndReindex}
+            loading={isSaving}
+          >
+            Save &amp; Re-index Offline
+          </Button>
+        )
+      ) : (
+        <Button
+          variant="primary"
+          onClick={handleSaveAndRun}
+          loading={isSaving}
+        >
+          Save &amp; Update now
+        </Button>
+      )}
     </div>
   );
 

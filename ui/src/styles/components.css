@@ -368,6 +368,12 @@
   background: var(--surface-card-hover);
 }
 
+.stat-card--active {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 1px var(--accent-primary), 0 4px 14px var(--accent-subtle);
+  background: var(--surface-card-hover);
+}
+
 .stat-card-header {
   display: flex;
   align-items: center;

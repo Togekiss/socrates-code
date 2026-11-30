@@ -13,14 +13,17 @@ Replaces external .NET / DiscordChatExporter CLI subprocesses for:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -32,16 +35,20 @@ import utils.tricks as t
 from utils.path_safety import (
     category_matches,
     expand_category_names,
+    safe_join_within,
     strip_category_prefix,
     validate_snowflake,
 )
 from db.skeleton_models import MessageSkeletonModel, SkeletonFlags
-from db.session import has_skeleton_db, skeleton_db_session
+from db.session import db_session, has_db, has_skeleton_db, skeleton_db_session
 
 DISCORD_API_BASE = "https://discord.com/api/v10/"
 DISCORD_EPOCH_MS = 1420070400000
 MAX_HTTP_RETRIES = 8
 GLOBAL_RATE_LIMIT_RPS = 40.0
+_GUILD_ROLES_CACHE_TTL_SECONDS = 300.0
+_GUILD_ROLES_TTL_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Dict[str, Any]]]] = {}
+_GUILD_ROLES_TTL_LOCK = threading.Lock()
 
 CHANNEL_TYPE_NAMES: Dict[int, str] = {
     0: "GuildTextChat",
@@ -57,6 +64,7 @@ CHANNEL_TYPE_NAMES: Dict[int, str] = {
     14: "GuildDirectory",
     15: "GuildForum",
 }
+_CHANNEL_TYPE_IDS_BY_NAME: Dict[str, int] = {name: tid for tid, name in CHANNEL_TYPE_NAMES.items()}
 
 MESSAGE_TYPE_NAMES: Dict[int, str] = {
     0: "Default",
@@ -1051,11 +1059,14 @@ def extend_channel_json_atomic(
     indent: int = 4,
     ensure_ascii: bool = True,
     overwrite: bool = False,
+    mark_missing_deleted: bool = False,
 ) -> Dict[str, Any]:
     """
     Atomically creates or extends an existing Data/<channel.path> JSON in place:
     - When `overwrite=False` (default), merges edited/new messages into existing file content
     - When `overwrite=True`, ignores any pre-existing file and writes fresh messages atomically
+    - When `mark_missing_deleted=True` (with `overwrite=False`), marks any pre-existing message
+      absent from `new_or_updated_messages` as `"is_deleted": True` while preserving it
     - Marks deleted_ids with `"is_deleted": True` while keeping historical message objects
     - Saves via `t.save_json_atomic(..., indent=4, ensure_ascii=True)`.
     """
@@ -1068,17 +1079,27 @@ def extend_channel_json_atomic(
             existing_payload = None
 
     msg_by_id: Dict[int, Dict[str, Any]] = {}
+    existing_ids: Set[int] = set()
     if isinstance(existing_payload, dict):
         for m in existing_payload.get("messages") or []:
             if isinstance(m, dict) and str(m.get("id", "")).isdigit():
-                msg_by_id[int(m["id"])] = m
+                mid_int = int(m["id"])
+                msg_by_id[mid_int] = m
+                existing_ids.add(mid_int)
 
+    fetched_ids: Set[int] = set()
     for m in new_or_updated_messages:
         if isinstance(m, dict) and str(m.get("id", "")).isdigit():
-            msg_by_id[int(m["id"])] = m
+            mid_int = int(m["id"])
+            msg_by_id[mid_int] = m
+            fetched_ids.add(mid_int)
 
-    if deleted_ids:
-        for del_id in deleted_ids:
+    effective_deleted_ids: Set[int] = set(deleted_ids or ())
+    if not overwrite and mark_missing_deleted:
+        effective_deleted_ids.update(existing_ids - fetched_ids)
+
+    if effective_deleted_ids:
+        for del_id in effective_deleted_ids:
             if del_id in msg_by_id:
                 msg_by_id[del_id] = dict(msg_by_id[del_id])
                 msg_by_id[del_id]["is_deleted"] = True
@@ -1174,6 +1195,158 @@ class ServerTopology:
     channels_by_id: Dict[str, Dict[str, Any]]
     categories: List[Any] = field(default_factory=list)
     syncable_items: List[SyncableChannelItem] = field(default_factory=list)
+    missing_thread_ids: Set[str] = field(default_factory=set)
+
+
+_EVENT_SLOT_RE = re.compile(r"^event-(\d+)$")
+_THREAD_TYPES = frozenset({"GuildPublicThread", "GuildPrivateThread", "GuildNewsThread"})
+
+
+def _resolve_item_path(
+    item_discord_id: str,
+    human_friendly_path: str,
+    *,
+    human_friendly_paths: bool,
+    existing_info: Optional[Dict[str, Any]],
+    data_dir_path: Optional[Path],
+) -> str:
+    """
+    Resolves relative path under Data/:
+    - human_friendly_paths=True -> <pos># <Category>/<pos># <Channel>.json
+    - human_friendly_paths=False -> preserves existing on-disk path inside data_dir (F2),
+      otherwise assigns flat `<discord_id>.json`.
+    """
+    if human_friendly_paths:
+        return human_friendly_path
+
+    if isinstance(existing_info, dict) and data_dir_path is not None:
+        raw_existing_path = str(existing_info.get("path") or "").strip()
+        if raw_existing_path:
+            normalized_rel = raw_existing_path.replace("\\", "/")
+            try:
+                cand = safe_join_within(data_dir_path, normalized_rel)
+                if cand.is_file():
+                    return Path(normalized_rel).as_posix()
+            except ValueError:
+                pass
+
+    return f"{item_discord_id}.json"
+
+
+def _extract_existing_threads_by_parent(
+    existing_map: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Groups existing DB/map thread rows by their resolved parent channel Discord ID."""
+    pk_to_did: Dict[Any, str] = {
+        info["pk"]: str(did)
+        for did, info in existing_map.items()
+        if isinstance(info, dict) and info.get("pk") is not None
+    }
+    by_parent: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for did, info in existing_map.items():
+        if not isinstance(info, dict):
+            continue
+        is_thread = bool(info.get("is_thread") or str(info.get("type") or "") in _THREAD_TYPES)
+        if not is_thread:
+            continue
+        raw_parent = (
+            info.get("parent_discord_id")
+            or info.get("parent_id")
+            or info.get("parent_channel_id")
+        )
+        if not raw_parent and info.get("parent_pk") is not None:
+            raw_parent = pk_to_did.get(info.get("parent_pk"))
+        parent_did = str(raw_parent or "").strip()
+        if parent_did:
+            by_parent.setdefault(parent_did, {})[str(did)] = info
+    return by_parent
+
+
+def _assign_event_channel_slots(
+    existing_map: Dict[str, Dict[str, Any]],
+    matched_event_cats: List[Dict[str, Any]],
+    parented_channels: Dict[str, List[Dict[str, Any]]],
+) -> Dict[str, int]:
+    """
+    Assigns stable `event-1..N` slot numbers across all configured event categories.
+    Preserves existing `event-<N>` slots (including across moves between event categories)
+    and avoids collisions with deleted historical event slots.
+    """
+    existing_event_slots: Dict[str, int] = {}
+    for did, info in existing_map.items():
+        if not isinstance(info, dict):
+            continue
+        if did == "events_category" or info.get("is_event") is False:
+            continue
+        row_type = str(info.get("type") or "")
+        if row_type == "GuildCategory" or row_type in _THREAD_TYPES or info.get("is_thread"):
+            continue
+        if info.get("indexed_kind") in ("scene", "session"):
+            continue
+        m_ev = _EVENT_SLOT_RE.match(str(info.get("name") or "").strip())
+        if m_ev:
+            existing_event_slots[str(did)] = int(m_ev.group(1))
+
+    live_event_channels: List[Dict[str, Any]] = []
+    seen_ev_ids: Set[str] = set()
+    for c_obj in matched_event_cats:
+        for ch in parented_channels.get(str(c_obj["id"]), []):
+            if int(ch.get("type", 0)) in (4, 2, 13):
+                continue
+            ch_id = str(ch["id"])
+            if ch_id not in seen_ev_ids:
+                seen_ev_ids.add(ch_id)
+                live_event_channels.append(ch)
+
+    slot_by_ch_id: Dict[str, int] = {}
+    unassigned_ev: List[Dict[str, Any]] = []
+    for ch in live_event_channels:
+        ch_id = str(ch["id"])
+        if ch_id in existing_event_slots:
+            slot_by_ch_id[ch_id] = existing_event_slots[ch_id]
+        else:
+            unassigned_ev.append(ch)
+
+    max_slot = max(
+        list(existing_event_slots.values()) + list(slot_by_ch_id.values()),
+        default=0,
+    )
+    unassigned_ev.sort(key=lambda ch: int(ch["id"]) if str(ch["id"]).isdigit() else 0)
+    for offset, ch in enumerate(unassigned_ev, start=1):
+        slot_by_ch_id[str(ch["id"])] = max_slot + offset
+
+    return slot_by_ch_id
+
+
+def _order_event_threads(
+    ch_id: str,
+    ch_threads: List[Dict[str, Any]],
+    existing_map: Dict[str, Dict[str, Any]],
+    existing_threads_by_parent: Dict[str, Dict[str, Dict[str, Any]]],
+) -> List[Tuple[int, Dict[str, Any]]]:
+    """Preserves existing event thread slot positions and assigns new slots by ID."""
+    assigned_th: List[Tuple[int, Dict[str, Any]]] = []
+    unassigned_th: List[Dict[str, Any]] = []
+    for th in ch_threads:
+        tid = str(th["id"])
+        existing_info = existing_map.get(tid)
+        existing_pos = int(existing_info.get("position") or 0) if isinstance(existing_info, dict) else 0
+        if existing_pos > 0:
+            assigned_th.append((existing_pos, th))
+        else:
+            unassigned_th.append(th)
+
+    prior_positions = [
+        int(info.get("position") or 0)
+        for info in existing_threads_by_parent.get(ch_id, {}).values()
+        if int(info.get("position") or 0) > 0
+    ]
+    max_th_pos = max([p for p, _ in assigned_th] + prior_positions, default=0)
+    unassigned_th.sort(key=lambda th: int(th["id"]) if str(th["id"]).isdigit() else 0)
+    for offset, th in enumerate(unassigned_th, start=1):
+        assigned_th.append((max_th_pos + offset, th))
+    assigned_th.sort(key=lambda pair: pair[0])
+    return assigned_th
 
 
 class AsyncTokenBucket:
@@ -1640,7 +1813,10 @@ class DiscordExtractor:
         Paginates `GET /guilds/{guild_id}/members?limit=1000&after=...`.
         Degrades gracefully to `{}` with a warning log on HTTP 403 (missing GUILD_MEMBERS intent).
         """
-        safe_guild_id = validate_snowflake(guild_id, "guild_id")
+        try:
+            safe_guild_id = validate_snowflake(guild_id, "guild_id")
+        except ValueError as ve:
+            raise exc.GetChannelListError(f"Invalid guild_id: {ve}") from ve
         await self.verify_bot_token()
 
         members_by_id: Dict[str, Dict[str, Any]] = {}
@@ -1683,37 +1859,128 @@ class DiscordExtractor:
 
         return members_by_id
 
-    async def _fetch_archived_threads_for_channel(
+    async def _fetch_archived_threads_with_status(
         self,
         channel_id: str,
         archive_type: str,
-    ) -> List[Dict[str, Any]]:
+    ) -> Tuple[List[Dict[str, Any]], bool]:
         collected: List[Dict[str, Any]] = []
         current_before: Optional[str] = None
         while True:
             params: Dict[str, Any] = {}
             if current_before is not None:
                 params["before"] = current_before
-            data = await self._request_json(
-                "GET",
-                f"channels/{channel_id}/threads/archived/{archive_type}",
-                params=params or None,
-                optional=True,
-            )
+            try:
+                data = await self._request_json(
+                    "GET",
+                    f"channels/{channel_id}/threads/archived/{archive_type}",
+                    params=params or None,
+                    optional=False,
+                    channel_scoped=True,
+                )
+            except (ChannelAccessError, exc.ExportError):
+                return collected, False
             if not isinstance(data, dict):
-                break
+                return collected, False
             threads = data.get("threads") or []
+            has_more = bool(data.get("has_more"))
             if not threads:
-                break
+                return collected, not has_more
+            prev_before = current_before
             for th in threads:
                 if isinstance(th, dict):
                     collected.append(th)
                     meta = th.get("thread_metadata") or {}
                     if meta.get("archive_timestamp"):
                         current_before = str(meta["archive_timestamp"])
-            if not data.get("has_more"):
+            if not has_more:
                 break
-        return collected
+            if current_before == prev_before:
+                return collected, False
+        return collected, True
+
+    async def _fetch_archived_threads_for_channel(
+        self,
+        channel_id: str,
+        archive_type: str,
+    ) -> List[Dict[str, Any]]:
+        threads, _ok = await self._fetch_archived_threads_with_status(channel_id, archive_type)
+        return threads
+
+    async def _discover_unselected_parent_threads(
+        self,
+        unselected_parent_ids: List[str],
+        existing_threads_by_parent: Dict[str, Dict[str, Dict[str, Any]]],
+        active_by_parent: Dict[str, Dict[str, Dict[str, Any]]],
+        *,
+        active_ok: bool,
+        discover_all_threads: bool,
+        sem: asyncio.Semaphore,
+    ) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        discovered_threads: List[Dict[str, Any]] = []
+        missing_thread_ids: Set[str] = set()
+
+        async def _probe_single_thread(tid: str) -> Optional[Dict[str, Any]]:
+            async with sem:
+                try:
+                    th_obj = await self._request_json(
+                        "GET",
+                        f"channels/{tid}",
+                        optional=False,
+                        channel_scoped=True,
+                    )
+                    if isinstance(th_obj, dict) and th_obj:
+                        return th_obj
+                except ChannelAccessError as ce:
+                    if ce.status_code == 404:
+                        missing_thread_ids.add(tid)
+                except exc.ExportError:
+                    pass
+                return None
+
+        async def _inspect_parent(p_id: str) -> None:
+            db_threads = existing_threads_by_parent.get(p_id) or {}
+            if not db_threads:
+                return
+            parent_active = active_by_parent.get(p_id) or {}
+            for tid in db_threads:
+                if tid in parent_active:
+                    discovered_threads.append(parent_active[tid])
+
+            if not discover_all_threads:
+                return
+
+            remaining_tids = [
+                tid
+                for tid, th_info in db_threads.items()
+                if tid not in parent_active and not bool(th_info.get("is_deleted", False))
+            ]
+            if not remaining_tids:
+                return
+
+            if len(remaining_tids) <= 2:
+                probed = await asyncio.gather(*[_probe_single_thread(tid) for tid in remaining_tids])
+                for th_obj in probed:
+                    if isinstance(th_obj, dict):
+                        discovered_threads.append(th_obj)
+                return
+
+            async with sem:
+                pub, pub_ok = await self._fetch_archived_threads_with_status(p_id, "public")
+                priv, priv_ok = await self._fetch_archived_threads_with_status(p_id, "private")
+
+            archived = pub + priv
+            discovered_threads.extend(archived)
+            if active_ok and pub_ok and priv_ok:
+                found_ids = {str(th.get("id") or "") for th in archived}
+                for tid in remaining_tids:
+                    if tid not in found_ids:
+                        missing_thread_ids.add(tid)
+
+        if unselected_parent_ids:
+            await asyncio.gather(*[_inspect_parent(p_id) for p_id in unselected_parent_ids])
+
+        return discovered_threads, missing_thread_ids
 
     async def fetch_server_topology(
         self,
@@ -1724,17 +1991,24 @@ class DiscordExtractor:
         keep_mode: bool = False,
         event_categories: Optional[Iterable[str]] = None,
         existing_channels: Optional[Dict[str, Dict[str, Any]]] = None,
+        human_friendly_paths: bool = False,
+        data_dir: Optional[str | Path] = None,
+        discover_all_threads: bool = True,
     ) -> ServerTopology:
         """
         Fetches guild metadata, roles, channels, active threads, and archived threads
         for relevant non-ignored channels, applying `--relative-positions` sorting,
-        category filtering, and virtual `'Events'` slot normalization.
+        real GuildCategory event slot naming (`event-1..N`), flat `<id>.json` defaults
+        with legacy on-disk path preservation, and `--discover-all-threads` probing.
         """
         from models.category import Category
         from models.channel import Channel
         from models.thread import Thread
 
-        safe_guild_id = validate_snowflake(guild_id, "guild_id")
+        try:
+            safe_guild_id = validate_snowflake(guild_id, "guild_id")
+        except ValueError as ve:
+            raise exc.GetChannelListError(f"Invalid guild_id: {ve}") from ve
         await self.verify_bot_token()
 
         guild_raw = await self._request_json("GET", f"guilds/{safe_guild_id}")
@@ -1764,7 +2038,6 @@ class DiscordExtractor:
 
         channels_by_id: Dict[str, Dict[str, Any]] = {}
         raw_categories: List[Dict[str, Any]] = []
-        cat_pos_by_id: Dict[str, int] = {}
         cat_by_id: Dict[str, Dict[str, Any]] = {}
         cat_counter = 0
         for ch in sorted_raw:
@@ -1776,7 +2049,6 @@ class DiscordExtractor:
                 ch_copy = dict(ch)
                 ch_copy["_rel_pos"] = cat_counter
                 raw_categories.append(ch_copy)
-                cat_pos_by_id[cid] = cat_counter
                 cat_by_id[cid] = ch_copy
 
         # Relative position assignment across all non-category items
@@ -1801,6 +2073,10 @@ class DiscordExtractor:
         keep_set = expand_category_names(categories_to_keep)
         event_cat_names = expand_category_names(event_categories)
 
+        existing_map = existing_channels or {}
+        existing_threads_by_parent = _extract_existing_threads_by_parent(existing_map)
+        data_dir_path = Path(data_dir) if data_dir is not None else None
+
         def _is_cat_selected(cat_id: str, cat_name: str) -> bool:
             if keep_mode:
                 return category_matches(cat_id, cat_name, keep_set)
@@ -1813,7 +2089,24 @@ class DiscordExtractor:
         ]
         selected_cat_ids = {str(c_obj["id"]) for c_obj in selected_cats}
 
-        # Eligible parent channels for thread discovery (selected categories, non-voice, non-empty)
+        # Fetch active threads once before selecting eligible parents so empty selected parents
+        # with active threads retain those zero-cost threads even on initial sync.
+        active_data = await self._request_json("GET", f"guilds/{safe_guild_id}/threads/active", optional=True)
+        active_ok = isinstance(active_data, dict)
+        raw_threads: List[Dict[str, Any]] = []
+        active_by_parent: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        if active_ok:
+            for th in active_data.get("threads") or []:
+                if isinstance(th, dict):
+                    raw_threads.append(th)
+                    th_id = str(th.get("id") or "")
+                    th_pid = str(th.get("parent_id") or "")
+                    if th_id and th_pid:
+                        active_by_parent.setdefault(th_pid, {})[th_id] = th
+
+        # Eligible parent channels for thread discovery (selected categories, non-voice,
+        # either non-empty or already having thread rows in existing_channels per A3,
+        # plus zero-cost active thread parents)
         eligible_parents: List[Dict[str, Any]] = []
         eligible_parent_ids: Set[str] = set()
         for cid in selected_cat_ids:
@@ -1821,25 +2114,22 @@ class DiscordExtractor:
                 ch_type = int(ch.get("type", 0))
                 if ch_type in (4, 2, 13):
                     continue
-                if ch.get("last_message_id") is None:
+                ch_id = str(ch["id"])
+                has_messages = ch.get("last_message_id") is not None
+                has_db_threads = ch_id in existing_threads_by_parent
+                has_active_threads = ch_id in active_by_parent
+                if not (has_messages or has_db_threads or has_active_threads):
                     continue
-                eligible_parents.append(ch)
-                eligible_parent_ids.add(str(ch["id"]))
-
-        # Fetch active threads once + archived threads concurrently for eligible parents
-        active_data = await self._request_json("GET", f"guilds/{safe_guild_id}/threads/active", optional=True)
-        raw_threads: List[Dict[str, Any]] = []
-        if isinstance(active_data, dict):
-            for th in active_data.get("threads") or []:
-                if isinstance(th, dict):
-                    raw_threads.append(th)
+                eligible_parent_ids.add(ch_id)
+                if has_messages or has_db_threads:
+                    eligible_parents.append(ch)
 
         sem = asyncio.Semaphore(self.max_concurrent_channels)
 
         async def _fetch_parent_archived(p_id: str) -> List[Dict[str, Any]]:
             async with sem:
-                pub = await self._fetch_archived_threads_for_channel(p_id, "public")
-                priv = await self._fetch_archived_threads_for_channel(p_id, "private")
+                pub, _pub_ok = await self._fetch_archived_threads_with_status(p_id, "public")
+                priv, _priv_ok = await self._fetch_archived_threads_with_status(p_id, "private")
                 return pub + priv
 
         if eligible_parents:
@@ -1848,6 +2138,27 @@ class DiscordExtractor:
             )
             for b in archived_batches:
                 raw_threads.extend(b)
+
+        # Discover/probe DB threads under unselected live parents when enabled
+        unselected_live_parents_with_db_threads = [
+            cid
+            for cid, ch in channels_by_id.items()
+            if cid not in eligible_parent_ids
+            and int(ch.get("type", 0)) not in (4, 2, 13)
+            and cid in existing_threads_by_parent
+        ]
+        unselected_threads, missing_thread_ids = await self._discover_unselected_parent_threads(
+            unselected_live_parents_with_db_threads,
+            existing_threads_by_parent,
+            active_by_parent,
+            active_ok=active_ok,
+            discover_all_threads=discover_all_threads,
+            sem=sem,
+        )
+        for th in unselected_threads:
+            tid = str(th.get("id") or "")
+            if tid:
+                channels_by_id[tid] = th
 
         # Deduplicate, filter to eligible parents, and sort threads by (int(parent_id), int(id))
         dedup_threads: Dict[str, Dict[str, Any]] = {}
@@ -1877,41 +2188,54 @@ class DiscordExtractor:
             th_copy["_rel_pos"] = th_pos
             threads_by_parent.setdefault(pid, []).append(th_copy)
 
-        # Partition selected categories into regular categories vs event categories
-        existing_map = existing_channels or {}
-        faux_cat_id = "events_category"
-        faux_cat_name = "Events"
-
+        # Identify event categories while keeping every channel under its real GuildCategory
         matched_event_cats = [
-            c_obj for c_obj in selected_cats
+            c_obj
+            for c_obj in selected_cats
             if category_matches(str(c_obj.get("id") or ""), str(c_obj.get("name") or ""), event_cat_names)
-            or str(c_obj.get("id") or "") == faux_cat_id
-            or str(c_obj.get("name") or "") == faux_cat_name
         ]
         matched_event_cat_ids = {str(c_obj["id"]) for c_obj in matched_event_cats}
-        regular_cats = [c_obj for c_obj in selected_cats if str(c_obj["id"]) not in matched_event_cat_ids]
+        slot_by_ev_ch_id = _assign_event_channel_slots(
+            existing_map,
+            matched_event_cats,
+            parented_channels,
+        )
 
         model_categories: List[Category] = []
         syncable_items: List[SyncableChannelItem] = []
 
-        # Build regular categories
-        for c_obj in regular_cats:
+        for c_obj in selected_cats:
             cat_id = str(c_obj["id"])
             cat_name = str(c_obj.get("name") or cat_id)
             cat_pos = int(c_obj["_rel_pos"])
             cat_path = f"{cat_pos}# {escape_dce_filename(cat_name)}"
             cat_model = Category(id=cat_id, name=cat_name, position=cat_pos, path=cat_path)
+            is_event_cat = cat_id in matched_event_cat_ids
 
             for ch in parented_channels.get(cat_id, []):
                 ch_type_int = int(ch.get("type", 0))
                 if ch_type_int in (4, 2, 13):
                     continue
                 ch_id = str(ch["id"])
-                ch_name = str(ch.get("name") or ch_id)
                 ch_pos = int(ch["_rel_pos"])
+                if is_event_cat:
+                    ch_name = f"event-{slot_by_ev_ch_id[ch_id]}"
+                else:
+                    ch_name = str(ch.get("name") or ch_id)
                 ch_type_name = CHANNEL_TYPE_NAMES.get(ch_type_int, str(ch_type_int))
                 is_forum = (ch_type_int == 15)
-                ch_path = f"{cat_path}/{ch_pos}# {escape_dce_filename(ch_name)}.json"
+
+                if is_forum:
+                    ch_path = f"{cat_path}/{ch_pos}# {escape_dce_filename(ch_name)}"
+                else:
+                    hf_ch_path = f"{cat_path}/{ch_pos}# {escape_dce_filename(ch_name)}.json"
+                    ch_path = _resolve_item_path(
+                        ch_id,
+                        hf_ch_path,
+                        human_friendly_paths=human_friendly_paths,
+                        existing_info=existing_map.get(ch_id),
+                        data_dir_path=data_dir_path,
+                    )
 
                 ch_model = Channel(id=ch_id, name=ch_name, position=ch_pos, path=ch_path)
                 if not is_forum:
@@ -1930,29 +2254,39 @@ class DiscordExtractor:
                             topic=ch.get("topic"),
                             icon=ch.get("icon"),
                             is_thread=False,
-                            is_event=False,
+                            is_event=is_event_cat,
                             is_forum=False,
                         )
                     )
-                else:
-                    # Forum containers are kept as parent Channel objects (non-exportable directly)
-                    ch_model.path = f"{cat_path}/{ch_pos}# {escape_dce_filename(ch_name)}"
 
-                for th in threads_by_parent.get(ch_id, []):
+                raw_ch_threads = threads_by_parent.get(ch_id, [])
+                ordered_threads: List[Tuple[int, Dict[str, Any]]] = (
+                    _order_event_threads(ch_id, raw_ch_threads, existing_map, existing_threads_by_parent)
+                    if is_event_cat
+                    else [(int(th["_rel_pos"]), th) for th in raw_ch_threads]
+                )
+
+                for th_pos_val, th in ordered_threads:
                     th_id = str(th["id"])
                     th_name = str(th.get("name") or th_id)
-                    th_pos = int(th["_rel_pos"])
                     th_type_int = int(th.get("type", 11))
                     th_type_name = CHANNEL_TYPE_NAMES.get(th_type_int, "GuildPublicThread")
-                    th_path = f"{cat_path}/Threads/{ch_pos}-{th_pos}# {escape_dce_filename(th_name)}.json"
-                    th_model = Thread(id=th_id, name=th_name, position=th_pos, path=th_path)
+                    hf_th_path = f"{cat_path}/Threads/{ch_pos}-{th_pos_val}# {escape_dce_filename(th_name)}.json"
+                    th_path = _resolve_item_path(
+                        th_id,
+                        hf_th_path,
+                        human_friendly_paths=human_friendly_paths,
+                        existing_info=existing_map.get(th_id),
+                        data_dir_path=data_dir_path,
+                    )
+                    th_model = Thread(id=th_id, name=th_name, position=th_pos_val, path=th_path)
                     ch_model.add_thread(th_model)
                     syncable_items.append(
                         SyncableChannelItem(
                             discord_id=th_id,
                             name=th_name,
                             type=th_type_name,
-                            position=th_pos,
+                            position=th_pos_val,
                             path=th_path,
                             category_discord_id=cat_id,
                             category_name=cat_name,
@@ -1962,7 +2296,7 @@ class DiscordExtractor:
                             topic=th.get("topic"),
                             icon=th.get("icon"),
                             is_thread=True,
-                            is_event=False,
+                            is_event=is_event_cat,
                             is_archived=bool((th.get("thread_metadata") or {}).get("archived", False)),
                         )
                     )
@@ -1970,144 +2304,6 @@ class DiscordExtractor:
                 cat_model.add_channel(ch_model)
 
             model_categories.append(cat_model)
-
-        # Build virtual consolidated 'Events' category with preserved event-1..N slot positions
-        if matched_event_cats:
-            existing_events_cat_pos = None
-            existing_event_slots: Dict[str, int] = {}
-            existing_event_thread_slots: Dict[str, int] = {}
-            event_ch_pat = re.compile(r"^event-(\d+)$")
-
-            for did, info in existing_map.items():
-                if did == faux_cat_id or info.get("name") == faux_cat_name:
-                    existing_events_cat_pos = info.get("position")
-                elif info.get("type") != "GuildPublicThread":
-                    m_ev = event_ch_pat.match(str(info.get("name") or ""))
-                    if m_ev:
-                        existing_event_slots[did] = int(m_ev.group(1))
-                else:
-                    if info.get("is_event_thread") or "Events/Threads/" in str(info.get("path") or ""):
-                        existing_event_thread_slots[did] = int(info.get("position") or 0)
-
-            faux_cat_pos = (
-                int(existing_events_cat_pos)
-                if existing_events_cat_pos is not None
-                else min(int(c_obj["_rel_pos"]) for c_obj in matched_event_cats)
-            )
-            faux_cat_path = f"{faux_cat_pos}# {faux_cat_name}"
-
-            raw_event_channels: List[Dict[str, Any]] = []
-            seen_ev_ids: Set[str] = set()
-            for c_obj in matched_event_cats:
-                for ch in parented_channels.get(str(c_obj["id"]), []):
-                    ch_type_int = int(ch.get("type", 0))
-                    if ch_type_int in (4, 2, 13):
-                        continue
-                    ch_id = str(ch["id"])
-                    if ch_id not in seen_ev_ids:
-                        seen_ev_ids.add(ch_id)
-                        raw_event_channels.append(ch)
-
-            assigned_ev: List[Tuple[int, Dict[str, Any]]] = []
-            unassigned_ev: List[Dict[str, Any]] = []
-            for ch in raw_event_channels:
-                ch_id = str(ch["id"])
-                if ch_id in existing_event_slots:
-                    assigned_ev.append((existing_event_slots[ch_id], ch))
-                else:
-                    unassigned_ev.append(ch)
-
-            max_slot = max(
-                list(existing_event_slots.values()) + [pos for pos, _ in assigned_ev],
-                default=0,
-            )
-            unassigned_ev.sort(key=lambda ch: int(ch["id"]) if str(ch["id"]).isdigit() else 0)
-            for offset, ch in enumerate(unassigned_ev, start=1):
-                assigned_ev.append((max_slot + offset, ch))
-
-            assigned_ev.sort(key=lambda pair: pair[0])
-            faux_cat_model = Category(
-                id=faux_cat_id,
-                name=faux_cat_name,
-                position=faux_cat_pos,
-                path=faux_cat_path,
-            )
-
-            for slot_pos, ch in assigned_ev:
-                ch_id = str(ch["id"])
-                slot_name = f"event-{slot_pos}"
-                ch_type_int = int(ch.get("type", 0))
-                ch_type_name = CHANNEL_TYPE_NAMES.get(ch_type_int, "GuildTextChat")
-                ch_path = f"{faux_cat_path}/{slot_pos}# {slot_name}.json"
-                ch_model = Channel(id=ch_id, name=slot_name, position=slot_pos, path=ch_path)
-
-                if ch_type_int != 15:
-                    syncable_items.append(
-                        SyncableChannelItem(
-                            discord_id=ch_id,
-                            name=slot_name,
-                            type=ch_type_name,
-                            position=slot_pos,
-                            path=ch_path,
-                            category_discord_id=faux_cat_id,
-                            category_name=faux_cat_name,
-                            parent_discord_id=faux_cat_id,
-                            parent_name=faux_cat_name,
-                            discord_last_message_id=str(ch["last_message_id"]) if ch.get("last_message_id") else None,
-                            topic=ch.get("topic"),
-                            icon=ch.get("icon"),
-                            is_thread=False,
-                            is_event=True,
-                        )
-                    )
-
-                ch_threads = threads_by_parent.get(ch_id, [])
-                assigned_th: List[Tuple[int, Dict[str, Any]]] = []
-                unassigned_th: List[Dict[str, Any]] = []
-                for th in ch_threads:
-                    tid = str(th["id"])
-                    if tid in existing_event_thread_slots and existing_event_thread_slots[tid] > 0:
-                        assigned_th.append((existing_event_thread_slots[tid], th))
-                    else:
-                        unassigned_th.append(th)
-
-                max_th_pos = max([p for p, _ in assigned_th], default=0)
-                unassigned_th.sort(key=lambda th: int(th["id"]) if str(th["id"]).isdigit() else 0)
-                for offset, th in enumerate(unassigned_th, start=1):
-                    assigned_th.append((max_th_pos + offset, th))
-                assigned_th.sort(key=lambda pair: pair[0])
-
-                for th_pos_slot, th in assigned_th:
-                    tid = str(th["id"])
-                    th_name = str(th.get("name") or tid)
-                    th_type_int = int(th.get("type", 11))
-                    th_type_name = CHANNEL_TYPE_NAMES.get(th_type_int, "GuildPublicThread")
-                    th_path = f"{faux_cat_path}/Threads/{slot_pos}-{th_pos_slot}# {escape_dce_filename(th_name)}.json"
-                    th_model = Thread(id=tid, name=th_name, position=th_pos_slot, path=th_path)
-                    ch_model.add_thread(th_model)
-                    syncable_items.append(
-                        SyncableChannelItem(
-                            discord_id=tid,
-                            name=th_name,
-                            type=th_type_name,
-                            position=th_pos_slot,
-                            path=th_path,
-                            category_discord_id=faux_cat_id,
-                            category_name=faux_cat_name,
-                            parent_discord_id=ch_id,
-                            parent_name=slot_name,
-                            discord_last_message_id=str(th["last_message_id"]) if th.get("last_message_id") else None,
-                            topic=th.get("topic"),
-                            icon=th.get("icon"),
-                            is_thread=True,
-                            is_event=True,
-                            is_archived=bool((th.get("thread_metadata") or {}).get("archived", False)),
-                        )
-                    )
-
-                faux_cat_model.add_channel(ch_model)
-
-            model_categories.append(faux_cat_model)
 
         model_categories.sort(key=lambda cat: cat.position)
         for cat_m in model_categories:
@@ -2121,6 +2317,7 @@ class DiscordExtractor:
             channels_by_id=channels_by_id,
             categories=model_categories,
             syncable_items=syncable_items,
+            missing_thread_ids=missing_thread_ids,
         )
 
     async def _resolve_thread_starter_message(self, raw_msg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2145,6 +2342,114 @@ class DiscordExtractor:
                     return candidate
         return raw_msg
 
+    async def fetch_guild_roles(
+        self,
+        guild_id: str,
+        *,
+        force_refresh: bool = False,
+    ) -> Dict[str, Dict[str, Any]]:
+        """
+        Fetches Discord guild roles (`GET /guilds/{id}/roles`) with a 300s in-memory TTL cache
+        when using live Discord transport so single-message serialization resolves `@RoleName` fast.
+        """
+        safe_gid = validate_snowflake(str(guild_id), "guild_id")
+        use_cache = self._transport is None and not force_refresh
+        token_fp = hashlib.sha256((self.token or "").encode("utf-8")).hexdigest()[:24]
+        cache_key = (safe_gid, token_fp)
+        if use_cache:
+            now = time.monotonic()
+            with _GUILD_ROLES_TTL_LOCK:
+                cached = _GUILD_ROLES_TTL_CACHE.get(cache_key)
+                if cached is not None and now < cached[0]:
+                    return dict(cached[1])
+
+        raw_roles = await self._request_json(
+            "GET",
+            f"guilds/{safe_gid}/roles",
+            optional=True,
+        )
+        if not isinstance(raw_roles, list):
+            return {}
+
+        roles_map = {
+            str(r["id"]): r
+            for r in raw_roles
+            if isinstance(r, dict) and r.get("id")
+        }
+        if self._transport is None:
+            with _GUILD_ROLES_TTL_LOCK:
+                _GUILD_ROLES_TTL_CACHE[cache_key] = (
+                    time.monotonic() + _GUILD_ROLES_CACHE_TTL_SECONDS,
+                    dict(roles_map),
+                )
+        return roles_map
+
+    def _load_backup_serialization_context(
+        self,
+        backup_id: Optional[str],
+        base_path: Optional[str],
+    ) -> Tuple[str, Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """Reads guild_id, channels_by_id, and seen members from backup.sqlite for mention resolution."""
+        resolved_path = base_path
+        if not resolved_path and backup_id:
+            try:
+                resolved_path = t.get_backup_path(str(backup_id))
+            except Exception:
+                resolved_path = None
+        if not resolved_path or not has_db(resolved_path, backup_id=backup_id):
+            return "", {}, {}
+
+        try:
+            from db.models import BackupModel, ChannelModel, SeenDiscordUserModel
+
+            with db_session(backup_id=backup_id, backup_path=resolved_path) as session:
+                eff_bid = str(backup_id or "")
+                b_q = session.query(BackupModel)
+                if eff_bid:
+                    b_row = b_q.filter(BackupModel.backup_id == eff_bid).first()
+                else:
+                    b_row = b_q.first()
+                if b_row is None:
+                    return "", {}, {}
+                eff_bid = str(b_row.backup_id)
+                eff_guild_id = str(b_row.server_id or "")
+
+                channels_map: Dict[str, Dict[str, Any]] = {}
+                for ch in (
+                    session.query(ChannelModel)
+                    .filter(ChannelModel.backup_id == eff_bid)
+                    .all()
+                ):
+                    did = str(ch.discord_id or "")
+                    if not did or did == "events_category":
+                        continue
+                    channels_map[did] = {
+                        "id": did,
+                        "name": str(ch.name or did),
+                        "type": _CHANNEL_TYPE_IDS_BY_NAME.get(str(ch.type or ""), 0),
+                    }
+
+                members_map: Dict[str, Dict[str, Any]] = {}
+                for u in (
+                    session.query(SeenDiscordUserModel)
+                    .filter(SeenDiscordUserModel.backup_id == eff_bid)
+                    .all()
+                ):
+                    uid = str(u.discord_user_id or "")
+                    if not uid:
+                        continue
+                    members_map[uid] = {
+                        "user": {
+                            "id": uid,
+                            "username": str(u.username or f"User #{uid}"),
+                            "global_name": u.global_name,
+                        },
+                        "nick": u.nickname,
+                    }
+                return eff_guild_id, channels_map, members_map
+        except Exception:
+            return "", {}, {}
+
     async def fetch_channel_messages(
         self,
         channel_id: str,
@@ -2155,6 +2460,8 @@ class DiscordExtractor:
         roles_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
         members_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
         serialize: bool = True,
+        raise_on_probe_access_error: bool = False,
+        stop_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fetches messages chronologically (`after={after_snowflake}`, reversed batches of 100),
@@ -2162,14 +2469,17 @@ class DiscordExtractor:
         When `serialize=True`, converts each raw Discord API message to DCE §7 JSON format.
         """
         safe_cid = validate_snowflake(channel_id, "channel_id")
+        if stop_event is not None and stop_event.is_set():
+            return []
         await self.verify_bot_token()
 
-        # Probe terminal omega message (optional so empty/inaccessible handled cleanly)
+        # Probe terminal omega message (optional unless raise_on_probe_access_error=True)
         omega_batch = await self._request_json(
             "GET",
             f"channels/{safe_cid}/messages",
             params={"limit": 1},
-            optional=True,
+            optional=not raise_on_probe_access_error,
+            channel_scoped=raise_on_probe_access_error,
         )
         if not isinstance(omega_batch, list) or not omega_batch:
             return []
@@ -2183,6 +2493,8 @@ class DiscordExtractor:
         current_boundary = str(after_int)
 
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return []
             batch = await self._request_json(
                 "GET",
                 f"channels/{safe_cid}/messages",
@@ -2197,6 +2509,8 @@ class DiscordExtractor:
 
             reached_omega = False
             for raw_msg in batch_chrono:
+                if stop_event is not None and stop_event.is_set():
+                    return []
                 mid_int = int(raw_msg["id"])
                 if mid_int > omega_id:
                     reached_omega = True
@@ -2240,7 +2554,8 @@ class DiscordExtractor:
         """
         Targeted single-message lookup for curation hydration:
         - In 'full' mode, checks local Data/<channel.path> first.
-        - Otherwise calls `GET /channels/{id}/messages/{mid}`.
+        - Otherwise calls `GET /channels/{id}/messages/{mid}`, auto-hydrating guild roles (300s cached),
+          backup channels, and known members when omitted so `@role`/`#channel`/`@user` mentions resolve.
         - On HTTP 404, marks SkeletonFlags.IS_DELETED in skeletons.sqlite (if present) and returns None.
         - On HTTP 403 or auth failure, returns None cleanly.
         """
@@ -2299,12 +2614,34 @@ class DiscordExtractor:
         raw_msg = resp.json()
         if not isinstance(raw_msg, dict):
             return None
+
+        eff_guild_id = str(guild_id or "")
+        eff_channels = channels_by_id
+        eff_members = members_by_id
+        if (not eff_guild_id or eff_channels is None or eff_members is None) and (backup_id or base_path):
+            ctx_guild_id, ctx_channels, ctx_members = self._load_backup_serialization_context(
+                backup_id, base_path
+            )
+            if not eff_guild_id:
+                eff_guild_id = ctx_guild_id
+            if eff_channels is None:
+                eff_channels = ctx_channels
+            if eff_members is None:
+                eff_members = ctx_members
+
+        eff_roles = roles_by_id
+        if eff_roles is None and eff_guild_id and eff_guild_id.isdigit():
+            try:
+                eff_roles = await self.fetch_guild_roles(eff_guild_id)
+            except Exception:
+                eff_roles = {}
+
         return serialize_message(
             raw_msg,
-            guild_id=guild_id,
-            channels_by_id=channels_by_id,
-            roles_by_id=roles_by_id,
-            members_by_id=members_by_id,
+            guild_id=eff_guild_id,
+            channels_by_id=eff_channels,
+            roles_by_id=eff_roles,
+            members_by_id=eff_members,
         )
 
     async def fetch_message_range(
@@ -2457,3 +2794,163 @@ def fetch_message_content_sync(
         return _run_coro_sync(_run())
     except Exception:
         return None
+
+
+def _parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Standalone Discord REST v10 topology & DCE §7 channel extractor"
+    )
+    parser.add_argument("--guild-id", "--server-id", dest="guild_id", required=True, help="Discord guild ID")
+    parser.add_argument(
+        "--output-dir",
+        "--data-dir",
+        dest="output_dir",
+        default=None,
+        help="Target Data directory to write exported channel JSON files (default: topology-only if omitted)",
+    )
+    parser.add_argument("--token", default=None, help="Discord Bot token (defaults to DISCORD_TOKEN)")
+    parser.add_argument(
+        "--ignore-category",
+        dest="categories_to_ignore",
+        action="append",
+        default=[],
+        help="Category name or Snowflake ID to ignore (repeatable)",
+    )
+    parser.add_argument(
+        "--keep-category",
+        dest="categories_to_keep",
+        action="append",
+        default=[],
+        help="Category name or Snowflake ID to keep when --keep-mode is enabled (repeatable)",
+    )
+    parser.add_argument("--keep-mode", action="store_true", help="Only keep categories listed via --keep-category")
+    parser.add_argument(
+        "--event-category",
+        dest="event_categories",
+        action="append",
+        default=[],
+        help="Category name or Snowflake ID configured for event slot naming (repeatable)",
+    )
+    parser.add_argument(
+        "--human-friendly-paths",
+        action="store_true",
+        default=False,
+        help="Use human-friendly '<pos># <Category>/<pos># <Channel>.json' paths instead of flat '<id>.json'",
+    )
+    parser.add_argument(
+        "--discover-all-threads",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Probe/discover threads under unselected live parents (use --no-discover-all-threads to disable)",
+    )
+    parser.add_argument(
+        "--topology-only",
+        action="store_true",
+        default=False,
+        help="Fetch and log topology summary without downloading channel messages",
+    )
+    return parser.parse_args(argv)
+
+
+async def run_standalone_export(
+    guild_id: str,
+    *,
+    output_dir: Optional[str | Path] = None,
+    token: Optional[str] = None,
+    transport: Optional[httpx.AsyncBaseTransport] = None,
+    categories_to_ignore: Optional[Iterable[str]] = None,
+    categories_to_keep: Optional[Iterable[str]] = None,
+    keep_mode: bool = False,
+    event_categories: Optional[Iterable[str]] = None,
+    human_friendly_paths: bool = False,
+    discover_all_threads: bool = True,
+    topology_only: bool = False,
+) -> ServerTopology:
+    """Runs standalone topology discovery and optional DCE §7 JSON export into output_dir."""
+    data_dir_path = Path(output_dir) if output_dir else None
+    try:
+        async with DiscordExtractor(token=token, transport=transport) as extractor:
+            topology = await extractor.fetch_server_topology(
+                guild_id,
+                categories_to_ignore=set(categories_to_ignore or ()),
+                categories_to_keep=set(categories_to_keep or ()),
+                keep_mode=keep_mode,
+                event_categories=list(event_categories or ()),
+                human_friendly_paths=human_friendly_paths,
+                data_dir=data_dir_path,
+                discover_all_threads=discover_all_threads,
+            )
+            t.log(
+                "info",
+                f"Topology ready for {topology.guild_meta.get('name') or guild_id}: "
+                f"{len(topology.categories)} category(ies), {len(topology.syncable_items)} item(s).",
+            )
+            if not topology_only and data_dir_path is not None:
+                data_dir_path.mkdir(parents=True, exist_ok=True)
+                members_by_id = await extractor.fetch_guild_members(guild_id)
+                for item in topology.syncable_items:
+                    msgs = await extractor.fetch_channel_messages(
+                        item.discord_id,
+                        guild_id=guild_id,
+                        channels_by_id=topology.channels_by_id,
+                        roles_by_id=topology.roles_by_id,
+                        members_by_id=members_by_id,
+                        serialize=True,
+                    )
+                    target = safe_join_within(data_dir_path, item.path)
+                    chan_meta = {
+                        "id": item.discord_id,
+                        "type": item.type,
+                        "categoryId": item.parent_discord_id if item.is_thread else item.category_discord_id,
+                        "category": item.parent_name if item.is_thread else item.category_name,
+                        "name": item.name,
+                        "topic": item.topic,
+                        "icon": item.icon,
+                    }
+                    extend_channel_json_atomic(
+                        target,
+                        guild_meta=topology.guild_meta,
+                        channel_meta=chan_meta,
+                        new_or_updated_messages=msgs,
+                        exported_at=datetime.now(timezone.utc),
+                        indent=4,
+                        ensure_ascii=True,
+                        overwrite=False,
+                    )
+            t.log("info", extractor.format_wait_summary())
+            return topology
+    except exc.BackupError:
+        raise
+    except Exception as e:
+        raise exc.ExportError(f"Standalone export failed for guild {guild_id}: {e}") from e
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Standalone CLI entrypoint for DiscordExtractor."""
+    args = _parse_cli_args(argv)
+    try:
+        asyncio.run(
+            run_standalone_export(
+                args.guild_id,
+                output_dir=args.output_dir,
+                token=args.token,
+                categories_to_ignore=args.categories_to_ignore,
+                categories_to_keep=args.categories_to_keep,
+                keep_mode=bool(args.keep_mode),
+                event_categories=args.event_categories,
+                human_friendly_paths=bool(args.human_friendly_paths),
+                discover_all_threads=bool(args.discover_all_threads),
+                topology_only=bool(args.topology_only),
+            )
+        )
+        return 0
+    except KeyboardInterrupt:
+        t.log("error", "DiscordExtractor interrupted by user.")
+        return 1
+    except Exception as e:
+        t.log("error", f"DiscordExtractor failed: {exc.unwrap(e)}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

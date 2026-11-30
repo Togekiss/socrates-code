@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, Check, RotateCcw, ArrowRight, GitMerge, Split, AlertTriangle } from 'lucide-react';
+import { ExternalLink, Check, RotateCcw, ArrowRight, GitMerge, Split, AlertTriangle, Trash2 } from 'lucide-react';
 import { DataCard, Badge, Button } from '../ui';
 import type { SceneIssue } from '../../types';
 import { safeDiscordUrl } from '../../utils/rbac';
@@ -7,21 +7,32 @@ import { safeDiscordUrl } from '../../utils/rbac';
 interface SceneIssueCardProps {
   issue: SceneIssue;
   isReopening: boolean;
+  isDeleting?: boolean;
+  canDelete?: boolean;
   mutationDisabled?: boolean;
   onResolve: (issue: SceneIssue) => void;
   onReopen: (issueId: number) => void;
   onOppositeAction?: (action: 'merge' | 'split', issue: SceneIssue) => void;
+  onDelete?: (issue: SceneIssue) => void;
 }
 
 export const SceneIssueCard: React.FC<SceneIssueCardProps> = ({
   issue,
   isReopening,
+  isDeleting = false,
+  canDelete = false,
   mutationDisabled = false,
   onResolve,
   onReopen,
   onOppositeAction,
+  onDelete,
 }) => {
   const isResolved = issue.resolved_at !== null && issue.resolved_at !== undefined;
+  const isManual =
+    issue.kind === 'manual' ||
+    issue.reason === 'manual' ||
+    issue.reason === 'manual_split';
+  const showDeleteButton = canDelete && isManual && !isResolved && Boolean(onDelete);
   const syncLockedTitle = mutationDisabled ? 'Curation edits are disabled while sync is in progress.' : undefined;
 
   const cardAccent = isResolved
@@ -124,20 +135,24 @@ export const SceneIssueCard: React.FC<SceneIssueCardProps> = ({
             >
               <span>
                 {getSceneKindLabel(issue.scene_kind)}{' '}
-                <code className="text-accent">{issue.scene_key}</code>
+                <code className="text-accent">
+                  {issue.scene_pk != null ? `#${issue.scene_pk}` : `(Unlinked #${issue.id})`}
+                </code>
               </span>
-              {issue.next_scene_key && (
+              {issue.next_scene_pk != null && (
                 <>
                   <ArrowRight size={14} className="text-muted" />
                   <span>
                     Split into {getSceneKindLabel(issue.scene_kind)}{' '}
-                    <code className="text-accent">{issue.next_scene_key}</code>
+                    <code className="text-accent">#{issue.next_scene_pk}</code>
                   </span>
                 </>
               )}
-              <span className="text-secondary font-normal text-md">
-                in #{issue.channel_name}
-              </span>
+              {issue.channel_name && (
+                <span className="text-secondary font-normal text-md">
+                  in #{issue.channel_name}
+                </span>
+              )}
             </h4>
           </div>
 
@@ -206,6 +221,19 @@ export const SceneIssueCard: React.FC<SceneIssueCardProps> = ({
                 Split
               </Button>
             </>
+          )}
+          {showDeleteButton && (
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={mutationDisabled || isDeleting}
+              loading={isDeleting}
+              onClick={() => onDelete!(issue)}
+              title={syncLockedTitle || 'Delete this unresolved manual scene issue'}
+              icon={<Trash2 size={13} />}
+            >
+              Delete
+            </Button>
           )}
         </div>
       </div>

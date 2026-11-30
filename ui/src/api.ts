@@ -7,13 +7,18 @@
 
 import type {
   AdminTestActionResponse,
+  ArchiveBackupOptions,
+  ArchiveBackupResponse,
   AuditLogsResponse,
   AuthResponse,
   BackupConfig,
   BackupInfo,
   Character,
   CharacterGroup,
+  ClearManualCurationResponse,
   CurationSummary,
+  DeleteManualFlaggedMessageResponse,
+  DeleteManualSceneIssueResponse,
   DiscordAuthor,
   DiscordRolesResponse,
   EventRecord,
@@ -23,11 +28,13 @@ import type {
   FlaggedResolution,
   FullContentResponse,
   GlobalConfig,
+  ImportOptions,
   IssueResolution,
   ManualSplitResponse,
   MeResponse,
   MessageOverridesResponse,
   MyWriter,
+  PruneUnusedCharactersResponse,
   RbacConfig,
   SceneIssuesResponse,
   ScenesResponse,
@@ -189,12 +196,19 @@ export const api = {
   getAllBackupPaths: (): Promise<string[]> =>
     fetchWithAuth(`${API_BASE}/backups-paths`).then(res => res.json()),
 
-  createNewBackup: (config: BackupConfig): Promise<{ status: string; backup_id?: string; path?: string }> =>
-    fetchWithAuth(`${API_BASE}/backups`, {
+  createNewBackup: (
+    config: BackupConfig,
+    importOptions?: ImportOptions
+  ): Promise<{ status: string; backup_id?: string; path?: string; import_summary?: Record<string, number> }> => {
+    const payload: BackupConfig = importOptions
+      ? { ...config, import_options: importOptions }
+      : config;
+    return fetchWithAuth(`${API_BASE}/backups`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config),
-    }).then(res => res.json()),
+      body: JSON.stringify(payload),
+    }).then(res => res.json());
+  },
 
   getBackupInfo: (backupId: string): Promise<BackupInfo> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}`).then(res => res.json()),
@@ -247,6 +261,16 @@ export const api = {
 
   cancelRun: (backupId: string): Promise<{ status: string }> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}/cancel`, { method: 'POST' }).then(res => res.json()),
+
+  archiveBackup: (
+    backupId: string,
+    opts: ArchiveBackupOptions = {}
+  ): Promise<ArchiveBackupResponse> =>
+    fetchWithAuth(`${API_BASE}/backups/${backupId}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    }).then(res => res.json()),
 
   upgradeBackup: (backupId: string): Promise<{ status: string; message?: string; report?: Record<string, unknown> }> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}/upgrade`, { method: 'POST' }).then(res => res.json()),
@@ -318,7 +342,7 @@ export const api = {
     backupId: string,
     sceneId: string | number,
     data: { custom_name?: string | null; name?: string | null }
-  ): Promise<{ status: string; pk: number; scene_pk: number; scene_key: string; custom_name?: string | null }> =>
+  ): Promise<{ status: string; id?: string; pk: number; scene_pk: number; custom_name?: string | null }> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}/scenes/${sceneId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -465,10 +489,8 @@ export const api = {
     action_performed?: boolean;
     action?: string;
     scene_pk?: number;
-    scene_key?: string;
-    merged_scene_key?: string;
+    merged_scene_pk?: number;
     next_scene_pk?: number;
-    next_scene_key?: string;
   }> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues/${issueId}/resolve`, {
       method: 'PUT',
@@ -484,6 +506,11 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
+    }).then(res => res.json()),
+
+  deleteManualSceneIssue: (backupId: string, issueId: number): Promise<DeleteManualSceneIssueResponse> =>
+    fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues/${issueId}`, {
+      method: 'DELETE',
     }).then(res => res.json()),
 
   // --- Flagged Messages & Overrides ---
@@ -533,6 +560,27 @@ export const api = {
 
   deleteMessageOverride: (backupId: string, messageId: string): Promise<{ status: string }> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}/message-overrides/${messageId}`, { method: 'DELETE' }).then(res => res.json()),
+
+  deleteManualFlaggedMessage: (backupId: string, messageId: string | number): Promise<DeleteManualFlaggedMessageResponse> =>
+    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages/${messageId}`, {
+      method: 'DELETE',
+    }).then(res => res.json()),
+
+  // --- Backup & Curation Maintenance ---
+  pruneUnusedCharacters: (backupId: string): Promise<PruneUnusedCharactersResponse> =>
+    fetchWithAuth(`${API_BASE}/backups/${backupId}/maintenance/prune-unused-characters`, {
+      method: 'POST',
+    }).then(res => res.json()),
+
+  clearUnresolvedManualIssues: (backupId: string): Promise<ClearManualCurationResponse> =>
+    fetchWithAuth(`${API_BASE}/backups/${backupId}/maintenance/clear-unresolved-manual-issues`, {
+      method: 'POST',
+    }).then(res => res.json()),
+
+  clearUnresolvedManualFlagged: (backupId: string): Promise<ClearManualCurationResponse> =>
+    fetchWithAuth(`${API_BASE}/backups/${backupId}/maintenance/clear-unresolved-manual-flagged`, {
+      method: 'POST',
+    }).then(res => res.json()),
 
   // --- Live Log Stream URL ---
   getLogsStreamUrl: (backupId: string): string => `${API_BASE}/backups/${backupId}/logs/stream`,

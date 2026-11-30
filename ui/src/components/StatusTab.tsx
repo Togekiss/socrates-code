@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
   Database,
   Folder,
   Hash,
@@ -17,8 +20,9 @@ import {
   UserCheck,
   MessageSquareCode,
   ExternalLink,
+  X,
 } from 'lucide-react';
-import type { BackupInfo, CurationSummary } from '../types';
+import type { BackupCategory, BackupChannelSummary, BackupInfo, CurationSummary, IndexedKind } from '../types';
 import type { TabType } from './Sidebar';
 import { AiDisclosure } from './AiDisclosure';
 import { PanelSurface, StatCard, DataCard, Badge, Button } from './ui';
@@ -61,6 +65,15 @@ export const StatusTab = ({
   const [summary, setSummary] = useState<CurationSummary | null>(parentSummary ?? null);
   const [numWriters, setNumWriters] = useState<number>(parentInfo?.number_of_writers ?? 0);
   const [error, setError] = useState<string | null>(parentError ?? null);
+  const [activeHierarchyView, setActiveHierarchyView] = useState<'categories' | 'channels' | 'threads' | null>(null);
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
+  const [expandedChannels, setExpandedChannels] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setActiveHierarchyView(null);
+    setExpandedCategories({});
+    setExpandedChannels({});
+  }, [backupId]);
 
   useEffect(() => {
     if (!backupId || isParentManaged) return;
@@ -164,6 +177,7 @@ export const StatusTab = ({
   const numChannels = getCount(info.number_of_channels, info.channels);
   const numThreads = getCount(info.number_of_threads, info.threads);
   const storageMode = info.storage_mode || 'backupless';
+  const activeSyncMode = info.active_sync_mode ?? null;
   const syncStatus = info.sync_status ?? (info.status === 'running' ? 'syncing' : info.status === 'failed' ? 'failed' : 'idle');
   const channelsTotal = info.channels_total ?? 0;
   const channelsDone = info.channels_done ?? 0;
@@ -172,6 +186,194 @@ export const StatusTab = ({
   const isPaused = syncStatus === 'paused';
   const isFailed = !isSyncing && !isPaused && (syncStatus === 'failed' || info.status === 'failed');
   const isSyncedReady = !isSyncing && !isPaused && !isFailed && (Boolean(info.last_synced_at) || info.status === 'success');
+  const categoryList: BackupCategory[] = Array.isArray(info.categories) ? info.categories : [];
+
+  const syncModeVerb =
+    activeSyncMode === 'archive'
+      ? 'Archiving'
+      : activeSyncMode === 'refresh_discord'
+      ? 'Refreshing history'
+      : 'Syncing';
+
+  const formatIndexedKindLabel = (kind?: IndexedKind | null): string | null => {
+    if (kind === 'event') return 'Event';
+    if (kind === 'session') return 'Chat Session';
+    if (kind === 'scene') return 'Scene';
+    return null;
+  };
+
+  const inferCategoryKind = (cat: BackupCategory): IndexedKind | null => {
+    if (cat.indexed_kind) return cat.indexed_kind;
+    if ((cat.number_of_events ?? 0) > 0) return 'event';
+    if ((cat.number_of_sessions ?? 0) > 0) return 'session';
+    if ((cat.number_of_scenes ?? 0) > 0) return 'scene';
+    const firstTyped = (cat.channels || []).find(ch => Boolean(ch.indexed_kind))?.indexed_kind;
+    return firstTyped ?? null;
+  };
+
+  const formatKindCountLabel = (
+    kind: IndexedKind | null | undefined,
+    scenesCount?: number,
+    sessionsCount?: number,
+    eventsCount?: number
+  ): string => {
+    if (kind === 'event') {
+      const n = eventsCount ?? 0;
+      return `${n.toLocaleString()} ${n === 1 ? 'event scene' : 'event scenes'}`;
+    }
+    if (kind === 'session') {
+      const n = sessionsCount ?? 0;
+      return `${n.toLocaleString()} ${n === 1 ? 'chat session' : 'chat sessions'}`;
+    }
+    const n = scenesCount ?? 0;
+    return `${n.toLocaleString()} ${n === 1 ? 'scene' : 'scenes'}`;
+  };
+
+  const openHierarchyView = (mode: 'categories' | 'channels' | 'threads') => {
+    if (categoryList.length === 0) return;
+    if (activeHierarchyView === mode) {
+      setActiveHierarchyView(null);
+      return;
+    }
+    setActiveHierarchyView(mode);
+    if (mode === 'categories') {
+      setExpandedCategories({});
+      setExpandedChannels({});
+      return;
+    }
+    const nextCats: Record<string, boolean> = {};
+    const nextChans: Record<string, boolean> = {};
+    for (const cat of categoryList) {
+      nextCats[cat.id] = true;
+      if (mode === 'threads') {
+        for (const ch of cat.channels || []) {
+          if ((ch.threads || []).length > 0) {
+            nextChans[ch.id] = true;
+          }
+        }
+      }
+    }
+    setExpandedCategories(nextCats);
+    setExpandedChannels(nextChans);
+  };
+
+  const renderChannelEntry = (
+    entry: BackupChannelSummary,
+    isThread: boolean = false,
+    fallbackKind: IndexedKind | null = null
+  ) => {
+    const effectiveKind = entry.indexed_kind ?? fallbackKind;
+    const kindLabel = formatIndexedKindLabel(effectiveKind);
+    const threads = entry.threads || [];
+    const hasThreads = !isThread && threads.length > 0;
+    const isChanExpanded = hasThreads ? Boolean(expandedChannels[entry.id]) : false;
+    const countLabel = formatKindCountLabel(
+      effectiveKind,
+      entry.number_of_scenes,
+      entry.number_of_sessions,
+      entry.number_of_events
+    );
+    return (
+      <div
+        key={`${isThread ? 'thread' : 'chan'}-${entry.id}`}
+        onClick={
+          hasThreads
+            ? () =>
+                setExpandedChannels(prev => ({
+                  ...prev,
+                  [entry.id]: !prev[entry.id],
+                }))
+            : undefined
+        }
+        role={hasThreads ? 'button' : undefined}
+        tabIndex={hasThreads ? 0 : undefined}
+        onKeyDown={
+          hasThreads
+            ? e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setExpandedChannels(prev => ({
+                    ...prev,
+                    [entry.id]: !prev[entry.id],
+                  }));
+                }
+              }
+            : undefined
+        }
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '0.45rem',
+          padding: '0.4rem 0.65rem',
+          paddingLeft: isThread ? '1.75rem' : '0.65rem',
+          borderRadius: 'var(--radius-sm)',
+          background: isThread ? 'rgba(0, 0, 0, 0.14)' : 'var(--bg-secondary)',
+          border: '1px solid var(--border-subtle)',
+          cursor: hasThreads ? 'pointer' : undefined,
+        }}
+      >
+        <div className="flex-row items-center gap-xs flex-wrap" style={{ minWidth: 0 }}>
+          {hasThreads &&
+            (isChanExpanded ? (
+              <ChevronDown size={13} className="text-muted" style={{ flexShrink: 0 }} />
+            ) : (
+              <ChevronRight size={13} className="text-muted" style={{ flexShrink: 0 }} />
+            ))}
+          {isThread ? (
+            <span className="text-muted flex-row items-center gap-xs" style={{ fontSize: '0.8rem' }}>
+              ↳ <MessageSquare size={12} />
+            </span>
+          ) : (
+            <Hash size={13} className="text-accent" style={{ flexShrink: 0 }} />
+          )}
+          <span
+            className="text-primary"
+            style={{ fontSize: '0.85rem', fontWeight: isThread ? 500 : 600 }}
+          >
+            {isThread ? entry.name : `#${entry.name}`}
+          </span>
+
+          {kindLabel && (
+            <Badge
+              variant={
+                effectiveKind === 'event'
+                  ? 'accent'
+                  : effectiveKind === 'session'
+                  ? 'info'
+                  : 'neutral'
+              }
+            >
+              {kindLabel}
+            </Badge>
+          )}
+
+          {entry.is_deleted && (
+            <Badge variant="danger" title="Channel or thread was deleted on Discord">
+              <AlertTriangle size={11} />
+              <span>Deleted on Discord</span>
+            </Badge>
+          )}
+
+          {entry.is_excluded_move && (
+            <Badge
+              variant="warning"
+              title="Channel was moved on Discord into a never-synced excluded category"
+            >
+              <AlertTriangle size={11} />
+              <span>Moved to excluded category</span>
+            </Badge>
+          )}
+        </div>
+
+        <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+          {(entry.number_of_messages ?? 0).toLocaleString()} msgs · {countLabel}
+          {hasThreads ? ` · ${threads.length.toLocaleString()} ${threads.length === 1 ? 'thread' : 'threads'}` : ''}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <div className="status-tab flex-col gap-xl">
@@ -184,9 +386,29 @@ export const StatusTab = ({
           </div>
 
           <div className="flex-row items-center gap-sm flex-wrap">
-            <Badge variant={storageMode === 'full' ? 'info' : 'accent'}>
-              {storageMode === 'full' ? <HardDrive size={14} /> : <Database size={14} />}
-              <span>{storageMode === 'full' ? 'Full Backup' : 'Backupless'}</span>
+            <Badge
+              variant={
+                storageMode === 'full'
+                  ? 'info'
+                  : storageMode === 'offline'
+                  ? 'neutral'
+                  : 'accent'
+              }
+            >
+              {storageMode === 'full' ? (
+                <HardDrive size={14} />
+              ) : storageMode === 'offline' ? (
+                <Archive size={14} />
+              ) : (
+                <Database size={14} />
+              )}
+              <span>
+                {storageMode === 'full'
+                  ? 'Full Backup'
+                  : storageMode === 'offline'
+                  ? 'Offline / Archived'
+                  : 'Backupless'}
+              </span>
             </Badge>
 
             {info.schema_version !== undefined && info.schema_version !== null && (
@@ -234,14 +456,16 @@ export const StatusTab = ({
               <span>
                 {isSyncing
                   ? channelsTotal > 0
-                    ? `Syncing (${channelsDone}/${channelsTotal})`
-                    : 'Syncing'
+                    ? `${syncModeVerb} (${channelsDone}/${channelsTotal})`
+                    : syncModeVerb
                   : isPaused
                   ? `Paused (${channelsDone}/${channelsTotal})`
                   : isFailed
                   ? 'Sync Failed'
                   : isSyncedReady
-                  ? 'Ready'
+                  ? storageMode === 'offline'
+                    ? 'Offline Ready'
+                    : 'Ready'
                   : 'Not Synced'}
               </span>
             </Badge>
@@ -257,9 +481,9 @@ export const StatusTab = ({
               <div className="flex-row items-center justify-between flex-wrap gap-sm">
                 <span className="text-sm font-semibold">
                   {isSyncing
-                    ? `Syncing channels: ${channelsDone} / ${channelsTotal} (${progressPct}%)`
+                    ? `${syncModeVerb}: ${channelsDone} / ${channelsTotal} channels (${progressPct}%)`
                     : isPaused
-                    ? `Sync paused at ${channelsDone} / ${channelsTotal} channels (${progressPct}%)`
+                    ? `Paused at ${channelsDone} / ${channelsTotal} channels (${progressPct}%)`
                     : info.sync_error || 'Last sync failed.'}
                 </span>
                 {canManageBackup && (
@@ -301,16 +525,22 @@ export const StatusTab = ({
               label="Categories"
               value={numCategories}
               icon={<Folder size={18} />}
+              onClick={categoryList.length > 0 ? () => openHierarchyView('categories') : undefined}
+              className={activeHierarchyView === 'categories' ? 'stat-card--active' : undefined}
             />
             <StatCard
               label="Channels"
               value={numChannels}
               icon={<Hash size={18} />}
+              onClick={categoryList.length > 0 ? () => openHierarchyView('channels') : undefined}
+              className={activeHierarchyView === 'channels' ? 'stat-card--active' : undefined}
             />
             <StatCard
               label="Threads"
               value={numThreads}
               icon={<MessageSquare size={18} />}
+              onClick={categoryList.length > 0 ? () => openHierarchyView('threads') : undefined}
+              className={activeHierarchyView === 'threads' ? 'stat-card--active' : undefined}
             />
             <StatCard
               label="Scenes"
@@ -344,6 +574,135 @@ export const StatusTab = ({
             />
           </div>
         </div>
+
+        {/* Pending Role Changes Notice */}
+        {info.has_pending_role_changes && canManageBackup && (
+          <div className="banner-warning mb-0" style={{ padding: '0.65rem 0.9rem' }} role="status">
+            <div className="flex-row items-center gap-xs">
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span className="text-sm">
+                Category role configuration changes are pending re-index. Run{' '}
+                <strong>Offline Re-index</strong>
+                {storageMode !== 'offline' ? ' or Sync Updates' : ''} from Pipeline &amp; Run.
+              </span>
+            </div>
+            <Button variant="warning" size="xs" onClick={() => setTab('run')}>
+              Open Pipeline &amp; Run
+            </Button>
+          </div>
+        )}
+
+        {/* Synced Categories & Channels Tree (shown only when Categories/Channels/Threads card clicked) */}
+        {activeHierarchyView !== null && categoryList.length > 0 && (
+          <div>
+            <div className="flex-row items-center justify-between flex-wrap gap-sm" style={{ marginBottom: '0.75rem' }}>
+              <h3 className="sidebar-group-title" style={{ padding: 0, margin: 0 }}>
+                Categories &amp; Channels
+              </h3>
+              <Button variant="secondary" size="xs" onClick={() => setActiveHierarchyView(null)} icon={<X size={12} />}>
+                Hide
+              </Button>
+            </div>
+            <div
+              className="flex-col gap-sm"
+              style={{ maxHeight: '440px', overflowY: 'auto', paddingRight: '0.25rem' }}
+            >
+              {categoryList.map(cat => {
+                const channels = cat.channels || [];
+                const isCatExpanded = Boolean(expandedCategories[cat.id]);
+                const catKind = inferCategoryKind(cat);
+                const catCountLabel = formatKindCountLabel(
+                  catKind,
+                  cat.number_of_scenes,
+                  cat.number_of_sessions,
+                  cat.number_of_events
+                );
+                return (
+                  <div
+                    key={cat.id}
+                    style={{
+                      background: 'var(--bg-tertiary)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 'var(--radius-md)',
+                      padding: '0.75rem 0.9rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.45rem',
+                    }}
+                  >
+                    <div
+                      className="flex-row items-center justify-between flex-wrap gap-xs"
+                      role={channels.length > 0 ? 'button' : undefined}
+                      tabIndex={channels.length > 0 ? 0 : undefined}
+                      onClick={
+                        channels.length > 0
+                          ? () =>
+                              setExpandedCategories(prev => ({
+                                ...prev,
+                                [cat.id]: !prev[cat.id],
+                              }))
+                          : undefined
+                      }
+                      onKeyDown={
+                        channels.length > 0
+                          ? e => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setExpandedCategories(prev => ({
+                                  ...prev,
+                                  [cat.id]: !prev[cat.id],
+                                }));
+                              }
+                            }
+                          : undefined
+                      }
+                      style={{ cursor: channels.length > 0 ? 'pointer' : undefined }}
+                    >
+                      <div className="flex-row items-center gap-xs flex-wrap">
+                        {channels.length > 0 &&
+                          (isCatExpanded ? (
+                            <ChevronDown size={14} className="text-muted" />
+                          ) : (
+                            <ChevronRight size={14} className="text-muted" />
+                          ))}
+                        <Folder size={15} className="text-accent" />
+                        <strong className="text-primary" style={{ fontSize: '0.92rem' }}>
+                          {cat.name}
+                        </strong>
+                        {cat.is_deleted && (
+                          <Badge variant="danger" title="Category was deleted on Discord">
+                            <AlertTriangle size={11} />
+                            <span>Deleted on Discord</span>
+                          </Badge>
+                        )}
+                      </div>
+                      <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+                        {(cat.number_of_channels ?? channels.length).toLocaleString()} channels · {catCountLabel}
+                      </span>
+                    </div>
+
+                    {isCatExpanded && channels.length > 0 && (
+                      <div className="flex-col gap-xs" style={{ marginTop: '0.15rem' }}>
+                        {channels.map(chan => {
+                          const chanThreads = chan.threads || [];
+                          const isChanExpanded = Boolean(expandedChannels[chan.id]);
+                          const chanKindFallback = chan.indexed_kind ?? catKind;
+                          return (
+                            <div key={chan.id} className="flex-col gap-xs">
+                              {renderChannelEntry(chan, false, catKind)}
+                              {isChanExpanded &&
+                                chanThreads.map(thr => renderChannelEntry(thr, true, chanKindFallback))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Curation & Review Queues Dashboard */}
         {summary && canCurate && (

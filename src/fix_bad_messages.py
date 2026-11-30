@@ -362,7 +362,7 @@ def fix_bad_messages() -> None:
             for p in cat.get_all_paths():
                 path_to_cat[p] = (str(cat.id or ""), str(cat.name or ""))
 
-        event_cat_targets = expand_category_names(getattr(c, "EVENT_CATEGORIES", []) or []) | {"events_category", "Events"}
+        event_cat_targets = expand_category_names(getattr(c, "EVENT_CATEGORIES", []) or []) | {"events_category"}
         chatroom_cat_targets = expand_category_names(getattr(c, "CHATROOM_CATEGORIES", []) or [])
 
         for path in backup.get_all_paths():

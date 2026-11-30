@@ -121,7 +121,7 @@ export function useBackupStatusGuard({
     : null;
 
   const canRead = Boolean(!effectiveBackupError && !isSchemaOutdated && hasCommittedData);
-  const canMutate = Boolean(canRead && !isSyncing);
+  const canMutate = Boolean(canRead && !isSyncing && !isPaused);
 
   return {
     effectiveBackupInfo,

@@ -90,7 +90,6 @@ class TestSceneCurationOperations(unittest.TestCase):
             orig_s1_start = scene1.start_index
             orig_s2_end = scene2.end_index
             orig_s2_end_msg = scene2.end_message_id
-            orig_s2_key = scene2.scene_key
             channel_pk = scene1.channel_pk
 
             # Create an auto_split issue linking scene1 and scene2
@@ -465,8 +464,8 @@ class TestSceneCurationOperations(unittest.TestCase):
             s1, s2 = scenes[0], scenes[1]
             s1.status = SceneStatus.NO_END_TAG.value
             session.commit()
-            orig_s1_bounds = (s1.scene_key, s1.start_message_id, s1.end_message_id, s1.message_count, s1.status)
-            orig_s2_bounds = (s2.scene_key, s2.start_message_id, s2.end_message_id, s2.message_count, s2.status)
+            orig_s1_bounds = (s1.pk, s1.start_message_id, s1.end_message_id, s1.message_count, s1.status)
+            orig_s2_bounds = (s2.start_message_id, s2.end_message_id, s2.message_count, s2.status)
             orig_s1_parts = {p.character_pk for p in s1.participants}
             orig_s2_parts = {p.character_pk for p in s2.participants}
 
@@ -506,8 +505,8 @@ class TestSceneCurationOperations(unittest.TestCase):
             self.assertIsNotNone(cur_s1)
             self.assertIsNotNone(cur_s2)
 
-            cur_s1_bounds = (cur_s1.scene_key, cur_s1.start_message_id, cur_s1.end_message_id, cur_s1.message_count, cur_s1.status)
-            cur_s2_bounds = (cur_s2.scene_key, cur_s2.start_message_id, cur_s2.end_message_id, cur_s2.message_count, cur_s2.status)
+            cur_s1_bounds = (cur_s1.pk, cur_s1.start_message_id, cur_s1.end_message_id, cur_s1.message_count, cur_s1.status)
+            cur_s2_bounds = (cur_s2.start_message_id, cur_s2.end_message_id, cur_s2.message_count, cur_s2.status)
 
             self.assertEqual(cur_s1_bounds, orig_s1_bounds)
             self.assertEqual(cur_s2_bounds, orig_s2_bounds)
@@ -528,7 +527,7 @@ class TestSceneCurationOperations(unittest.TestCase):
                 .order_by(SceneModel.start_index.desc())
                 .first()
             )
-            orig_bounds = (scene.scene_key, scene.start_index, scene.end_index, scene.start_message_id, scene.end_message_id, scene.status)
+            orig_bounds = (scene.pk, scene.start_index, scene.end_index, scene.start_message_id, scene.end_message_id, scene.status)
             orig_parts = {p.character_pk for p in scene.participants}
             s_pk = scene.pk
 
@@ -565,7 +564,7 @@ class TestSceneCurationOperations(unittest.TestCase):
 
             cur_s = session.query(SceneModel).filter_by(pk=s_pk).first()
             self.assertIsNotNone(cur_s)
-            cur_bounds = (cur_s.scene_key, cur_s.start_index, cur_s.end_index, cur_s.start_message_id, cur_s.end_message_id, cur_s.status)
+            cur_bounds = (cur_s.pk, cur_s.start_index, cur_s.end_index, cur_s.start_message_id, cur_s.end_message_id, cur_s.status)
             self.assertEqual(cur_bounds, orig_bounds)
             self.assertEqual({p.character_pk for p in cur_s.participants}, orig_parts)
 
@@ -936,24 +935,38 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
         from db.models import EventModel, SceneKind
 
         with db_session(backup_id=backup_id, backup_path=backup_path) as session:
-            rp_rows = (
+            chan_did_by_pk = {
+                c.pk: c.discord_id
+                for c in session.query(ChannelModel).filter_by(backup_id=backup_id).all()
+            }
+
+            def _sort_scenes(rows):
+                return sorted(
+                    rows,
+                    key=lambda r: (
+                        chan_did_by_pk.get(r.channel_pk) or "",
+                        int(r.start_message_id) if str(r.start_message_id).isdigit() else 0,
+                        int(r.end_message_id) if str(r.end_message_id).isdigit() else 0,
+                        r.pk,
+                    ),
+                )
+
+            rp_rows = _sort_scenes(
                 session.query(SceneModel)
                 .filter_by(backup_id=backup_id, kind=SceneKind.SCENE.value)
-                .order_by(SceneModel.scene_key.asc())
                 .all()
             )
-            sess_rows = (
+            sess_rows = _sort_scenes(
                 session.query(SceneModel)
                 .filter_by(backup_id=backup_id, kind=SceneKind.SESSION.value)
-                .order_by(SceneModel.scene_key.asc())
                 .all()
             )
-            ev_seg_rows = (
+            ev_seg_rows = _sort_scenes(
                 session.query(SceneModel)
                 .filter_by(backup_id=backup_id, kind=SceneKind.EVENT.value)
-                .order_by(SceneModel.scene_key.asc())
                 .all()
             )
+            seg_by_pk = {r.pk: r for r in ev_seg_rows}
             ev_rows = (
                 session.query(EventModel)
                 .filter_by(backup_id=backup_id)
@@ -981,9 +994,18 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
                 if isinstance(mv, list):
                     return [_norm_movements(x) for x in mv]
                 if isinstance(mv, dict):
+                    self.assertNotIn("scene_key", mv)
                     out = {}
                     for k, v in mv.items():
-                        if (k == "timestamp" or k.endswith("_at")) and isinstance(v, str):
+                        if k in ("scene_pk", "scene_id"):
+                            seg_pk_val = mv.get("scene_pk")
+                            if isinstance(seg_pk_val, int):
+                                seg = seg_by_pk.get(seg_pk_val)
+                                self.assertIsNotNone(seg, f"scene_pk {seg_pk_val} must resolve to an event SceneModel row")
+                                out[k] = (chan_did_by_pk.get(seg.channel_pk), seg.start_message_id)
+                            else:
+                                out[k] = v
+                        elif (k == "timestamp" or k.endswith("_at")) and isinstance(v, str):
                             dt = t.parse_datetime(v)
                             out[k] = dt.replace(microsecond=0).isoformat() if dt else v
                         else:
@@ -993,11 +1015,11 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
 
             return {
                 "rp": [
-                    (r.scene_key, r.start_message_id, r.end_message_id, r.status, r.message_count, parts_by_scene.get(r.pk, []))
+                    (chan_did_by_pk.get(r.channel_pk), r.start_message_id, r.end_message_id, r.status, r.message_count, parts_by_scene.get(r.pk, []))
                     for r in rp_rows
                 ],
                 "sessions": [
-                    (r.scene_key, r.start_message_id, r.end_message_id, r.message_count, parts_by_scene.get(r.pk, []))
+                    (chan_did_by_pk.get(r.channel_pk), r.start_message_id, r.end_message_id, r.message_count, parts_by_scene.get(r.pk, []))
                     for r in sess_rows
                 ],
                 "events": [
@@ -1012,7 +1034,7 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
                     for e in ev_rows
                 ],
                 "event_segments": [
-                    (r.scene_key, r.start_message_id, r.end_message_id, r.message_count)
+                    (chan_did_by_pk.get(r.channel_pk), r.start_message_id, r.end_message_id, r.message_count)
                     for r in ev_seg_rows
                 ],
             }
@@ -1077,6 +1099,223 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
                 self.assertEqual(skel_snap["sessions"], json_snap["sessions"])
                 self.assertEqual(skel_snap["events"], json_snap["events"])
                 self.assertEqual(skel_snap["event_segments"], json_snap["event_segments"])
+            finally:
+                close_all_engines()
+
+
+@skip_in_production_or_missing_fixture()
+class TestPhase3OfflineReindexAndSessionsMerge(unittest.TestCase):
+    """
+    Phase 3 offline indexing & session boundary tests:
+    - `rescan_json=True` falling back to `skeletons.sqlite` when a channel JSON is missing (D7b)
+      without marking `is_deleted=True` (Rule 1)
+    - Deleted event channels preserved on offline re-index (`rescan_json=False` and `rescan_json=True`)
+    - `find_all_sessions_in_channel` honoring `resolved_decisions[mid] == "merged"` and populating `resolved_inside` (C1)
+    - Role reclassification via `index_scenes` removing ghost scenes (`C2`) and normalizing `merged` (`C4`)
+    """
+
+    def tearDown(self):
+        SceneManager.clear_cache()
+        close_all_engines()
+
+    def test_sessions_honor_resolved_merged_and_record_resolved_inside(self):
+        from datetime import timedelta
+        from index_sessions import find_all_sessions_in_channel
+
+        base_dt = datetime(2024, 3, 1, 10, 0, tzinfo=timezone.utc)
+        msgs = [
+            {
+                "id": "100",
+                "type": "Default",
+                "timestamp": base_dt.isoformat(),
+                "content": "Part 1",
+                "author": {"id": "1", "name": "Hero"},
+            },
+            {
+                "id": "101",
+                "type": "Default",
+                "timestamp": (base_dt + timedelta(minutes=5)).isoformat(),
+                "content": "Part 1b",
+                "author": {"id": "1", "name": "Hero"},
+            },
+            {
+                "id": "102",
+                "type": "Default",
+                "timestamp": (base_dt + timedelta(hours=30)).isoformat(),
+                "content": "After long gap",
+                "author": {"id": "2", "name": "Villain"},
+            },
+            {
+                "id": "103",
+                "type": "Default",
+                "timestamp": (base_dt + timedelta(hours=30, minutes=5)).isoformat(),
+                "content": "End of merged session",
+                "author": {"id": "2", "name": "Villain"},
+            },
+        ]
+        ch_data = {
+            "guild": {"id": "10", "name": "G"},
+            "channel": {"id": "20", "type": "GuildTextChat", "categoryId": "11", "category": "Chat", "name": "chat"},
+            "messages": msgs,
+        }
+
+        unmerged = find_all_sessions_in_channel(ch_data, messages=msgs, id_builder="1", resolved_decisions={})
+        self.assertEqual(len(unmerged), 2)
+
+        merged = find_all_sessions_in_channel(ch_data, messages=msgs, id_builder="1", resolved_decisions={"102": "merged"})
+        self.assertEqual(len(merged), 1)
+        self.assertIn("102", merged[0].get("resolved_inside", []))
+
+    def test_rescan_json_missing_file_fallback_deleted_events_and_role_cleanup(self):
+        from db.config_service import load_backup_config_dict, save_backup_config_dict
+        from db.migrate import migrate_single_backup
+        from db.models import EventModel, IssueReason, SceneKind
+
+        clean_src = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
+        bid = "888000311"
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            try:
+                work_dir = Path(tmp_dir) / "elysium_copy"
+                shutil.copytree(clean_src, work_dir)
+                if (work_dir / "Update").exists():
+                    shutil.rmtree(work_dir / "Update")
+
+                migrate_single_backup(
+                    {
+                        "path": work_dir.as_posix(),
+                        "backup_id": bid,
+                        "backup_name": "Phase3RescanFallback",
+                        "server_id": "857848490683269161",
+                        "server_name": "Diabolik: Elysium",
+                    },
+                    dry_run=False,
+                    skip_snapshots=True,
+                )
+
+                ctx = BackupContext.create(backup_id=bid, backup_path=work_dir.as_posix())
+                with BackupContext.activate(context=ctx):
+                    index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=True)
+
+                    # Delete ONE RP channel's JSON file & mark ONE event channel as is_deleted=True (also remove its JSON)
+                    with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
+                        barside = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1013915163423932496").one()
+                        barside_pk = barside.pk
+                        barside_json = work_dir / "Data" / str(barside.path)
+                        ev_ch = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1008065681998221352").one()
+                        ev_ch.is_deleted = True
+                        ev_ch_pk = ev_ch.pk
+                        ev_json = work_dir / "Data" / str(ev_ch.path)
+
+                    self.assertTrue(barside_json.is_file())
+                    os.remove(barside_json)
+                    if ev_json.is_file():
+                        os.remove(ev_json)
+
+                    # D7b + A2: rescan_json=True falls back to skeletons.sqlite for missing JSONs
+                    # without clearing scenes or setting is_deleted=True on barside
+                    index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=True)
+                    with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
+                        barside = session.get(ChannelModel, barside_pk)
+                        self.assertFalse(barside.is_deleted)
+                        self.assertGreater(
+                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.SCENE.value).count(),
+                            0,
+                        )
+                        self.assertGreater(
+                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=ev_ch_pk, kind=SceneKind.EVENT.value).count(),
+                            0,
+                        )
+                        self.assertGreater(session.query(EventModel).filter_by(backup_id=bid).count(), 0)
+
+                        # Seed resolved 'merged' issue on barside boundary before moving its category -> chatroom
+                        barside_scenes = (
+                            session.query(SceneModel)
+                            .filter_by(backup_id=bid, channel_pk=barside_pk)
+                            .order_by(SceneModel.pk.asc())
+                            .all()
+                        )
+                        target_sc = barside_scenes[1] if len(barside_scenes) > 1 else barside_scenes[0]
+                        cand_mid = str(target_sc.start_message_id)
+                        now_dt = datetime.now(timezone.utc)
+                        session.add(
+                            SceneIssueModel(
+                                backup_id=bid,
+                                scene_pk=barside_scenes[0].pk,
+                                next_scene_pk=target_sc.pk if target_sc.pk != barside_scenes[0].pk else None,
+                                candidate_message_id=cand_mid,
+                                kind=IssueKind.AUTO_SPLIT.value,
+                                reason=IssueReason.ROSTER_CHANGE.value,
+                                resolution=IssueResolution.MERGED.value,
+                                created_at=now_dt,
+                                resolved_at=now_dt,
+                            )
+                        )
+
+                    # C2 + C4: Switch the ONLY RP category (1019770957172326470) into chatroomCategories
+                    cfg = load_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix())
+                    cfg["admin"]["chatroomCategories"] = list(set(cfg["admin"].get("chatroomCategories") or []) | {"1019770957172326470"})
+                    save_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix(), config_data=cfg)
+
+                    index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=False)
+                    with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
+                        self.assertEqual(
+                            session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(),
+                            0,
+                            "Removing last RP category must leave 0 ghost RP scenes (C2)",
+                        )
+                        self.assertGreater(
+                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.SESSION.value).count(),
+                            0,
+                        )
+                        iss = session.query(SceneIssueModel).filter_by(
+                            backup_id=bid,
+                            candidate_message_id=cand_mid,
+                            resolution=IssueResolution.MERGED.value,
+                        ).one()
+                        self.assertEqual(iss.reason, IssueReason.MANUAL.value)
+
+                    # Offline Re-index (C4/C5): chatroom -> event -> RP and "is_deleted": true -> SkeletonFlags.IS_DELETED
+                    cfg["admin"]["chatroomCategories"] = [
+                        cid for cid in (cfg["admin"].get("chatroomCategories") or [])
+                        if cid != "1019770957172326470"
+                    ]
+                    cfg["admin"]["eventCategories"] = list(set(cfg["admin"].get("eventCategories") or []) | {"1019770957172326470"})
+                    save_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix(), config_data=cfg)
+                    index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=False)
+                    with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
+                        self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), 121)
+                        self.assertGreater(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.EVENT.value).count(), 0)
+
+                    # Event -> RP offline re-index removes event segments for 1019770957172326470 cleanly
+                    cfg["admin"]["eventCategories"] = ["1008065547155558431", "987749861963214878"]
+                    save_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix(), config_data=cfg)
+                    index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=False)
+                    with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
+                        self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.EVENT.value).count(), 0)
+                        self.assertGreater(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.SCENE.value).count(), 0)
+
+                    # "is_deleted": true inside Data/*.json sets SkeletonFlags.IS_DELETED on rescan_json=True
+                    import json
+                    from db.session import skeleton_db_session
+                    from db.skeleton_models import MessageSkeletonModel, SkeletonFlags
+
+                    with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
+                        bob = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1019771259896205382").one()
+                        bob_json = work_dir / "Data" / str(bob.path)
+                        bob_did = int(bob.discord_id)
+                    bob_payload = json.loads(bob_json.read_text(encoding="utf-8"))
+                    target_mid = str(bob_payload["messages"][0]["id"])
+                    bob_payload["messages"][0]["is_deleted"] = True
+                    bob_json.write_text(json.dumps(bob_payload), encoding="utf-8")
+
+                    index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=True)
+                    with skeleton_db_session(backup_id=bid, backup_path=work_dir.as_posix()) as sk_s:
+                        sk_row = sk_s.query(MessageSkeletonModel).filter_by(
+                            channel_discord_id=bob_did,
+                            message_id=int(target_mid),
+                        ).one()
+                        self.assertNotEqual(int(sk_row.flags) & int(SkeletonFlags.IS_DELETED), 0)
             finally:
                 close_all_engines()
 

@@ -50,11 +50,12 @@ export const ResolveIssueModal: React.FC<ResolveIssueModalProps> = ({
     }
   };
 
+  const sceneLabel = issue.scene_pk != null ? `#${issue.scene_pk}` : `#${issue.id}`;
   const modalTitle =
     issue.kind === 'auto_split'
-      ? `Accept Split — Scene ${issue.scene_key}`
+      ? `Accept Split — Scene ${sceneLabel}`
       : issue.kind === 'soft_boundary'
-      ? `Accept Merge — Scene ${issue.scene_key}`
+      ? `Accept Merge — Scene ${sceneLabel}`
       : `Resolve Issue #${issue.id}`;
 
   const footer = (
@@ -103,21 +104,21 @@ export const ResolveIssueModal: React.FC<ResolveIssueModalProps> = ({
           {issue.kind === 'auto_split' ? (
             <>
               Accepting this split confirms that Socrates was correct in dividing this into{' '}
-              <strong className="text-primary">Scene {issue.scene_key}</strong>
-              {issue.next_scene_key && (
-                <> and <strong className="text-primary">Scene {issue.next_scene_key}</strong></>
+              <strong className="text-primary">Scene {sceneLabel}</strong>
+              {issue.next_scene_pk != null && (
+                <> and <strong className="text-primary">Scene #{issue.next_scene_pk}</strong></>
               )}{' '}
               in <strong>#{issue.channel_name}</strong>.
             </>
           ) : issue.kind === 'soft_boundary' ? (
             <>
               Accepting this merge confirms that Socrates was correct in keeping{' '}
-              <strong className="text-primary">Scene {issue.scene_key}</strong> in{' '}
+              <strong className="text-primary">Scene {sceneLabel}</strong> in{' '}
               <strong>#{issue.channel_name}</strong> as a single continuous scene.
             </>
           ) : (
             <>
-              Marking issue for scene <strong className="text-primary">{issue.scene_key}</strong> (
+              Marking issue for scene <strong className="text-primary">{sceneLabel}</strong> (
               <code>{issue.kind}</code>) in <strong>#{issue.channel_name}</strong> as resolved.
             </>
           )}

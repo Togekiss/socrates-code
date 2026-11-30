@@ -187,6 +187,17 @@ class TestSubprocessAndCommandHardening(unittest.TestCase):
                     self.assertNotIn("DISCORD_CLIENT_SECRET", env_pipeline)
                     self.assertNotIn("JWT_SECRET", env_pipeline)
 
+                    # Allowed backup_server.py Phase 4 flags succeed while unknown flags are blocked
+                    for flag in ("--archive", "--human-friendly-paths", "--discover-all-threads", "--no-discover-all-threads"):
+                        mock_popen.reset_mock()
+                        server.run_script_in_background("backup_server.py", TEST_BACKUP_ID, extra_flags=[flag])
+                        mock_popen.assert_called_once()
+                        self.assertIn(flag, mock_popen.call_args.args[0])
+
+                    mock_popen.reset_mock()
+                    server.run_script_in_background("backup_server.py", TEST_BACKUP_ID, extra_flags=["--evil"])
+                    mock_popen.assert_not_called()
+
 
 class TestPathSafetyAndValidationHelpers(unittest.TestCase):
     """Tests path containment, filename sanitization, WAL allowlist, LIKE escaping, and ReDoS."""
@@ -342,7 +353,6 @@ class TestHttpHardeningPhase4(unittest.TestCase):
                 [
                     SceneModel(
                         backup_id=TEST_BACKUP_ID,
-                        scene_key="scene-1",
                         channel_pk=ch.pk,
                         category_pk=cat.pk,
                         custom_name="100% Real Scene",
@@ -359,7 +369,6 @@ class TestHttpHardeningPhase4(unittest.TestCase):
                     ),
                     SceneModel(
                         backup_id=TEST_BACKUP_ID,
-                        scene_key="scene-2",
                         channel_pk=ch.pk,
                         category_pk=cat.pk,
                         custom_name="Normal Tavern Scene",

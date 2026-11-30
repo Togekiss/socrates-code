@@ -12,6 +12,9 @@ Schema Changelog:
     `ignore`, `chatroom`, `event`) storing Discord category Snowflake IDs (or legacy names).
   - `backup_rbac_entries`: normalized per-backup RBAC role/user entries (`role`/`user`,
     `admin`/`curator`/`participant`/`restricted`/`blocked`).
+- Schema v8: Drops `scenes.scene_key` (`uq_backup_scene_key`), adds `ix_scenes_channel_start_msg`,
+  adds `StorageMode.OFFLINE`, `backups.active_sync_mode`, `channels.indexed_kind`, and
+  `channels.is_excluded_move`.
 """
 
 from enum import StrEnum
@@ -30,7 +33,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, relationship
 
-CURRENT_SCHEMA_VERSION = 7  # See docs/database_design.md for full schema changelog
+CURRENT_SCHEMA_VERSION = 8  # See docs/database_design.md for full schema changelog
 
 
 class CategoryConfigKind(StrEnum):
@@ -63,6 +66,7 @@ class SyncStatus(StrEnum):
 class StorageMode(StrEnum):
     BACKUPLESS = "backupless"
     FULL = "full"
+    OFFLINE = "offline"
 
 
 class Scope(StrEnum):
@@ -191,6 +195,7 @@ class BackupModel(Base):
     log_file = Column(Boolean, nullable=False, default=True)
     debug_files = Column(Boolean, nullable=False, default=False)
     sync_status = Column(String(16), nullable=False, default=SyncStatus.IDLE.value)
+    active_sync_mode = Column(String(24), nullable=True)  # "incremental" | "refresh_discord" | "archive" | None
     sync_started_at = Column(DateTime(timezone=True), nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
     sync_error = Column(Text, nullable=True)
@@ -253,6 +258,8 @@ class ChannelModel(Base):
     position = Column(Integer, nullable=False)
     path = Column(String(255), nullable=False)
     is_deleted = Column(Boolean, default=False, nullable=False)
+    indexed_kind = Column(String(16), nullable=True)  # "scene" | "session" | "event" | None
+    is_excluded_move = Column(Boolean, nullable=False, default=False)
     message_count = Column(Integer, nullable=True)
     last_message_id = Column(String(20), nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
@@ -373,14 +380,13 @@ class EventModel(Base):
 class SceneModel(Base):
     __tablename__ = "scenes"
     __table_args__ = (
-        UniqueConstraint("backup_id", "scene_key", name="uq_backup_scene_key"),
+        Index("ix_scenes_channel_start_msg", "channel_pk", "start_message_id"),
         Index("ix_scenes_backup_start", "backup_id", "start_at"),
         Index("ix_scenes_category_start", "category_pk", "start_at"),
     )
 
     pk = Column(Integer, primary_key=True, autoincrement=True)
     backup_id = Column(String(64), ForeignKey("backups.backup_id", ondelete="CASCADE"), nullable=False, index=True)
-    scene_key = Column(String(32), nullable=False)
     channel_pk = Column(Integer, ForeignKey("channels.pk", ondelete="CASCADE"), nullable=False, index=True)
     category_pk = Column(Integer, ForeignKey("channels.pk", ondelete="CASCADE"), nullable=False, index=True)
     event_pk = Column(Integer, ForeignKey("events.pk", ondelete="SET NULL"), nullable=True, index=True)

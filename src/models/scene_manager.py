@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 
 
 class SceneManager:
@@ -48,7 +48,8 @@ class SceneManager:
     def save_scenes(
         self,
         scenes: List[Dict[str, Any]],
-        debug_files: bool = False
+        debug_files: bool = False,
+        target_kinds: Optional[Set[str]] = None,
     ) -> None:
         """Persists indexed scenes into SQLite via scene_service."""
         from db import scene_service
@@ -56,7 +57,8 @@ class SceneManager:
             backup_id=self.backup_id,
             base_path=self.base_path,
             scenes=scenes,
-            debug_files=debug_files
+            debug_files=debug_files,
+            target_kinds=target_kinds,
         )
 
     def save_events(

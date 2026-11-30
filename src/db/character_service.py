@@ -1,10 +1,12 @@
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlalchemy import or_, and_, func
 from sqlalchemy.orm import joinedload, selectinload
 
-from db.session import db_session, require_db, init_db
+from db.session import db_session, require_db, init_db, has_skeleton_db, skeleton_db_session
 from db.models import (
+    BackupModel,
     CharacterModel,
     CharacterNameModel,
     CharacterGroupModel,
@@ -13,10 +15,14 @@ from db.models import (
     WriterAliasModel,
     SceneParticipantModel,
     SceneModel,
+    SceneIssueModel,
+    FlaggedMessageModel,
     ChannelModel,
 )
+from db.skeleton_models import MessageSkeletonModel, TUPPER_ID_MAX
 from db.serializers import build_character_list_dict
 from db.snapshots import export_character_list_snapshot
+from utils import exceptions as exc
 from utils import tricks as t
 
 
@@ -802,3 +808,346 @@ def update_group(
         session.flush()
         export_character_list_snapshot(session, backup_id, write_to_disk=True)
         return {"status": "success"}
+
+
+def _parse_non_bool_int(val: Any) -> Optional[int]:
+    """Parses an integer or digit string while strictly rejecting Python bool values."""
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        clean = val.strip()
+        if clean.isdigit():
+            return int(clean)
+    return None
+
+
+def _match_author_payload_to_char_pks(
+    author_payload: Any,
+    char_by_cid: Dict[int, CharacterModel],
+    name_to_pks: Dict[str, Set[int]],
+    *,
+    allow_name_without_bot_flag: bool = False,
+    _depth: int = 0,
+) -> Set[int]:
+    """Resolves a FlaggedMessage author or override_author JSON payload to matching CharacterModel PKs."""
+    matched: Set[int] = set()
+    if author_payload is None:
+        return matched
+
+    if isinstance(author_payload, int) and not isinstance(author_payload, bool):
+        if author_payload in char_by_cid:
+            matched.add(int(char_by_cid[author_payload].pk))
+        return matched
+
+    if isinstance(author_payload, str):
+        clean = author_payload.strip()
+        if not clean:
+            return matched
+        if _depth < 2 and (clean.startswith("{") or clean.startswith("[")):
+            try:
+                parsed = json.loads(clean)
+            except (json.JSONDecodeError, ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                return _match_author_payload_to_char_pks(
+                    parsed,
+                    char_by_cid,
+                    name_to_pks,
+                    allow_name_without_bot_flag=allow_name_without_bot_flag,
+                    _depth=_depth + 1,
+                )
+        if clean.isdigit() and int(clean) in char_by_cid:
+            matched.add(int(char_by_cid[int(clean)].pk))
+            return matched
+        if allow_name_without_bot_flag:
+            matched.update(name_to_pks.get(clean.lower(), set()))
+        return matched
+
+    if isinstance(author_payload, list):
+        if _depth >= 2:
+            return matched
+        for item in author_payload:
+            matched.update(
+                _match_author_payload_to_char_pks(
+                    item,
+                    char_by_cid,
+                    name_to_pks,
+                    allow_name_without_bot_flag=allow_name_without_bot_flag,
+                    _depth=_depth + 1,
+                )
+            )
+        return matched
+
+    if not isinstance(author_payload, dict):
+        return matched
+
+    is_bot = bool(author_payload.get("isBot"))
+    char_id_int = _parse_non_bool_int(author_payload.get("char_id"))
+    if char_id_int is not None and char_id_int in char_by_cid:
+        matched.add(int(char_by_cid[char_id_int].pk))
+        return matched
+
+    id_int = _parse_non_bool_int(author_payload.get("id"))
+    if id_int is not None and id_int < TUPPER_ID_MAX and id_int in char_by_cid:
+        matched.add(int(char_by_cid[id_int].pk))
+        return matched
+
+    if (
+        id_int is not None
+        and id_int >= TUPPER_ID_MAX
+        and char_id_int is None
+        and not is_bot
+        and not allow_name_without_bot_flag
+    ):
+        return matched
+
+    if allow_name_without_bot_flag or is_bot:
+        for key in ("name", "nickname"):
+            val = author_payload.get(key)
+            if isinstance(val, str):
+                clean_name = val.strip().lower()
+                if clean_name and clean_name in name_to_pks:
+                    matched.update(name_to_pks[clean_name])
+    return matched
+
+
+def _collect_referenced_character_pks(
+    session: Any,
+    backup_id: str,
+    base_path: str,
+    all_chars: List[CharacterModel],
+) -> Set[int]:
+    """
+    Collects all CharacterModel.pk values actively referenced across skeletons.sqlite,
+    SceneParticipantModel, FlaggedMessageModel (author & override_author), SceneIssueModel
+    (previous_chars / next_chars), and SceneModel boundary authors.
+    """
+    char_by_cid: Dict[int, CharacterModel] = {int(ch.char_id): ch for ch in all_chars}
+    char_pks_set: Set[int] = {int(ch.pk) for ch in all_chars}
+    name_to_pks: Dict[str, Set[int]] = {}
+    for ch in all_chars:
+        for n in ch.names:
+            clean = str(n.name or "").strip().lower()
+            if clean:
+                name_to_pks.setdefault(clean, set()).add(int(ch.pk))
+
+    preserved_pks: Set[int] = set()
+
+    if has_skeleton_db(base_path, backup_id=backup_id):
+        with skeleton_db_session(backup_id=backup_id, backup_path=base_path) as skel_session:
+            for (aid,) in skel_session.query(MessageSkeletonModel.author_id).distinct().all():
+                if aid is not None:
+                    aid_int = int(aid)
+                    if aid_int in char_by_cid:
+                        preserved_pks.add(int(char_by_cid[aid_int].pk))
+
+    part_rows = (
+        session.query(SceneParticipantModel.character_pk)
+        .join(SceneModel, SceneParticipantModel.scene_pk == SceneModel.pk)
+        .filter(SceneModel.backup_id == str(backup_id))
+        .distinct()
+        .all()
+    )
+    for (cpk,) in part_rows:
+        if cpk is not None and int(cpk) in char_pks_set:
+            preserved_pks.add(int(cpk))
+
+    flagged_rows = (
+        session.query(FlaggedMessageModel.author, FlaggedMessageModel.override_author)
+        .filter(FlaggedMessageModel.backup_id == str(backup_id))
+        .all()
+    )
+    for author_val, override_val in flagged_rows:
+        preserved_pks.update(
+            _match_author_payload_to_char_pks(
+                override_val,
+                char_by_cid,
+                name_to_pks,
+                allow_name_without_bot_flag=True,
+            )
+        )
+        preserved_pks.update(
+            _match_author_payload_to_char_pks(
+                author_val,
+                char_by_cid,
+                name_to_pks,
+                allow_name_without_bot_flag=False,
+            )
+        )
+
+    issue_rows = (
+        session.query(SceneIssueModel.previous_chars, SceneIssueModel.next_chars)
+        .filter(SceneIssueModel.backup_id == str(backup_id))
+        .all()
+    )
+    for prev_chars, next_chars in issue_rows:
+        for seq in (prev_chars, next_chars):
+            if not isinstance(seq, list):
+                continue
+            for item in seq:
+                if isinstance(item, int) and not isinstance(item, bool) and item in char_by_cid:
+                    preserved_pks.add(int(char_by_cid[item].pk))
+                elif isinstance(item, str):
+                    clean_item = item.strip()
+                    if clean_item.isdigit() and int(clean_item) in char_by_cid:
+                        preserved_pks.add(int(char_by_cid[int(clean_item)].pk))
+                    elif clean_item.lower() in name_to_pks:
+                        preserved_pks.update(name_to_pks[clean_item.lower()])
+
+    scene_author_rows = (
+        session.query(SceneModel.start_author_id, SceneModel.end_author_id)
+        .filter(SceneModel.backup_id == str(backup_id))
+        .all()
+    )
+    for start_aid, end_aid in scene_author_rows:
+        for raw_aid in (start_aid, end_aid):
+            aid_str = str(raw_aid or "").strip()
+            if aid_str.isdigit() and int(aid_str) in char_by_cid:
+                preserved_pks.add(int(char_by_cid[int(aid_str)].pk))
+
+    return preserved_pks
+
+
+def _char_display_label(char: CharacterModel) -> str:
+    sorted_names = sorted(char.names, key=lambda n: n.position)
+    if sorted_names and sorted_names[0].name:
+        return str(sorted_names[0].name)
+    return f"Character #{char.char_id}"
+
+
+def prune_unused_characters(backup_id: str, base_path: str) -> Dict[str, Any]:
+    """
+    Deletes characters not actively referenced in skeletons.sqlite or curation tables.
+    Safely unnests surviving children (`parent_pk = None`, `version_type = None`) and flushes
+    before deleting unused parents to prevent `ondelete="CASCADE"` from removing active children.
+    """
+    _require_valid_db(backup_id, base_path)
+    try:
+        with db_session(backup_id=backup_id, backup_path=base_path) as session:
+            backup = (
+                session.query(BackupModel)
+                .filter(BackupModel.backup_id == str(backup_id))
+                .first()
+            )
+            if not backup:
+                raise exc.NotFoundError(f"Backup '{backup_id}' not found.")
+
+            all_chars = (
+                session.query(CharacterModel)
+                .options(selectinload(CharacterModel.names))
+                .filter(CharacterModel.backup_id == str(backup_id))
+                .order_by(CharacterModel.char_id.asc(), CharacterModel.pk.asc())
+                .all()
+            )
+
+            preserved_pks = _collect_referenced_character_pks(
+                session, str(backup_id), base_path, all_chars
+            )
+            unused_chars = [ch for ch in all_chars if int(ch.pk) not in preserved_pks]
+            unused_pks = {int(ch.pk) for ch in unused_chars}
+
+            # Unnest surviving children whose immediate parent_pk is about to be deleted
+            to_unnest = [
+                ch
+                for ch in all_chars
+                if int(ch.pk) in preserved_pks
+                and ch.parent_pk is not None
+                and int(ch.parent_pk) in unused_pks
+            ]
+            pruned_names = [_char_display_label(ch) for ch in unused_chars]
+            unnested_names = [_char_display_label(ch) for ch in to_unnest]
+
+            for ch in to_unnest:
+                ch.parent_pk = None
+                ch.version_type = None
+            if to_unnest:
+                session.flush()
+
+            # Expire ORM state before bulk deletes so relationship cascade cannot touch unnested children
+            session.expire_all()
+
+            if unused_pks:
+                unused_list = sorted(unused_pks)
+                for idx in range(0, len(unused_list), 500):
+                    batch = unused_list[idx : idx + 500]
+                    session.query(CharacterNameModel).filter(
+                        CharacterNameModel.character_pk.in_(batch)
+                    ).delete(synchronize_session=False)
+                    session.query(SceneParticipantModel).filter(
+                        SceneParticipantModel.character_pk.in_(batch)
+                    ).delete(synchronize_session=False)
+                    session.query(CharacterModel).filter(
+                        CharacterModel.backup_id == str(backup_id),
+                        CharacterModel.pk.in_(batch),
+                    ).delete(synchronize_session=False)
+                session.flush()
+
+            # Prune character groups that now have zero remaining members
+            active_group_pks = {
+                int(gp_pk)
+                for (gp_pk,) in (
+                    session.query(CharacterModel.group_pk)
+                    .filter(
+                        CharacterModel.backup_id == str(backup_id),
+                        CharacterModel.group_pk.isnot(None),
+                    )
+                    .distinct()
+                    .all()
+                )
+                if gp_pk is not None
+            }
+            all_groups = (
+                session.query(CharacterGroupModel)
+                .options(selectinload(CharacterGroupModel.names))
+                .filter(CharacterGroupModel.backup_id == str(backup_id))
+                .order_by(CharacterGroupModel.pk.asc())
+                .all()
+            )
+            empty_groups = [grp for grp in all_groups if int(grp.pk) not in active_group_pks]
+            pruned_group_names = []
+            for grp in empty_groups:
+                sorted_gnames = sorted(grp.names, key=lambda n: n.position)
+                if sorted_gnames and sorted_gnames[0].name:
+                    pruned_group_names.append(str(sorted_gnames[0].name))
+                else:
+                    pruned_group_names.append(f"Group #{grp.pk}")
+            if empty_groups:
+                empty_group_pks = sorted(int(grp.pk) for grp in empty_groups)
+                session.expire_all()
+                for idx in range(0, len(empty_group_pks), 500):
+                    batch = empty_group_pks[idx : idx + 500]
+                    session.query(GroupNameModel).filter(
+                        GroupNameModel.group_pk.in_(batch)
+                    ).delete(synchronize_session=False)
+                    session.query(CharacterGroupModel).filter(
+                        CharacterGroupModel.backup_id == str(backup_id),
+                        CharacterGroupModel.pk.in_(batch),
+                    ).delete(synchronize_session=False)
+                session.flush()
+
+            export_character_list_snapshot(
+                session,
+                str(backup_id),
+                write_to_disk=True,
+                backup_path=base_path,
+            )
+
+        try:
+            from models import SceneManager
+            SceneManager.clear_cache(backup_id)
+        except Exception:
+            pass
+
+        return {
+            "pruned_characters": len(unused_chars),
+            "pruned_groups": len(empty_groups),
+            "unnested_children": len(to_unnest),
+            "preserved_characters": len(preserved_pks),
+            "pruned_names": pruned_names,
+            "pruned_group_names": pruned_group_names,
+            "unnested_names": unnested_names,
+        }
+    except exc.BackupError:
+        raise
+    except Exception as e:
+        raise exc.DatabaseError(f"Failed to prune unused characters: {e}") from e

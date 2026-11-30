@@ -73,7 +73,7 @@ class ServerBackup:
                 return str(ctx.backup_id)
         except Exception:
             pass
-        return self.id
+        return str(getattr(self, "_loaded_backup_id", None) or self.id)
 
     @property
     def backup_name(self) -> str:
@@ -177,6 +177,7 @@ class ServerBackup:
         data = status_service.load_backup_state(b_id, b_path, scope=scope)
         obj = cls.from_dict(data, scope=scope)
         obj.path = b_path
+        obj._loaded_backup_id = str(b_id)
         return obj
 
     @classmethod

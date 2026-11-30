@@ -3,6 +3,7 @@ import {
   CheckCircle,
   Loader2,
   Plus,
+  Trash2,
 } from 'lucide-react';
 import { api, getErrorMessage } from '../api';
 import { ResolveIssueModal } from './curation/ResolveIssueModal';
@@ -13,7 +14,7 @@ import { SceneIssuesFilters } from './curation/SceneIssuesFilters';
 import { BackupStatusGuard } from './layout/BackupStatusGuard';
 import { ListPageLayout } from './layout/ListPageLayout';
 import { useBackupStatusGuard } from '../hooks/useBackupStatusGuard';
-import { Button, Pagination } from './ui';
+import { Button, Modal, Pagination } from './ui';
 import type { BackupInfo, SceneIssue, SceneIssuesResponse } from '../types';
 import { getRoleLevel, ROLE_LEVELS } from '../utils/rbac';
 
@@ -58,6 +59,9 @@ export const SceneIssuesTab = ({
   const [resolvingIssue, setResolvingIssue] = useState<SceneIssue | null>(null);
   const [oppositeAction, setOppositeAction] = useState<{ action: 'merge' | 'split'; issue: SceneIssue } | null>(null);
   const [reopeningId, setReopeningId] = useState<number | null>(null);
+  const [deletingIssue, setDeletingIssue] = useState<SceneIssue | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isManualSplitOpen, setIsManualSplitOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -163,6 +167,38 @@ export const SceneIssuesTab = ({
 
   const handleCloseOppositeAction = () => {
     setOppositeAction(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingIssue) return;
+    const targetId = deletingIssue.id;
+    setDeletingId(targetId);
+    setDeleteError(null);
+    try {
+      await api.deleteManualSceneIssue(backupId, targetId);
+      setData(prev => ({
+        ...prev,
+        issues: prev.issues.filter(i => i.id !== targetId),
+        total_items: Math.max(0, prev.total_items - 1),
+      }));
+      setStatusCounts(prev => ({
+        ...prev,
+        unresolved: Math.max(0, prev.unresolved - 1),
+        all: Math.max(0, prev.all - 1),
+      }));
+      setDeletingIssue(null);
+      if (data.issues.length === 1 && page > 1) {
+        setPage(page - 1);
+      } else {
+        fetchIssues();
+      }
+      if (onRefreshSummary) onRefreshSummary();
+    } catch (err) {
+      console.error('Failed to delete manual scene issue:', err);
+      setDeleteError(getErrorMessage(err, 'Failed to delete manual scene issue.'));
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   if (!canCurate) {
@@ -283,6 +319,76 @@ export const SceneIssuesTab = ({
               }}
             />
           )}
+
+          {/* Delete Unresolved Manual Issue Modal */}
+          {deletingIssue && (
+            <Modal
+              isOpen={true}
+              onClose={() => {
+                if (!deletingId) {
+                  setDeletingIssue(null);
+                  setDeleteError(null);
+                }
+              }}
+              title={
+                <div className="flex-row items-center gap-xs">
+                  <Trash2 size={18} className="text-danger" />
+                  <span>Delete Manual Scene Issue #{deletingIssue.id}</span>
+                </div>
+              }
+              size="md"
+              footer={
+                <div className="flex-row justify-end gap-xs w-full">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setDeletingIssue(null);
+                      setDeleteError(null);
+                    }}
+                    disabled={deletingId !== null}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={handleConfirmDelete}
+                    loading={deletingId === deletingIssue.id}
+                    disabled={deletingId !== null}
+                    icon={<Trash2 size={14} />}
+                  >
+                    Delete Issue
+                  </Button>
+                </div>
+              }
+            >
+              <div className="flex-col gap-md">
+                {deleteError && (
+                  <div className="banner-danger mb-0">
+                    <span className="text-md">{deleteError}</span>
+                  </div>
+                )}
+                <p className="text-md text-primary m-0" style={{ lineHeight: 1.5 }}>
+                  Permanently delete this unresolved manual scene issue
+                  {deletingIssue.channel_name ? ` in #${deletingIssue.channel_name}` : ''}?
+                  This only removes the queued manual issue entry and does not alter indexed scenes.
+                </p>
+                {deletingIssue.candidate_excerpt && (
+                  <div
+                    className="text-secondary text-sm p-sm border-radius-sm"
+                    style={{
+                      fontStyle: 'italic',
+                      background: 'var(--bg-tertiary)',
+                      border: '1px solid var(--border-color)',
+                    }}
+                  >
+                    {deletingIssue.candidate_excerpt}
+                  </div>
+                )}
+              </div>
+            </Modal>
+          )}
         </>
       }
     >
@@ -317,11 +423,19 @@ export const SceneIssuesTab = ({
               key={iss.id}
               issue={iss}
               isReopening={reopeningId === iss.id}
+              isDeleting={deletingId === iss.id}
+              canDelete={canCurate}
               mutationDisabled={!statusGuard.canMutate}
               onResolve={item => { if (statusGuard.canMutate) setResolvingIssue(item); }}
               onReopen={id => { if (statusGuard.canMutate) handleReopen(id); }}
               onOppositeAction={(action, targetIssue) => {
                 if (statusGuard.canMutate) handleOpenOppositeAction(action, targetIssue);
+              }}
+              onDelete={item => {
+                if (statusGuard.canMutate) {
+                  setDeleteError(null);
+                  setDeletingIssue(item);
+                }
               }}
             />
           ))}

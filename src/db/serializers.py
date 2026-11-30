@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 
 import utils.tricks as t
 from utils import exceptions as exc
+from .config_service import get_category_role_targets, resolve_category_desired_kind
 from .models import (
     BackupModel,
     ChannelModel,
@@ -131,7 +132,12 @@ def build_backup_info_dict(
 
     # Scene & event counts indexed by channel_pk and category_pk
     scene_counts_by_channel: Dict[int, int] = {}
+    session_counts_by_channel: Dict[int, int] = {}
+    event_counts_by_channel: Dict[int, int] = {}
+    all_scene_counts_by_channel: Dict[int, int] = {}
     scene_counts_by_category: Dict[int, int] = {}
+    session_counts_by_category: Dict[int, int] = {}
+    event_counts_by_category: Dict[int, int] = {}
     total_scenes = 0
     total_sessions = 0
     total_events = 0
@@ -155,18 +161,39 @@ def build_backup_info_dict(
 
     if existing_tables is None or "scenes" in existing_tables:
         try:
-            scene_counts_by_channel = dict(
-                session.query(SceneModel.channel_pk, func.count(SceneModel.pk))
-                .filter(SceneModel.backup_id == str(backup_id), SceneModel.kind == SceneKind.SCENE.value)
-                .group_by(SceneModel.channel_pk)
+            for ch_pk_val, sk_val, cnt_val in (
+                session.query(SceneModel.channel_pk, SceneModel.kind, func.count(SceneModel.pk))
+                .filter(SceneModel.backup_id == str(backup_id))
+                .group_by(SceneModel.channel_pk, SceneModel.kind)
                 .all()
-            )
-            scene_counts_by_category = dict(
-                session.query(SceneModel.category_pk, func.count(SceneModel.pk))
-                .filter(SceneModel.backup_id == str(backup_id), SceneModel.kind == SceneKind.SCENE.value)
-                .group_by(SceneModel.category_pk)
+            ):
+                if ch_pk_val is None:
+                    continue
+                cnt_int = int(cnt_val or 0)
+                all_scene_counts_by_channel[ch_pk_val] = all_scene_counts_by_channel.get(ch_pk_val, 0) + cnt_int
+                if sk_val == SceneKind.SCENE.value:
+                    scene_counts_by_channel[ch_pk_val] = cnt_int
+                elif sk_val == SceneKind.SESSION.value:
+                    session_counts_by_channel[ch_pk_val] = cnt_int
+                elif sk_val == SceneKind.EVENT.value:
+                    event_counts_by_channel[ch_pk_val] = cnt_int
+
+            for cat_pk_val, sk_val, cnt_val in (
+                session.query(SceneModel.category_pk, SceneModel.kind, func.count(SceneModel.pk))
+                .filter(SceneModel.backup_id == str(backup_id))
+                .group_by(SceneModel.category_pk, SceneModel.kind)
                 .all()
-            )
+            ):
+                if cat_pk_val is None:
+                    continue
+                cnt_int = int(cnt_val or 0)
+                if sk_val == SceneKind.SCENE.value:
+                    scene_counts_by_category[cat_pk_val] = cnt_int
+                elif sk_val == SceneKind.SESSION.value:
+                    session_counts_by_category[cat_pk_val] = cnt_int
+                elif sk_val == SceneKind.EVENT.value:
+                    event_counts_by_category[cat_pk_val] = cnt_int
+
             total_scenes = session.query(func.count(SceneModel.pk)).filter(
                 SceneModel.backup_id == str(backup_id),
                 SceneModel.kind == SceneKind.SCENE.value,
@@ -185,6 +212,7 @@ def build_backup_info_dict(
                     .group_by(SceneModel.channel_pk)
                     .all()
                 )
+                all_scene_counts_by_channel = dict(scene_counts_by_channel)
                 scene_counts_by_category = dict(
                     session.query(SceneModel.category_pk, func.count(SceneModel.pk))
                     .filter(SceneModel.backup_id == str(backup_id))
@@ -219,6 +247,37 @@ def build_backup_info_dict(
         if ch.parent_pk in threads_by_channel:
             threads_by_channel[ch.parent_pk].append(ch)
 
+    has_pending_role_changes = False
+    event_targets: set = set()
+    chatroom_targets: set = set()
+    has_category_configs = False
+    if existing_tables is None or "backup_category_configs" in existing_tables:
+        try:
+            event_targets, chatroom_targets = get_category_role_targets(session, str(backup_id))
+            has_category_configs = True
+            non_cat_by_pk = {c.pk: c for c in all_channels if c.type != "GuildCategory"}
+            for ch in non_cat_by_pk.values():
+                idx_kind = getattr(ch, "indexed_kind", None)
+                if idx_kind is None:
+                    continue
+                if (ch.message_count or 0) == 0 and all_scene_counts_by_channel.get(ch.pk, 0) == 0:
+                    continue
+                if ch.parent_pk in category_map:
+                    cat_row = category_map[ch.parent_pk]
+                elif ch.parent_pk in non_cat_by_pk:
+                    cat_row = category_map.get(non_cat_by_pk[ch.parent_pk].parent_pk)
+                else:
+                    cat_row = None
+                if cat_row is None:
+                    continue
+                desired_kind = resolve_category_desired_kind(cat_row, event_targets, chatroom_targets)
+                if idx_kind != desired_kind:
+                    has_pending_role_changes = True
+                    break
+        except Exception as e:
+            session.rollback()
+            t.log("debug", f"Failed to compute has_pending_role_changes for backup {backup_id}: {e}")
+
     total_category_count = len(categories)
     total_channel_count = 0
     total_thread_count = 0
@@ -246,8 +305,12 @@ def build_backup_info_dict(
                     "position": thr.position,
                     "path": thr.path,
                     "is_deleted": thr.is_deleted,
+                    "indexed_kind": getattr(thr, "indexed_kind", None),
+                    "is_excluded_move": bool(getattr(thr, "is_excluded_move", False)),
                     "number_of_messages": thr.message_count or 0,
                     "number_of_scenes": scene_counts_by_channel.get(thr.pk, 0),
+                    "number_of_sessions": session_counts_by_channel.get(thr.pk, 0),
+                    "number_of_events": event_counts_by_channel.get(thr.pk, 0),
                 })
 
             chan_data: Dict[str, Any] = {
@@ -256,8 +319,12 @@ def build_backup_info_dict(
                 "position": chan.position,
                 "path": chan.path,
                 "is_deleted": chan.is_deleted,
+                "indexed_kind": getattr(chan, "indexed_kind", None),
+                "is_excluded_move": bool(getattr(chan, "is_excluded_move", False)),
                 "number_of_messages": chan.message_count or 0,
                 "number_of_scenes": scene_counts_by_channel.get(chan.pk, 0),
+                "number_of_sessions": session_counts_by_channel.get(chan.pk, 0),
+                "number_of_events": event_counts_by_channel.get(chan.pk, 0),
                 "number_of_threads": len(chan_threads),
             }
             if chan_threads:
@@ -265,13 +332,32 @@ def build_backup_info_dict(
 
             channels_json.append(chan_data)
 
+        cat_idx_kind: Optional[str] = None
+        if event_counts_by_category.get(cat.pk, 0) > 0:
+            cat_idx_kind = SceneKind.EVENT.value
+        elif session_counts_by_category.get(cat.pk, 0) > 0:
+            cat_idx_kind = SceneKind.SESSION.value
+        elif scene_counts_by_category.get(cat.pk, 0) > 0:
+            cat_idx_kind = SceneKind.SCENE.value
+        elif has_category_configs:
+            cat_idx_kind = resolve_category_desired_kind(cat, event_targets, chatroom_targets)
+        for chan in cat_channels:
+            ch_kind = getattr(chan, "indexed_kind", None)
+            if ch_kind in (SceneKind.EVENT.value, SceneKind.SESSION.value, SceneKind.SCENE.value):
+                if cat_idx_kind is None:
+                    cat_idx_kind = ch_kind
+                break
+
         cat_data: Dict[str, Any] = {
             "id": cat.discord_id,
             "name": cat.name,
             "position": cat.position,
             "path": cat.path,
             "is_deleted": cat.is_deleted,
+            "indexed_kind": cat_idx_kind,
             "number_of_scenes": scene_counts_by_category.get(cat.pk, 0),
+            "number_of_sessions": session_counts_by_category.get(cat.pk, 0),
+            "number_of_events": event_counts_by_category.get(cat.pk, 0),
             "number_of_channels": len(cat_channels),
             "number_of_threads": cat_threads_count,
             "channels": channels_json,
@@ -289,6 +375,8 @@ def build_backup_info_dict(
         "exported_from": "",
         "exported_at": created_iso or last_synced_iso or "",
         "storage_mode": getattr(backup, "storage_mode", StorageMode.BACKUPLESS.value),
+        "active_sync_mode": getattr(backup, "active_sync_mode", None),
+        "has_pending_role_changes": has_pending_role_changes,
         "sync_status": getattr(backup, "sync_status", SyncStatus.IDLE.value),
         "sync_started_at": sync_started_iso,
         "last_synced_at": last_synced_iso,

@@ -22,11 +22,30 @@ from find_character_scenes import (
     ROSTER_CHANGE_MIN_TUPPERS,
 )
 from models import ServerBackup, Category, Channel, Thread, SceneManager, Step, CharacterList
-from db.models import SceneStatus, IssueKind, SceneKind, SceneModel, SceneIssueModel, FlaggedMessageModel, BackupModel, StorageMode
+from db.models import (
+    SceneStatus,
+    IssueKind,
+    SceneKind,
+    SceneModel,
+    SceneIssueModel,
+    FlaggedMessageModel,
+    BackupModel,
+    StorageMode,
+    ChannelModel,
+)
+from db.config_service import get_category_role_targets, load_backup_config_dict
 from db.session import has_db, has_skeleton_db, db_session
-from db.scene_service import load_channel_skeletons, upsert_channel_skeletons, snowflake_int
+from db.scene_service import (
+    load_channel_skeletons,
+    upsert_channel_skeletons,
+    snowflake_int,
+    collect_channel_role_changes,
+    cleanup_channel_for_role_change,
+    backup_allows_local_json,
+    resolve_channel_json_candidate,
+)
 from db.skeleton_models import SkeletonFlags
-from utils.path_safety import category_matches, expand_category_names
+from utils.path_safety import category_matches, expand_category_names, safe_join_within
 t.set_path()
 from res import constants as c
 
@@ -670,9 +689,19 @@ def _synthetic_channel_dict(
     }
 
 
+def _resolve_safe_data_json_path(data_folder: Optional[str], rel_path: Optional[str]) -> Optional[Path]:
+    if not data_folder or not rel_path:
+        return None
+    try:
+        cand = safe_join_within(data_folder, str(rel_path).replace("\\", "/"))
+        return cand if cand.is_file() else None
+    except ValueError:
+        return None
+
+
 def _rescan_json_channel_skeletons(
     channel: Channel | Thread,
-    file_path: str,
+    file_path: Optional[str],
     backup_id: str,
     backup_path: str,
     char_list: Optional[CharacterList] = None,
@@ -712,31 +741,62 @@ def process_channel(
     rescan_json: bool = False,
     excerpts_map: Optional[Dict[str, str]] = None,
     char_list: Optional[CharacterList] = None,
+    rescanned_flags_by_did: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     b_id = backup_id or getattr(c, "BACKUP_ID", None)
     b_path = backup_path or getattr(c, "BACKUP_BASE", None)
     data_folder = (Path(b_path) / "Data").as_posix() if b_path else c.DATA_FOLDER
-    file_path = (Path(data_folder) / channel.path).as_posix() if channel.path else ""
+    has_skels = bool(b_id and b_path and has_skeleton_db(b_path, backup_id=b_id))
+    allows_local_json = True
+    if b_id and b_path and has_db(b_path, backup_id=b_id):
+        allows_local_json = backup_allows_local_json(b_id, b_path)
+    if rescan_json and not allows_local_json:
+        raise exc.IndexScenesError(
+            "Cannot rescan local JSONs when backup storage_mode does not permit local JSON access."
+        )
+    resolved_json = (
+        _resolve_safe_data_json_path(data_folder, getattr(channel, "path", None))
+        if allows_local_json
+        else None
+    )
+    file_path = resolved_json.as_posix() if resolved_json is not None else ""
     t.log("log", f"  Analysing {channel.name}...")
 
-    if not rescan_json and b_id and b_path and has_skeleton_db(b_path, backup_id=b_id):
+    def _segment_from_skeletons() -> Optional[List[Dict[str, Any]]]:
+        if not has_skels:
+            return None
         skeletons = load_channel_skeletons(b_id, b_path, channel.id)
-        if skeletons:
-            prepared_messages = prepare_channel_skeletons(
-                skeletons,
-                resolved_flags_map or {},
-                excerpts_map=excerpts_map,
-            )
-            channel_for_scenes = _synthetic_channel_dict(channel, category_name, server_id=server_id)
-            channel_for_scenes["messages"] = prepared_messages
-            scenes = find_all_scenes_in_channel(channel_for_scenes, id_builder, resolved_decisions=resolved_decisions)
-            channel.scenes = len(scenes)
-            return scenes, []
-        if not (file_path and Path(file_path).is_file()):
+        if not skeletons:
+            return None
+        prepared_messages = prepare_channel_skeletons(
+            skeletons,
+            resolved_flags_map or {},
+            excerpts_map=excerpts_map,
+        )
+        channel_for_scenes = _synthetic_channel_dict(channel, category_name, server_id=server_id)
+        channel_for_scenes["messages"] = prepared_messages
+        scenes = find_all_scenes_in_channel(channel_for_scenes, id_builder, resolved_decisions=resolved_decisions)
+        channel.scenes = len(scenes)
+        return scenes
+
+    if not rescan_json and has_skels:
+        skel_scenes = _segment_from_skeletons()
+        if skel_scenes is not None:
+            return skel_scenes, []
+        if not allows_local_json or not file_path:
             channel.scenes = 0
             return [], []
 
-    if not file_path or not Path(file_path).is_file():
+    if not allows_local_json:
+        channel.scenes = 0
+        return [], []
+
+    if not file_path:
+        if rescan_json:
+            t.log("info", f"  JSON missing for '{channel.name}' during JSON rescan; falling back to skeletons.sqlite.")
+            skel_scenes = _segment_from_skeletons()
+            if skel_scenes is not None:
+                return skel_scenes, []
         channel.scenes = 0
         return [], []
 
@@ -758,13 +818,15 @@ def process_channel(
     scenes = find_all_scenes_in_channel(channel_for_scenes, id_builder, resolved_decisions=resolved_decisions)
 
     # Collect flagged messages for review
-    chan_discord_id = getattr(channel, "id", None) or json_data.get("channel", {}).get("id") or ""
+    chan_discord_id = str(getattr(channel, "id", None) or json_data.get("channel", {}).get("id") or "")
     flagged_items = collect_channel_flagged_messages(
         raw_messages=raw_messages,
-        channel_id=str(chan_discord_id),
+        channel_id=chan_discord_id,
         scenes=scenes,
         preserved_msg_ids=preserved_flagged_mids or set(),
     )
+    if rescan_json and rescanned_flags_by_did is not None and chan_discord_id:
+        rescanned_flags_by_did[chan_discord_id] = flagged_items
 
     if c.DEBUG_FILES:
         scenes_file = file_path.replace(".json", "_scenes.json")
@@ -791,6 +853,7 @@ def find_scenes_in_category(
     rescan_json: bool = False,
     excerpts_map: Optional[Dict[str, str]] = None,
     char_list: Optional[CharacterList] = None,
+    rescanned_flags_by_did: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     start_time = time.time()
 
@@ -813,6 +876,7 @@ def find_scenes_in_category(
             rescan_json=rescan_json,
             excerpts_map=excerpts_map,
             char_list=char_list,
+            rescanned_flags_by_did=rescanned_flags_by_did,
         )
         all_scenes.extend(scenes)
         all_flagged.extend(flagged)
@@ -832,6 +896,7 @@ def find_scenes_in_category(
                 rescan_json=rescan_json,
                 excerpts_map=excerpts_map,
                 char_list=char_list,
+                rescanned_flags_by_did=rescanned_flags_by_did,
             )
             all_scenes.extend(scenes)
             all_flagged.extend(flagged)
@@ -871,10 +936,51 @@ def index_scenes(
     try:
         t.log("base", f"\n# Indexing all the scenes in {c.BACKUP_NAME}... #\n")
 
+        has_main_db = bool(b_id and b_path and has_db(b_path, backup_id=b_id))
+        storage_mode = StorageMode.BACKUPLESS.value
+        desired_kind_by_pk: Dict[int, str] = {}
+        newly_rp_channels: List[Tuple[int, str, str, str]] = []
+
+        if has_main_db:
+            with db_session(backup_id=b_id, backup_path=b_path) as session:
+                b_row = session.query(BackupModel).filter(BackupModel.backup_id == str(b_id)).first()
+                if b_row is not None and b_row.storage_mode:
+                    storage_mode = str(b_row.storage_mode)
+            if rescan_json and not backup_allows_local_json(b_id, b_path, storage_mode=storage_mode):
+                raise exc.IndexScenesError(
+                    f"Cannot rescan local JSONs in storage_mode='{storage_mode}' (requires 'full' or 'offline')."
+                )
+
         if rescan_json and (not data_folder or not Path(data_folder).is_dir()):
             raise exc.IndexScenesError(
                 f"Cannot rescan local JSONs: Data folder not found at '{data_folder}' (full storage_mode required)."
             )
+
+        if has_main_db:
+            load_backup_config_dict(backup_id=b_id, backup_path=b_path)
+            with db_session(backup_id=b_id, backup_path=b_path) as session:
+                event_cat_names, chatroom_cat_names = get_category_role_targets(session, b_id)
+                desired_kind_by_pk, role_changes_by_pk = collect_channel_role_changes(
+                    session, b_id, event_cat_names, chatroom_cat_names
+                )
+                if role_changes_by_pk:
+                    ch_by_pk = {
+                        int(ch.pk): ch
+                        for ch in session.query(ChannelModel).filter(ChannelModel.backup_id == str(b_id)).all()
+                        if ch.pk is not None
+                    }
+                    for ch_pk, (old_kind, desired_kind) in role_changes_by_pk.items():
+                        ch_m = ch_by_pk.get(ch_pk)
+                        if ch_m is None:
+                            continue
+                        cleanup_channel_for_role_change(session, b_id, ch_m, old_kind, desired_kind)
+                        if desired_kind == SceneKind.SCENE.value and old_kind != SceneKind.SCENE.value:
+                            newly_rp_channels.append(
+                                (ch_pk, str(ch_m.discord_id), str(ch_m.name), str(ch_m.path or ""))
+                            )
+        else:
+            event_cat_names = expand_category_names(getattr(c, "EVENT_CATEGORIES", []))
+            chatroom_cat_names = expand_category_names(getattr(c, "CHATROOM_CATEGORIES", []))
 
         # Load existing resolved boundary decisions, flags, and preserved DB excerpts from SQLite
         resolved_decisions = {}
@@ -883,7 +989,7 @@ def index_scenes(
         excerpts_map: Dict[str, str] = {}
         use_skeletons_mode = (not rescan_json) and bool(b_id and b_path and has_skeleton_db(b_path, backup_id=b_id))
 
-        if has_db(b_path, backup_id=b_id):
+        if has_main_db:
             from db.curation_service import (
                 get_resolved_boundary_decisions,
                 get_resolved_flags_map,
@@ -894,8 +1000,7 @@ def index_scenes(
                 t.log("info", f"  Loaded {len(resolved_decisions)} resolved curation decisions.\n")
             resolved_flags_map = get_resolved_flags_map(b_id, b_path)
             preserved_flagged_mids = get_preserved_flagged_message_ids(b_id, b_path)
-            if use_skeletons_mode:
-                excerpts_map = _load_db_excerpts_map(b_id, b_path)
+            excerpts_map = _load_db_excerpts_map(b_id, b_path)
 
         char_list = CharacterList.load(backup_id=b_id, base_path=b_path) if rescan_json else None
 
@@ -903,15 +1008,12 @@ def index_scenes(
         full_sessions = []
         full_flagged = []
         event_cats = []
-
-        event_cat_names = expand_category_names(getattr(c, "EVENT_CATEGORIES", []))
-        chatroom_cat_names = expand_category_names(getattr(c, "CHATROOM_CATEGORIES", []))
+        rescanned_flags_by_did: Dict[str, List[Dict[str, Any]]] = {}
 
         for category in backup.categories:
             if (
                 category_matches(category.id, category.name, event_cat_names)
                 or category.id == "events_category"
-                or category.name == "Events"
             ):
                 event_cats.append(category)
                 continue
@@ -919,18 +1021,20 @@ def index_scenes(
             if category_matches(category.id, category.name, chatroom_cat_names):
                 if rescan_json:
                     for ch in category.channels:
+                        ch_json = _resolve_safe_data_json_path(data_folder, ch.path)
                         _rescan_json_channel_skeletons(
                             ch,
-                            (Path(data_folder) / ch.path).as_posix(),
+                            ch_json.as_posix() if ch_json else None,
                             b_id,
                             b_path,
                             char_list=char_list,
                             excerpts_map=excerpts_map,
                         )
                         for th in ch.threads:
+                            th_json = _resolve_safe_data_json_path(data_folder, th.path)
                             _rescan_json_channel_skeletons(
                                 th,
-                                (Path(data_folder) / th.path).as_posix(),
+                                th_json.as_posix() if th_json else None,
                                 b_id,
                                 b_path,
                                 char_list=char_list,
@@ -968,6 +1072,7 @@ def index_scenes(
                 rescan_json=rescan_json,
                 excerpts_map=excerpts_map,
                 char_list=char_list,
+                rescanned_flags_by_did=rescanned_flags_by_did if rescan_json else None,
             )
             full_scenes.extend(scenes)
             full_flagged.extend(flagged)
@@ -981,18 +1086,20 @@ def index_scenes(
             if rescan_json:
                 for cat in event_cats:
                     for ch in cat.channels:
+                        ch_json = _resolve_safe_data_json_path(data_folder, ch.path)
                         _rescan_json_channel_skeletons(
                             ch,
-                            (Path(data_folder) / ch.path).as_posix(),
+                            ch_json.as_posix() if ch_json else None,
                             b_id,
                             b_path,
                             char_list=char_list,
                             excerpts_map=excerpts_map,
                         )
                         for th in ch.threads:
+                            th_json = _resolve_safe_data_json_path(data_folder, th.path)
                             _rescan_json_channel_skeletons(
                                 th,
-                                (Path(data_folder) / th.path).as_posix(),
+                                th_json.as_posix() if th_json else None,
                                 b_id,
                                 b_path,
                                 char_list=char_list,
@@ -1023,27 +1130,99 @@ def index_scenes(
             id_b = scene.get("id_builder", "")
             scene["id"] = f"{id_b}{scene['index']}"
 
-        # Delegate saving to SQLite via SceneManager
+        # Delegate saving to SQLite via SceneManager (always replaces both SCENE and SESSION)
         SceneManager.get_instance(backup_id=b_id, base_path=b_path).save_scenes(
             scenes=full_scenes + full_sessions,
             debug_files=c.DEBUG_FILES,
+            target_kinds=None,
         )
 
-        if has_db(b_path, backup_id=b_id):
-            from db.curation_service import save_flagged_messages
+        if has_main_db:
+            from db.curation_service import save_flagged_messages, save_channel_flagged_messages
             from db.event_service import save_indexed_events
+            from db.snapshots import export_curation_snapshots
             save_indexed_events(
                 b_id,
                 b_path,
                 event_clusters,
             )
-            if not use_skeletons_mode:
+            if rescan_json:
+                with db_session(backup_id=b_id, backup_path=b_path) as session:
+                    chan_pk_by_did = {
+                        str(ch.discord_id): int(ch.pk)
+                        for ch in session.query(ChannelModel).filter(ChannelModel.backup_id == str(b_id)).all()
+                        if ch.pk is not None
+                    }
+                for ch_did, ch_flagged in rescanned_flags_by_did.items():
+                    ch_pk = chan_pk_by_did.get(str(ch_did))
+                    if ch_pk is not None:
+                        save_channel_flagged_messages(
+                            backup_id=b_id,
+                            base_path=b_path,
+                            channel_pk=ch_pk,
+                            flagged_items=ch_flagged,
+                            min_message_id=None,
+                            debug_files=False,
+                        )
+                if c.DEBUG_FILES:
+                    with db_session(backup_id=b_id, backup_path=b_path) as session:
+                        export_curation_snapshots(session, b_id, b_path)
+            elif (not use_skeletons_mode) and backup_allows_local_json(b_id, b_path, storage_mode=storage_mode):
                 save_flagged_messages(
                     backup_id=b_id,
                     base_path=b_path,
                     flagged_items=full_flagged,
                     debug_files=c.DEBUG_FILES,
                 )
+            elif newly_rp_channels:
+                rp_scenes_by_did: Dict[str, List[Dict[str, Any]]] = {}
+                for sc in full_scenes:
+                    sc_cid = str(sc.get("channelId") or (sc.get("channel") or {}).get("id") or "")
+                    if sc_cid:
+                        rp_scenes_by_did.setdefault(sc_cid, []).append(sc)
+                allows_json = backup_allows_local_json(b_id, b_path, storage_mode=storage_mode)
+                rp_char_list = CharacterList.load(backup_id=b_id, base_path=b_path) if allows_json else None
+                for ch_pk, ch_did, ch_name, ch_rel_path in newly_rp_channels:
+                    if allows_json:
+                        f_path = resolve_channel_json_candidate(b_path, ch_rel_path)
+                        if f_path is not None:
+                            json_data = t.load_from_json(f_path.as_posix())
+                            raw_msgs = json_data.get("messages", [])
+                            if rp_char_list is not None:
+                                from assign_ids import assign_ids_in_memory
+                                assign_ids_in_memory(raw_msgs, rp_char_list)
+                                if rp_char_list._new_characters:
+                                    rp_char_list.save()
+                            items = collect_channel_flagged_messages(
+                                raw_messages=raw_msgs,
+                                channel_id=ch_did,
+                                scenes=rp_scenes_by_did.get(ch_did, []),
+                                preserved_msg_ids=preserved_flagged_mids,
+                            )
+                            save_channel_flagged_messages(
+                                backup_id=b_id,
+                                base_path=b_path,
+                                channel_pk=ch_pk,
+                                flagged_items=items,
+                                min_message_id=None,
+                                debug_files=False,
+                            )
+                    else:
+                        t.log(
+                            "info",
+                            f"  Channel '{ch_name}' reclassified to RP in backupless mode; "
+                            "run Full History Refresh if historical auto-flagging is desired.",
+                        )
+
+            # Persist updated indexed_kind across all non-category channels
+            if desired_kind_by_pk:
+                with db_session(backup_id=b_id, backup_path=b_path) as session:
+                    all_db_chans = session.query(ChannelModel).filter(
+                        ChannelModel.backup_id == str(b_id)
+                    ).all()
+                    for ch_m in all_db_chans:
+                        if ch_m.pk in desired_kind_by_pk:
+                            ch_m.indexed_kind = desired_kind_by_pk[ch_m.pk]
 
         # Update the overall backup model and save to the status file
         backup.save()

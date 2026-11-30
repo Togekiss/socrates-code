@@ -6,7 +6,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from sqlalchemy import BigInteger, cast, func, or_
 from sqlalchemy.orm import Session, selectinload, joinedload
 
-from db.session import db_session, require_db, init_db, skeleton_db_session, has_skeleton_db
+from db.session import db_session, require_db, init_db, skeleton_db_session, has_skeleton_db, has_db
+from db.config_service import resolve_category_desired_kind
 from db.models import (
     SceneModel,
     SceneParticipantModel,
@@ -16,10 +17,15 @@ from db.models import (
     WriterModel,
     WriterAliasModel,
     BackupModel,
+    FlaggedMessageModel,
+    FlaggedKind,
     FlaggedResolution,
     SceneStatus,
     SceneKind,
     IssueKind,
+    IssueReason,
+    IssueResolution,
+    StorageMode,
 )
 from db.skeleton_models import (
     MessageSkeletonModel,
@@ -28,6 +34,7 @@ from db.skeleton_models import (
     compute_skeleton_flags,
 )
 from find_character_scenes import EXCERPT_MAX_LEN
+from utils.path_safety import safe_join_within
 import utils.tricks as t
 
 _parse_dt = t.parse_datetime
@@ -189,36 +196,120 @@ def compute_scene_counts_from_skeletons(
     return valid_count, [details_by_cpk[cpk] for cpk in ordered_cpks]
 
 
+def _resolve_backup_storage_mode(
+    backup_id: str,
+    base_path: str,
+    *,
+    session: Optional[Session] = None,
+    channel: Optional[ChannelModel] = None,
+    storage_mode: Optional[str] = None,
+) -> Optional[str]:
+    """Resolves effective BackupModel.storage_mode from explicit arg, session, or SQLite."""
+    if storage_mode is not None:
+        return storage_mode
+    if session is not None:
+        row = session.query(BackupModel.storage_mode).filter(
+            BackupModel.backup_id == str(backup_id)
+        ).first()
+        return row[0] if row else None
+    if channel is not None:
+        try:
+            from sqlalchemy.orm import object_session
+
+            chan_sess = object_session(channel)
+            if chan_sess is not None:
+                row = chan_sess.query(BackupModel.storage_mode).filter(
+                    BackupModel.backup_id == str(backup_id)
+                ).first()
+                if row is not None:
+                    return row[0]
+        except Exception:
+            pass
+    if (base_path or backup_id) and has_db(base_path, backup_id=backup_id):
+        try:
+            with db_session(backup_id=backup_id, backup_path=base_path) as s:
+                row = s.query(BackupModel.storage_mode).filter(
+                    BackupModel.backup_id == str(backup_id)
+                ).first()
+                return row[0] if row else None
+        except Exception:
+            return None
+    return None
+
+
+def backup_allows_local_json(
+    backup_id: str,
+    base_path: str,
+    *,
+    session: Optional[Session] = None,
+    storage_mode: Optional[str] = None,
+) -> bool:
+    """Returns True iff BackupModel.storage_mode permits reading Data/*.json ('full' or 'offline')."""
+    mode = _resolve_backup_storage_mode(
+        backup_id, base_path, session=session, storage_mode=storage_mode
+    )
+    return mode in (StorageMode.FULL.value, StorageMode.OFFLINE.value)
+
+
+def resolve_channel_json_candidate(base_path: str, channel_rel_path: str) -> Optional[Path]:
+    """Safely resolves an existing channel JSON under Data/ (or base_path) rejecting path traversal."""
+    if not base_path or not channel_rel_path:
+        return None
+    rel_clean = str(channel_rel_path).strip().replace("\\", "/")
+    if not rel_clean:
+        return None
+    for root_dir in (Path(base_path) / "Data", Path(base_path)):
+        try:
+            cand = safe_join_within(root_dir, rel_clean)
+            if cand.is_file():
+                return cand
+        except ValueError:
+            continue
+    return None
+
+
 def fetch_message_excerpt(
     backup_id: str,
     base_path: str,
     channel: Optional[ChannelModel],
     message_id: str,
     flagged_content_map: Optional[Dict[str, str]] = None,
+    *,
+    session: Optional[Session] = None,
+    storage_mode: Optional[str] = None,
 ) -> Optional[str]:
     """
     Resolves a boundary message excerpt during curation:
     1. Cached flagged/override content if provided.
-    2. Local channel JSON under Data/<channel.path> when present (e.g. 'full' mode).
-    3. Extensible single-message provider hook (wired in Phase 2/3), else None.
+    2. Local channel JSON under Data/<channel.path> ONLY when storage_mode in ('full', 'offline').
+    3. Extensible single-message provider hook (never called when storage_mode == 'offline'), else None.
     """
     mid_str = str(message_id)
     if flagged_content_map and mid_str in flagged_content_map:
         return t.format_excerpt(flagged_content_map[mid_str])
 
-    if channel and channel.path and base_path:
-        c_path = Path(channel.path)
-        candidates = [Path(base_path) / c_path, Path(base_path) / "Data" / c_path]
-        for f_path in candidates:
-            if f_path.exists():
-                try:
-                    chan_data = t.load_from_json(f_path.as_posix())
-                    for m in chan_data.get("messages", []):
-                        if str(m.get("id")) == mid_str:
-                            return t.format_excerpt(str(m.get("content", "") or ""))
-                except Exception:
-                    pass
-                break
+    eff_mode = _resolve_backup_storage_mode(
+        backup_id, base_path, session=session, channel=channel, storage_mode=storage_mode
+    )
+
+    if (
+        channel
+        and channel.path
+        and base_path
+        and eff_mode in (StorageMode.FULL.value, StorageMode.OFFLINE.value)
+    ):
+        f_path = resolve_channel_json_candidate(base_path, channel.path)
+        if f_path is not None:
+            try:
+                chan_data = t.load_from_json(f_path.as_posix())
+                for m in chan_data.get("messages", []):
+                    if str(m.get("id")) == mid_str:
+                        return t.format_excerpt(str(m.get("content", "") or ""))
+            except Exception:
+                pass
+
+    if eff_mode == StorageMode.OFFLINE.value:
+        return None
 
     if _EXTENSIBLE_EXCERPT_PROVIDER is not None and channel:
         raw = _EXTENSIBLE_EXCERPT_PROVIDER(str(backup_id), str(channel.discord_id), mid_str)
@@ -315,199 +406,56 @@ def upsert_channel_skeletons(
     return deleted_ids
 
 
-def _channel_key_prefix(chan_model: ChannelModel, chan_by_pk: Dict[int, ChannelModel]) -> Tuple[int, str]:
+def _resolve_channel_category_pk(chan_model: ChannelModel, chan_by_pk: Dict[int, ChannelModel]) -> int:
     if chan_model.type == "GuildPublicThread" and chan_model.parent_pk:
         parent_chan = chan_by_pk.get(chan_model.parent_pk)
         cat_chan = chan_by_pk.get(parent_chan.parent_pk) if parent_chan and parent_chan.parent_pk else parent_chan
-        category_pk = cat_chan.pk if cat_chan else chan_model.pk
-        key_prefix = f"{cat_chan.position if cat_chan else 0}-{parent_chan.position if parent_chan else 0}-{chan_model.position}"
-    else:
-        cat_chan = chan_by_pk.get(chan_model.parent_pk) if chan_model.parent_pk else chan_model
-        category_pk = cat_chan.pk if cat_chan else chan_model.pk
-        key_prefix = f"{cat_chan.position if cat_chan else 0}-{chan_model.position}"
-    return category_pk, key_prefix
+        return cat_chan.pk if cat_chan else chan_model.pk
+    cat_chan = chan_by_pk.get(chan_model.parent_pk) if chan_model.parent_pk else chan_model
+    return cat_chan.pk if cat_chan else chan_model.pk
 
 
-def reconcile_backup_scene_keys(session: Session, backup_id: str) -> int:
-    """
-    Reconciles non-event `SceneModel.scene_key` values across `backup_id` against current
-    `ChannelModel` positions and deletion state so channel/category reorders or deletions
-    never leave stale prefixes that collide with active channels.
-    """
-    channels = session.query(ChannelModel).filter(ChannelModel.backup_id == str(backup_id)).all()
-    chan_by_pk = {ch.pk: ch for ch in channels}
-
-    non_event_scenes = (
-        session.query(SceneModel)
-        .filter(
-            SceneModel.backup_id == str(backup_id),
-            SceneModel.event_pk.is_(None),
-        )
-        .order_by(
-            SceneModel.channel_pk.asc(),
-            cast(SceneModel.start_message_id, BigInteger).asc(),
-            SceneModel.start_at.asc(),
-            SceneModel.pk.asc(),
-        )
-        .all()
-    )
-    if not non_event_scenes:
-        return 0
-
-    scenes_by_chan: Dict[int, List[SceneModel]] = {}
-    for sc in non_event_scenes:
-        scenes_by_chan.setdefault(int(sc.channel_pk), []).append(sc)
-
-    reserved_keys: Set[str] = {
-        str(r[0])
-        for r in session.query(SceneModel.scene_key).filter(
-            SceneModel.backup_id == str(backup_id),
-            SceneModel.event_pk.isnot(None),
-        ).all()
-        if r[0]
+_RP_ONLY_ISSUE_REASONS = frozenset(
+    {
+        IssueReason.SEPARATE_ROSTER.value,
+        IssueReason.START_TAG_ROSTER_CHANGE.value,
+        IssueReason.START_TAG_SAME_ROSTER.value,
+        IssueReason.ROSTER_CHANGE.value,
+        IssueReason.TUPPER_END_TAG.value,
     }
-
-    claimed_prefixes: Set[str] = set()
-    target_prefix_by_chan: Dict[int, str] = {}
-
-    for ch_pk in sorted(scenes_by_chan):
-        ch = chan_by_pk.get(ch_pk)
-        if ch is not None and not ch.is_deleted:
-            _, raw_prefix = _channel_key_prefix(ch, chan_by_pk)
-            prefix = f"{raw_prefix}-c{ch_pk}" if raw_prefix in claimed_prefixes else raw_prefix
-            claimed_prefixes.add(prefix)
-            target_prefix_by_chan[ch_pk] = prefix
-
-    for ch_pk in sorted(scenes_by_chan):
-        if ch_pk in target_prefix_by_chan:
-            continue
-        ch_scenes = scenes_by_chan[ch_pk]
-        first_key = str(ch_scenes[0].scene_key or "")
-        existing_prefix = first_key.rsplit("-", 1)[0] if "-" in first_key else ""
-        expected_existing = [f"{existing_prefix}-{i}" for i in range(1, len(ch_scenes) + 1)]
-        can_keep_existing = (
-            bool(existing_prefix)
-            and not existing_prefix.startswith("tmp-")
-            and existing_prefix not in claimed_prefixes
-            and [sc.scene_key for sc in ch_scenes] == expected_existing
-            and not any(k in reserved_keys for k in expected_existing)
-        )
-        prefix = existing_prefix if can_keep_existing else f"del-{ch_pk}"
-        if not can_keep_existing and prefix in claimed_prefixes:
-            prefix = f"del-{ch_pk}-s"
-        claimed_prefixes.add(prefix)
-        target_prefix_by_chan[ch_pk] = prefix
-
-    dirty_chans: List[Tuple[int, List[SceneModel], List[str]]] = []
-    dirty_chan_pks: Set[int] = set()
-    desired_keys_all: Set[str] = set()
-
-    for ch_pk in sorted(scenes_by_chan):
-        ch_scenes = scenes_by_chan[ch_pk]
-        prefix = target_prefix_by_chan[ch_pk]
-        desired_keys: List[str] = []
-        for idx, _sc in enumerate(ch_scenes, start=1):
-            candidate = f"{prefix}-{idx}"
-            if candidate in reserved_keys:
-                candidate = f"{prefix}-c{ch_pk}-{idx}"
-            desired_keys.append(candidate)
-        if [sc.scene_key for sc in ch_scenes] != desired_keys:
-            dirty_chans.append((ch_pk, ch_scenes, desired_keys))
-            dirty_chan_pks.add(ch_pk)
-            desired_keys_all.update(desired_keys)
-
-    if not dirty_chans:
-        return 0
-
-    # Ensure no untouched channel still holds any key claimed by dirty_chans
-    for ch_pk, ch_scenes in scenes_by_chan.items():
-        if ch_pk in dirty_chan_pks:
-            continue
-        if any(sc.scene_key in desired_keys_all for sc in ch_scenes):
-            prefix = target_prefix_by_chan[ch_pk]
-            desired = [f"{prefix}-{i}" for i in range(1, len(ch_scenes) + 1)]
-            dirty_chans.append((ch_pk, ch_scenes, desired))
-            dirty_chan_pks.add(ch_pk)
-
-    updated_count = 0
-    for _ch_pk, ch_scenes, _desired in dirty_chans:
-        for sc in ch_scenes:
-            sc.scene_key = f"tmp-topo-{sc.pk}"
-    session.flush()
-
-    for _ch_pk, ch_scenes, desired in dirty_chans:
-        for sc, final_key in zip(ch_scenes, desired):
-            sc.scene_key = final_key
-            updated_count += 1
-    session.flush()
-    return updated_count
+)
+_SESSION_OR_EVENT_ISSUE_REASONS = frozenset({IssueReason.INACTIVITY_GAP.value})
+_EVENT_BLOCKED_RP_REASONS = frozenset(
+    {
+        IssueReason.SEPARATE_ROSTER.value,
+        IssueReason.START_TAG_ROSTER_CHANGE.value,
+        IssueReason.START_TAG_SAME_ROSTER.value,
+        IssueReason.ROSTER_CHANGE.value,
+    }
+)
 
 
-def assign_channel_scene_keys(
-    session: Session,
-    backup_id: str,
-    channel_pk: int,
-    key_prefix: str,
-    *,
-    channel_scenes: Optional[List[SceneModel]] = None,
-) -> List[SceneModel]:
+def is_unlinked_issue_compatible_with_kind(iss: SceneIssueModel, target_kind: Optional[str]) -> bool:
     """
-    Deterministically assigns `<key_prefix>-1..N` to `channel_scenes` (or all non-event scenes
-    in `channel_pk`) using two-phase temporary keys and automatic collision reconciliation.
+    Returns True when an existing resolved SceneIssueModel can validly apply to `target_kind`.
+    Already-linked issues (`scene_pk` or `next_scene_pk` set), manual issues, and resolved
+    'split' decisions are always preserved; unlinked automatic non-split issues are rejected
+    when incompatible with `target_kind`.
     """
-    if channel_scenes is None:
-        channel_scenes = (
-            session.query(SceneModel)
-            .filter(
-                SceneModel.backup_id == str(backup_id),
-                SceneModel.channel_pk == int(channel_pk),
-                SceneModel.event_pk.is_(None),
-            )
-            .order_by(
-                cast(SceneModel.start_message_id, BigInteger).asc(),
-                SceneModel.start_at.asc(),
-                SceneModel.pk.asc(),
-            )
-            .all()
-        )
-    if not channel_scenes:
-        return []
-
-    for sc in channel_scenes:
-        sc.scene_key = f"tmp-renum-{sc.pk}"
-    session.flush()
-
-    desired_keys = [f"{key_prefix}-{idx}" for idx in range(1, len(channel_scenes) + 1)]
-    colliding = (
-        session.query(SceneModel.scene_key, SceneModel.event_pk)
-        .filter(
-            SceneModel.backup_id == str(backup_id),
-            SceneModel.channel_pk != int(channel_pk),
-            SceneModel.scene_key.in_(desired_keys),
-        )
-        .all()
-    )
-    if colliding and any(row[1] is None for row in colliding):
-        reconcile_backup_scene_keys(session, backup_id)
-        # Re-read colliding set in case an event or duplicate active channel still holds a key
-        colliding = (
-            session.query(SceneModel.scene_key, SceneModel.event_pk)
-            .filter(
-                SceneModel.backup_id == str(backup_id),
-                SceneModel.channel_pk != int(channel_pk),
-                SceneModel.scene_key.in_(desired_keys),
-            )
-            .all()
-        )
-
-    still_taken = {str(row[0]) for row in colliding}
-    for idx, (sc, target_key) in enumerate(zip(channel_scenes, desired_keys), start=1):
-        if target_key in still_taken:
-            sc.scene_key = f"{key_prefix}-c{channel_pk}-{idx}"
-        else:
-            sc.scene_key = target_key
-    session.flush()
-    return channel_scenes
+    if iss.scene_pk is not None or iss.next_scene_pk is not None:
+        return True
+    if iss.resolution == IssueResolution.SPLIT.value:
+        return True
+    if iss.reason == IssueReason.MANUAL.value or iss.kind == "manual":
+        return True
+    reason_s = str(iss.reason or "")
+    if target_kind == SceneKind.SESSION.value and reason_s in _RP_ONLY_ISSUE_REASONS:
+        return False
+    if target_kind == SceneKind.SCENE.value and reason_s in _SESSION_OR_EVENT_ISSUE_REASONS:
+        return False
+    if target_kind == SceneKind.EVENT.value and reason_s in _EVENT_BLOCKED_RP_REASONS:
+        return False
+    return True
 
 
 def _insert_channel_scenes_in_session(
@@ -524,14 +472,12 @@ def _insert_channel_scenes_in_session(
     end_excerpt_cache: Dict[Tuple[str, str], str],
     issue_excerpt_cache: Dict[str, str],
     resolved_by_candidate: Dict[str, SceneIssueModel],
-    temp_keys: bool = False,
 ) -> List[Tuple[SceneModel, Dict[str, Any]]]:
     chan_discord_id = str(chan_model.discord_id)
-    category_pk, key_prefix = _channel_key_prefix(chan_model, chan_by_pk)
+    category_pk = _resolve_channel_category_pk(chan_model, chan_by_pk)
     created_scenes: List[Tuple[SceneModel, Dict[str, Any]]] = []
 
-    for idx, s in enumerate(chan_scenes):
-        scene_key = f"tmp-ins-{chan_model.pk}-{idx}" if temp_keys else f"{key_prefix}-{idx + 1}"
+    for s in chan_scenes:
         lifecycle_status = s.get("status", SceneStatus.CLOSED.value)
 
         start_at = _parse_dt(s.get("start", {}).get("timestamp")) or datetime.now(timezone.utc)
@@ -556,7 +502,6 @@ def _insert_channel_scenes_in_session(
 
         scene_model = SceneModel(
             backup_id=str(backup_id),
-            scene_key=scene_key,
             channel_pk=chan_model.pk,
             category_pk=category_pk,
             custom_name=restored_custom_name,
@@ -628,7 +573,11 @@ def _insert_channel_scenes_in_session(
                 cand_id_str = str(cand_id) if cand_id else None
                 cand_idx = iss.get("candidate_index")
 
-                if not cand_id_str or cand_id_str in resolved_by_candidate:
+                resolved_iss = resolved_by_candidate.get(cand_id_str) if cand_id_str else None
+                if not cand_id_str or (
+                    resolved_iss is not None
+                    and is_unlinked_issue_compatible_with_kind(resolved_iss, s.get("kind"))
+                ):
                     continue
 
                 cand_excerpt = iss.get("candidate_excerpt") or issue_excerpt_cache.get(cand_id_str)
@@ -676,7 +625,6 @@ def save_channel_indexed_scenes(
       (or all non-event scenes in `channel_pk` when `min_affected_message_id is None`).
     - Preserves historical frozen closed scenes before `min_affected_message_id`.
     - Preserves custom_names, boundary excerpts, and resolved `SceneIssueModel` decisions.
-    - Renumbers `scene_key` deterministically for `channel_pk`.
     """
     require_db(base_path, backup_id=backup_id)
     init_db(engine_or_backup_id=backup_id, backup_path=base_path)
@@ -798,7 +746,6 @@ def save_channel_indexed_scenes(
             end_excerpt_cache=end_excerpt_cache,
             issue_excerpt_cache=issue_excerpt_cache,
             resolved_by_candidate=resolved_by_candidate,
-            temp_keys=True,
         )
 
         # Query all surviving (frozen + newly inserted) scenes in channel_pk ordered by Snowflake
@@ -809,16 +756,8 @@ def save_channel_indexed_scenes(
                 SceneModel.channel_pk == int(channel_pk),
                 SceneModel.event_pk.is_(None),
             )
-            .order_by(cast(SceneModel.start_message_id, BigInteger).asc(), SceneModel.start_at.asc())
+            .order_by(cast(SceneModel.start_message_id, BigInteger).asc(), SceneModel.start_at.asc(), SceneModel.pk.asc())
             .all()
-        )
-        _, key_prefix = _channel_key_prefix(chan_model, chan_by_pk)
-        all_chan_scenes = assign_channel_scene_keys(
-            session,
-            backup_id,
-            int(channel_pk),
-            key_prefix,
-            channel_scenes=all_chan_scenes,
         )
 
         # Re-link surviving resolved issues for this channel (including across frozen/affected boundary)
@@ -827,42 +766,191 @@ def save_channel_indexed_scenes(
             res_start = s_dict.get("resolved_start")
             if res_start and str(res_start) in resolved_by_candidate:
                 iss = resolved_by_candidate[str(res_start)]
-                pos_in_all = scene_by_pk.get(sc_model.pk, (0, None))[0]
-                prev_sc = all_chan_scenes[pos_in_all - 1] if pos_in_all > 0 else None
-                iss.scene_pk = prev_sc.pk if prev_sc else None
-                iss.next_scene_pk = sc_model.pk
+                if is_unlinked_issue_compatible_with_kind(iss, sc_model.kind):
+                    pos_in_all = scene_by_pk.get(sc_model.pk, (0, None))[0]
+                    prev_sc = all_chan_scenes[pos_in_all - 1] if pos_in_all > 0 else None
+                    iss.scene_pk = prev_sc.pk if prev_sc else None
+                    iss.next_scene_pk = sc_model.pk
 
             for cand_id in s_dict.get("resolved_inside", []):
                 cand_id_str = str(cand_id)
                 if cand_id_str in resolved_by_candidate:
                     iss = resolved_by_candidate[cand_id_str]
-                    iss.scene_pk = sc_model.pk
-                    iss.next_scene_pk = None
+                    if is_unlinked_issue_compatible_with_kind(iss, sc_model.kind):
+                        iss.scene_pk = sc_model.pk
+                        iss.next_scene_pk = None
 
         session.flush()
+
+
+def collect_channel_role_changes(
+    session: Session,
+    backup_id: str,
+    event_targets: Set[str],
+    chatroom_targets: Set[str],
+) -> Tuple[Dict[int, str], Dict[int, Tuple[Optional[str], str]]]:
+    """
+    Computes `(desired_kind_by_pk, role_changes_by_pk)` across all non-category
+    channels in `backup_id` (selected, unselected, deleted, quiet).
+    `role_changes_by_pk` maps `channel_pk -> (old_kind, desired_kind)` whenever
+    `indexed_kind != desired_kind` (or legacy rows with `indexed_kind is None`
+    already have `SceneModel` rows of a different kind).
+    """
+    all_chans = (
+        session.query(ChannelModel)
+        .filter(ChannelModel.backup_id == str(backup_id))
+        .all()
+    )
+    chan_by_pk: Dict[int, ChannelModel] = {int(ch.pk): ch for ch in all_chans if ch.pk is not None}
+
+    scene_kinds_by_chan_pk: Dict[int, Set[str]] = {}
+    for ch_pk, sc_kind in (
+        session.query(SceneModel.channel_pk, SceneModel.kind)
+        .filter(SceneModel.backup_id == str(backup_id))
+        .distinct()
+        .all()
+    ):
+        if ch_pk is not None and sc_kind:
+            scene_kinds_by_chan_pk.setdefault(int(ch_pk), set()).add(str(sc_kind))
+
+    desired_kind_by_pk: Dict[int, str] = {}
+    role_changes_by_pk: Dict[int, Tuple[Optional[str], str]] = {}
+
+    for ch in all_chans:
+        if ch.type == "GuildCategory" or ch.pk is None:
+            continue
+        ch_pk = int(ch.pk)
+        cat_row: Optional[ChannelModel] = None
+        if ch.parent_pk is not None and int(ch.parent_pk) in chan_by_pk:
+            parent_row = chan_by_pk[int(ch.parent_pk)]
+            if parent_row.type == "GuildCategory":
+                cat_row = parent_row
+            elif parent_row.parent_pk is not None and int(parent_row.parent_pk) in chan_by_pk:
+                cand_cat = chan_by_pk[int(parent_row.parent_pk)]
+                if cand_cat.type == "GuildCategory":
+                    cat_row = cand_cat
+
+        desired_kind = resolve_category_desired_kind(cat_row, event_targets, chatroom_targets)
+        desired_kind_by_pk[ch_pk] = desired_kind
+
+        old_kind = getattr(ch, "indexed_kind", None)
+        existing_kinds = scene_kinds_by_chan_pk.get(ch_pk, set())
+        if old_kind is not None and old_kind != desired_kind:
+            role_changes_by_pk[ch_pk] = (str(old_kind), desired_kind)
+        elif old_kind is None and existing_kinds and existing_kinds != {desired_kind}:
+            role_changes_by_pk[ch_pk] = (next(iter(existing_kinds)), desired_kind)
+
+    return desired_kind_by_pk, role_changes_by_pk
+
+
+def cleanup_channel_for_role_change(
+    session: Session,
+    backup_id: str,
+    chan_model: ChannelModel,
+    old_kind: Optional[str],
+    desired_kind: str,
+) -> None:
+    """
+    Executes Rule 4 cleanup for a channel whose role changed (`old_kind -> desired_kind`):
+    1. Deletes all `SceneModel` + `SceneParticipantModel` rows for `chan_model.pk`.
+    2. Deletes unresolved non-manual `SceneIssueModel` and `FlaggedMessageModel` rows for that channel.
+    3. Preserves & detaches resolved/manual `SceneIssueModel` rows (normalizing RP/event
+       resolved `"merged"` issues moving into `chatroom` to `reason = IssueReason.MANUAL.value`)
+       and preserves resolved/manual `FlaggedMessageModel` rows.
+    """
+    b_id = str(backup_id)
+    ch_pk = int(chan_model.pk)
+    chan_scene_pks = [
+        int(r[0])
+        for r in session.query(SceneModel.pk)
+        .filter(
+            SceneModel.backup_id == b_id,
+            SceneModel.channel_pk == ch_pk,
+        )
+        .all()
+    ]
+
+    if chan_scene_pks:
+        issue_filter = or_(
+            SceneIssueModel.scene_pk.in_(chan_scene_pks),
+            SceneIssueModel.next_scene_pk.in_(chan_scene_pks),
+        )
+        # Delete unresolved non-manual SceneIssueModel rows
+        session.query(SceneIssueModel).filter(
+            SceneIssueModel.backup_id == b_id,
+            SceneIssueModel.resolved_at.is_(None),
+            SceneIssueModel.reason != IssueReason.MANUAL.value,
+            SceneIssueModel.kind != "manual",
+            issue_filter,
+        ).delete(synchronize_session=False)
+
+        # Preserve, normalize, and detach surviving resolved/manual SceneIssueModel rows
+        surviving_issues = (
+            session.query(SceneIssueModel)
+            .filter(
+                SceneIssueModel.backup_id == b_id,
+                issue_filter,
+            )
+            .all()
+        )
+        for iss in surviving_issues:
+            if (
+                desired_kind == SceneKind.SESSION.value
+                and old_kind != SceneKind.SESSION.value
+                and iss.resolution == IssueResolution.MERGED.value
+            ):
+                iss.reason = IssueReason.MANUAL.value
+            if iss.scene_pk in chan_scene_pks:
+                iss.scene_pk = None
+            if iss.next_scene_pk in chan_scene_pks:
+                iss.next_scene_pk = None
+
+        session.query(SceneParticipantModel).filter(
+            SceneParticipantModel.scene_pk.in_(chan_scene_pks)
+        ).delete(synchronize_session=False)
+
+        session.query(SceneModel).filter(
+            SceneModel.pk.in_(chan_scene_pks)
+        ).delete(synchronize_session=False)
+
+    # Delete unresolved auto-detected FlaggedMessageModel rows for this channel
+    session.query(FlaggedMessageModel).filter(
+        FlaggedMessageModel.backup_id == b_id,
+        FlaggedMessageModel.channel_pk == ch_pk,
+        FlaggedMessageModel.resolved_at.is_(None),
+        FlaggedMessageModel.kind != FlaggedKind.MANUAL.value,
+    ).delete(synchronize_session=False)
+    session.flush()
 
 
 def save_indexed_scenes(
     backup_id: str,
     base_path: str,
     scenes: List[Dict[str, Any]],
-    debug_files: bool = False
+    debug_files: bool = False,
+    target_kinds: Optional[Set[str]] = None,
 ) -> None:
     """
     Persists indexed scenes, participants, and detected issues into SQLite.
     Preserves existing resolved issue notes (resolved_at, resolved_note) and boundary excerpts
-    across re-indexing runs. Optionally exports debug JSON snapshots (_scenes.json).
+    across re-indexing runs. When `target_kinds` is None (full backup re-index), always replaces
+    both `SceneKind.SCENE` and `SceneKind.SESSION` so removing the last category of either kind
+    never leaves ghost rows. Optionally exports debug JSON snapshots (_scenes.json).
     """
     require_db(base_path, backup_id=backup_id)
     init_db(engine_or_backup_id=backup_id, backup_path=base_path)
 
-    target_kinds = {s.get("kind", SceneKind.SCENE.value) for s in scenes} or {SceneKind.SCENE.value}
+    effective_kinds = (
+        set(target_kinds)
+        if target_kinds
+        else {SceneKind.SCENE.value, SceneKind.SESSION.value}
+    )
 
     with db_session(backup_id=backup_id, backup_path=base_path) as session:
         # 1. Capture surviving issue excerpts, delete unresolved issues, capture surviving resolved issues
         target_scene_pks_subquery = session.query(SceneModel.pk).filter(
             SceneModel.backup_id == str(backup_id),
-            SceneModel.kind.in_(target_kinds)
+            SceneModel.kind.in_(effective_kinds)
         )
 
         issue_excerpt_cache: Dict[str, str] = {}
@@ -900,7 +988,10 @@ def save_indexed_scenes(
         session.query(SceneIssueModel).filter(
             SceneIssueModel.backup_id == str(backup_id),
             SceneIssueModel.resolved_at.isnot(None),
-            SceneIssueModel.scene_pk.in_(target_scene_pks_subquery),
+            or_(
+                SceneIssueModel.scene_pk.in_(target_scene_pks_subquery),
+                SceneIssueModel.next_scene_pk.in_(target_scene_pks_subquery),
+            ),
         ).update({"scene_pk": None, "next_scene_pk": None}, synchronize_session="fetch")
         session.flush()
 
@@ -916,7 +1007,7 @@ def save_indexed_scenes(
             )
             .filter(
                 SceneModel.backup_id == str(backup_id),
-                SceneModel.kind.in_(target_kinds),
+                SceneModel.kind.in_(effective_kinds),
             )
             .all()
         )
@@ -939,15 +1030,15 @@ def save_indexed_scenes(
             if e_exc and end_mid:
                 end_excerpt_cache[(chan_id, str(end_mid))] = str(e_exc)
 
-        # 2. Delete existing scene participants for target_kinds explicitly
+        # 2. Delete existing scene participants for effective_kinds explicitly
         session.query(SceneParticipantModel).filter(
             SceneParticipantModel.scene_pk.in_(target_scene_pks_subquery)
         ).delete(synchronize_session=False)
 
-        # Delete existing scenes for target_kinds
+        # Delete existing scenes for effective_kinds
         session.query(SceneModel).filter(
             SceneModel.backup_id == str(backup_id),
-            SceneModel.kind.in_(target_kinds)
+            SceneModel.kind.in_(effective_kinds)
         ).delete(synchronize_session=False)
         session.flush()
 
@@ -971,7 +1062,7 @@ def save_indexed_scenes(
         )
         char_id_to_pk = {c.char_id: c.pk for c in chars}
 
-        # 4. Group scenes by channelId to build accurate hierarchical keys
+        # 4. Group scenes by channelId
         scenes_by_channel: Dict[str, List[Dict[str, Any]]] = {}
         for s in scenes:
             chan_id = str(s.get("channelId") or s.get("channel", {}).get("id", ""))
@@ -1003,7 +1094,6 @@ def save_indexed_scenes(
                 end_excerpt_cache=end_excerpt_cache,
                 issue_excerpt_cache=issue_excerpt_cache,
                 resolved_by_candidate=resolved_by_candidate,
-                temp_keys=False,
             )
             channel_scenes_map[chan_model.pk] = created_scenes
 
@@ -1015,10 +1105,11 @@ def save_indexed_scenes(
                 res_start = s_dict.get("resolved_start")
                 if res_start and str(res_start) in resolved_by_candidate:
                     iss = resolved_by_candidate[str(res_start)]
-                    prev_sc = chan_scenes[sc_idx - 1][0] if sc_idx > 0 else None
-                    iss.scene_pk = prev_sc.pk if prev_sc else None
-                    iss.next_scene_pk = sc_model.pk
-                    applied_cand_ids.add(str(res_start))
+                    if is_unlinked_issue_compatible_with_kind(iss, sc_model.kind):
+                        prev_sc = chan_scenes[sc_idx - 1][0] if sc_idx > 0 else None
+                        iss.scene_pk = prev_sc.pk if prev_sc else None
+                        iss.next_scene_pk = sc_model.pk
+                        applied_cand_ids.add(str(res_start))
 
                 # Role 'inside': candidate(s) inside this scene suppressed by a 'merged' decision
                 res_inside = s_dict.get("resolved_inside", [])
@@ -1026,9 +1117,10 @@ def save_indexed_scenes(
                     cand_id_str = str(cand_id)
                     if cand_id_str in resolved_by_candidate:
                         iss = resolved_by_candidate[cand_id_str]
-                        iss.scene_pk = sc_model.pk
-                        iss.next_scene_pk = None
-                        applied_cand_ids.add(cand_id_str)
+                        if is_unlinked_issue_compatible_with_kind(iss, sc_model.kind):
+                            iss.scene_pk = sc_model.pk
+                            iss.next_scene_pk = None
+                            applied_cand_ids.add(cand_id_str)
 
         unapplied_count = len(resolved_by_candidate) - len(applied_cand_ids)
         if unapplied_count > 0:
@@ -1218,22 +1310,24 @@ def query_scenes(
                     else:
                         return {"total_items": 0, "current_page": page or 1, "per_page": per_page, "total_pages": 0, "scenes": []} if page is not None else []
 
-        # Filter by search query (custom_name, scene_key, channel name, or category name)
+        # Filter by search query (custom_name, pk, channel name, or category name)
         if search and isinstance(search, str) and search.strip():
             validate_search_query_safety(search)
-            s_term = escape_like(search.strip().lower())
+            raw_search = search.strip()
+            s_term = escape_like(raw_search.lower())
             like_pattern = f"%{s_term}%"
             matching_chan_pks = session.query(ChannelModel.pk).filter(
                 func.lower(ChannelModel.name).like(like_pattern, escape="\\")
             )
-            query = query.filter(
-                or_(
-                    func.lower(SceneModel.custom_name).like(like_pattern, escape="\\"),
-                    func.lower(SceneModel.scene_key).like(like_pattern, escape="\\"),
-                    SceneModel.channel_pk.in_(matching_chan_pks),
-                    SceneModel.category_pk.in_(matching_chan_pks),
-                )
-            )
+            search_clauses = [
+                func.lower(SceneModel.custom_name).like(like_pattern, escape="\\"),
+                SceneModel.channel_pk.in_(matching_chan_pks),
+                SceneModel.category_pk.in_(matching_chan_pks),
+            ]
+            pk_cand = raw_search.lstrip("#").strip()
+            if pk_cand.isdigit():
+                search_clauses.append(SceneModel.pk == int(pk_cand))
+            query = query.filter(or_(*search_clauses))
 
         total_items = query.count()
 
@@ -1337,11 +1431,10 @@ def query_scenes(
             ]
 
             formatted_scenes.append({
-                "id": s.scene_key,
+                "id": str(s.pk),
                 "pk": s.pk,
                 "scene_pk": s.pk,
                 "index": (offset + idx + 1) if page is not None else (idx + 1),
-                "scene_key": s.scene_key,
                 "custom_name": s.custom_name,
                 "kind": s.kind,
                 "channelId": chan_discord_id,

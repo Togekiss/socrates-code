@@ -307,11 +307,12 @@ export const ScenesTab = ({
             onClose={() => setEditingScene(null)}
             onUpdated={updated => {
               if (updated) {
+                const updatedPk = updated.scene_pk ?? updated.pk;
                 setScenes(prev =>
                   prev.map(s =>
-                    s.scene_key === updated.scene_key ||
-                    s.id === updated.scene_key ||
-                    (updated.pk && (s.pk === updated.pk || s.scene_pk === updated.pk))
+                    s.pk === updatedPk ||
+                    s.scene_pk === updatedPk ||
+                    String(s.id) === String(updatedPk)
                       ? { ...s, custom_name: updated.custom_name }
                       : s
                   )
@@ -345,7 +346,7 @@ export const ScenesTab = ({
         <div className="flex-col gap-sm">
           {scenes.map(scene => (
             <SceneCard
-              key={scene.pk ?? scene.scene_pk ?? scene.scene_key ?? scene.id}
+              key={scene.pk ?? scene.scene_pk ?? scene.id}
               scene={scene}
               allCharacters={allCharacters}
               charactersFilter={charactersFilter}

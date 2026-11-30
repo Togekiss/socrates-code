@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import utils.tricks as t
 import utils.exceptions as exc
-from utils.path_safety import category_matches, expand_category_names
+from utils.path_safety import category_matches, expand_category_names, safe_join_within
 from find_character_scenes import (
     message_info,
     scene_info,
@@ -31,8 +31,8 @@ from db.skeleton_models import (
 from fix_bad_messages import prepare_channel_messages, prepare_channel_skeletons
 from models import ServerBackup, Category, Channel, Step
 from db.models import SceneStatus, SceneKind
-from db.session import has_db, has_skeleton_db
-from db.scene_service import load_channel_skeletons
+from db.session import has_db, has_skeleton_db, db_session
+from db.scene_service import backup_allows_local_json, load_channel_skeletons
 from models.scene_manager import SceneManager
 
 t.set_path()
@@ -273,8 +273,8 @@ def find_all_sessions_in_channel(
             prev_msg = msg
             continue
 
-        # Check composite activity-trend split conditions
-        if curr_block and prev_msg and gh > 0.0:
+        # Check composite activity-trend split conditions (suppressed when curator resolved 'merged')
+        if curr_block and prev_msg and gh > 0.0 and resolved_decisions.get(m_id_str) != "merged":
             pace = pace_map.get(i, 0.5)
             spike_ratio = gap_min_list[i] / pace
 
@@ -360,6 +360,13 @@ def find_all_sessions_in_channel(
         session["id_builder"] = id_builder
         if resolved_start:
             session["resolved_start"] = resolved_start
+        resolved_inside = list(dict.fromkeys(
+            str(m.get("id", ""))
+            for m in block_msgs[1:]
+            if str(m.get("id", "")) and resolved_decisions.get(str(m.get("id", ""))) == "merged"
+        ))
+        if resolved_inside:
+            session["resolved_inside"] = resolved_inside
 
         sessions.append(session)
 
@@ -400,41 +407,73 @@ def process_chatroom_channel(
     excerpts_map: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Loads channel skeletons (or raw channel JSON when `rescan_json=True` / skeletons absent),
-    prepares messages with flags/overrides, and segments into sessions.
-    Never auto-flags messages in chatroom channels.
+    Loads channel skeletons (or raw channel JSON when `rescan_json=True` / skeletons absent,
+    falling back to skeletons.sqlite if JSON is missing on disk), prepares messages with
+    flags/overrides, and segments into sessions. Never auto-flags messages in chatroom channels.
     """
     b_id = backup_id or getattr(c, "BACKUP_ID", None)
     b_path = backup_path or getattr(c, "BACKUP_BASE", None)
+    data_folder = (Path(b_path) / "Data").as_posix() if b_path else c.DATA_FOLDER
+    has_skels = bool(b_id and b_path and has_skeleton_db(b_path, backup_id=b_id))
+    allows_local_json = True
+    if b_id and b_path and has_db(b_path, backup_id=b_id):
+        allows_local_json = backup_allows_local_json(b_id, b_path)
+    if rescan_json and not allows_local_json:
+        raise exc.IndexScenesError(
+            "Cannot rescan local JSONs when backup storage_mode does not permit local JSON access."
+        )
 
-    if not rescan_json and b_id and b_path and has_skeleton_db(b_path, backup_id=b_id):
+    def _run_from_skeletons() -> Optional[List[Dict[str, Any]]]:
+        if not has_skels:
+            return None
         skeletons = load_channel_skeletons(b_id, b_path, channel.id)
+        if not skeletons:
+            return None
         channel_data = _synthetic_channel_data(category_name, channel, server_id=server_id)
-        if skeletons:
-            prepared = prepare_channel_skeletons(
-                skeletons,
-                resolved_flags_map or {},
-                excerpts_map=excerpts_map,
-            )
-            sessions = find_all_sessions_in_channel(
-                channel_data=channel_data,
-                messages=prepared,
-                id_builder=id_builder,
-                resolved_decisions=resolved_decisions,
-            )
-            channel.scenes = len(sessions)
-            return sessions
-        # If skeletons.sqlite exists and channel has 0 messages, check if JSON fallback applies
-        file_path = (Path(c.DATA_FOLDER) / channel.path).as_posix() if channel.path else ""
-        if not (file_path and Path(file_path).is_file()):
+        prepared = prepare_channel_skeletons(
+            skeletons,
+            resolved_flags_map or {},
+            excerpts_map=excerpts_map,
+        )
+        sessions = find_all_sessions_in_channel(
+            channel_data=channel_data,
+            messages=prepared,
+            id_builder=id_builder,
+            resolved_decisions=resolved_decisions,
+        )
+        channel.scenes = len(sessions)
+        return sessions
+
+    if not rescan_json:
+        skel_sessions = _run_from_skeletons()
+        if skel_sessions is not None:
+            return skel_sessions
+        if not allows_local_json:
             channel.scenes = 0
             return []
 
-    file_path = (Path(c.DATA_FOLDER) / channel.path).as_posix()
-    if not Path(file_path).is_file():
+    if not allows_local_json:
         channel.scenes = 0
         return []
-    channel_data = t.load_from_json(file_path)
+
+    resolved_file: Optional[Path] = None
+    if channel.path and data_folder:
+        try:
+            cand = safe_join_within(data_folder, str(channel.path).replace("\\", "/"))
+            if cand.is_file():
+                resolved_file = cand
+        except ValueError:
+            resolved_file = None
+
+    if resolved_file is None:
+        if rescan_json:
+            skel_sessions = _run_from_skeletons()
+            if skel_sessions is not None:
+                return skel_sessions
+        channel.scenes = 0
+        return []
+
+    channel_data = t.load_from_json(resolved_file.as_posix())
 
     raw_messages = channel_data.get("messages", [])
     prepared = prepare_channel_messages(raw_messages, resolved_flags_map or {})
@@ -536,15 +575,19 @@ def index_sessions(backup_id: Optional[str] = None, backup_path: Optional[str] =
         resolved_flags_map: Dict[str, Any] = {}
 
         if has_db(b_path, backup_id=b_id):
+            from db.config_service import get_category_role_targets
             from db.curation_service import (
                 get_resolved_boundary_decisions,
                 get_resolved_flags_map,
             )
             resolved_decisions = get_resolved_boundary_decisions(b_id, b_path)
             resolved_flags_map = get_resolved_flags_map(b_id, b_path)
+            with db_session(backup_id=b_id, backup_path=b_path) as session:
+                _, chatroom_targets = get_category_role_targets(session, b_id)
+        else:
+            chatroom_targets = expand_category_names(getattr(c, "CHATROOM_CATEGORIES", []) or [])
 
         all_sessions: List[Dict[str, Any]] = []
-        chatroom_targets = expand_category_names(getattr(c, "CHATROOM_CATEGORIES", []) or [])
 
         for category in backup.categories:
             if category_matches(category.id, category.name, chatroom_targets):
@@ -552,6 +595,9 @@ def index_sessions(backup_id: Optional[str] = None, backup_path: Optional[str] =
                     category=category,
                     resolved_decisions=resolved_decisions,
                     resolved_flags_map=resolved_flags_map,
+                    backup_id=b_id,
+                    backup_path=b_path,
+                    server_id=str(backup.id or ""),
                 )
                 all_sessions.extend(sessions)
 
@@ -567,6 +613,7 @@ def index_sessions(backup_id: Optional[str] = None, backup_path: Optional[str] =
         SceneManager.get_instance(backup_id=b_id, base_path=b_path).save_scenes(
             scenes=all_sessions,
             debug_files=c.DEBUG_FILES,
+            target_kinds={SceneKind.SESSION.value},
         )
 
         backup.save()

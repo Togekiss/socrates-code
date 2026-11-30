@@ -360,7 +360,7 @@ def seed_test_backup(
     data_root: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """
-    Directly seeds a Schema v7 backup.sqlite + skeletons.sqlite + seen_discord_users + scenes
+    Directly seeds a Schema v8 backup.sqlite + skeletons.sqlite + seen_discord_users + scenes
     for the target backup directory from Info/*.json, Data/*.json, and backup_config.json fixtures.
     """
     resolved_root = _resolve_data_root(data_root)

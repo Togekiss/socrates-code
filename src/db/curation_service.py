@@ -1,7 +1,7 @@
 import math
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from sqlalchemy import BigInteger, func, case, cast, and_, or_, select
 from sqlalchemy.orm import selectinload, joinedload
 
@@ -37,15 +37,21 @@ from db.skeleton_models import (
     compute_skeleton_flags,
 )
 from db.scene_service import (
-    assign_channel_scene_keys,
     snowflake_int,
     resolve_effective_skeleton,
     load_channel_skeletons,
     compute_scene_counts_from_skeletons,
     fetch_message_excerpt,
+    backup_allows_local_json,
+    resolve_channel_json_candidate,
 )
 from db.snapshots import export_character_list_snapshot, export_curation_snapshots
-from db.event_service import update_event_metadata, merge_events, split_event
+from db.event_service import (
+    update_event_metadata,
+    merge_events,
+    split_event,
+    sync_event_character_movements,
+)
 from db.character_service import get_character_activity_stats
 from find_character_scenes import MENTION_ONLY_PAT, EXCERPT_MAX_LEN, has_end_tag
 from utils import exceptions as exc
@@ -61,7 +67,8 @@ def _load_skeletons_or_json_fallback(
 ) -> List[Any]:
     """
     Loads skeletons from skeletons.sqlite; falls back to in-memory skeleton objects
-    constructed from Data/<channel.path> only when skeletons.sqlite has no rows for the channel.
+    constructed from Data/<channel.path> ONLY when skeletons.sqlite has no rows for the
+    channel AND BackupModel.storage_mode in ('full', 'offline').
     """
     rows = load_channel_skeletons(
         backup_id,
@@ -73,37 +80,40 @@ def _load_skeletons_or_json_fallback(
     if rows:
         return rows
 
-    if channel.path and base_path:
-        c_path = Path(channel.path)
-        for f_path in (Path(base_path) / c_path, Path(base_path) / "Data" / c_path):
-            if f_path.exists():
-                chan_data = t.load_from_json(f_path.as_posix())
-                raw_msgs = chan_data.get("messages", [])
-                start_sf = snowflake_int(start_message_id) if start_message_id is not None else None
-                end_sf = snowflake_int(end_message_id) if end_message_id is not None else None
-                fallback_rows = []
-                for m in raw_msgs:
-                    mid_str = str(m.get("id", ""))
-                    if not mid_str.isdigit():
-                        continue
-                    mid_int = int(mid_str)
-                    if start_sf is not None and mid_int < start_sf:
-                        continue
-                    if end_sf is not None and mid_int > end_sf:
-                        continue
-                    aid = t.get_author_id(m) or 0
-                    dt = t.parse_datetime(m.get("timestamp"))
-                    fallback_rows.append(
-                        MessageSkeletonModel(
-                            channel_discord_id=int(channel.discord_id) if str(channel.discord_id).isdigit() else 0,
-                            message_id=mid_int,
-                            author_id=int(aid),
-                            timestamp_unix=int(dt.timestamp()) if dt else 0,
-                            flags=compute_skeleton_flags(m, author_id=int(aid)),
-                        )
+    if (
+        channel.path
+        and base_path
+        and backup_allows_local_json(backup_id, base_path)
+    ):
+        f_path = resolve_channel_json_candidate(base_path, channel.path)
+        if f_path is not None:
+            chan_data = t.load_from_json(f_path.as_posix())
+            raw_msgs = chan_data.get("messages", [])
+            start_sf = snowflake_int(start_message_id) if start_message_id is not None else None
+            end_sf = snowflake_int(end_message_id) if end_message_id is not None else None
+            fallback_rows = []
+            for m in raw_msgs:
+                mid_str = str(m.get("id", ""))
+                if not mid_str.isdigit():
+                    continue
+                mid_int = int(mid_str)
+                if start_sf is not None and mid_int < start_sf:
+                    continue
+                if end_sf is not None and mid_int > end_sf:
+                    continue
+                aid = t.get_author_id(m) or 0
+                dt = t.parse_datetime(m.get("timestamp"))
+                fallback_rows.append(
+                    MessageSkeletonModel(
+                        channel_discord_id=int(channel.discord_id) if str(channel.discord_id).isdigit() else 0,
+                        message_id=mid_int,
+                        author_id=int(aid),
+                        timestamp_unix=int(dt.timestamp()) if dt else 0,
+                        flags=compute_skeleton_flags(m, author_id=int(aid)),
                     )
-                fallback_rows.sort(key=lambda r: int(r.message_id))
-                return fallback_rows
+                )
+            fallback_rows.sort(key=lambda r: int(r.message_id))
+            return fallback_rows
     return []
 
 
@@ -867,7 +877,6 @@ def get_scene_issues(
                 "kind": iss.kind,
                 "reason": iss.reason,
                 "scene_pk": scene.pk if scene else None,
-                "scene_key": scene.scene_key if scene else "",
                 "scene_kind": scene.kind if scene else "scene",
                 "channel_name": chan_name,
                 "channel_discord_id": chan_id,
@@ -875,7 +884,6 @@ def get_scene_issues(
                 "candidate_is_deleted": candidate_is_deleted,
                 "is_deleted": bool(channel_is_deleted or candidate_is_deleted),
                 "next_scene_pk": iss.next_scene_pk,
-                "next_scene_key": iss.next_scene.scene_key if iss.next_scene else None,
                 "candidate_message_id": iss.candidate_message_id,
                 "candidate_index": iss.candidate_index,
                 "candidate_excerpt": iss.candidate_excerpt,
@@ -913,8 +921,7 @@ def _merge_scenes(
 ) -> SceneModel:
     """
     Merges adjacent scenes s1 and s2 in the same channel.
-    s1 absorbs s2's end bounds, status and participants; s2 is deleted;
-    channel scene keys are renumbered tmp- then 1..N.
+    s1 absorbs s2's end bounds, status and participants; s2 is deleted.
     """
     if s1.channel_pk != s2.channel_pk:
         raise exc.ValidationError("Cannot merge scenes belonging to different channels.")
@@ -942,12 +949,11 @@ def _merge_scenes(
     )
     if intervening:
         raise exc.ValidationError(
-            f"Cannot merge non-adjacent scenes: Scene #{intervening.pk} ({intervening.scene_key}) "
-            f"starts between Scene {s1.scene_key} and Scene {s2.scene_key}."
+            f"Cannot merge non-adjacent scenes: Scene #{intervening.pk} "
+            f"starts between Scene #{s1.pk} and Scene #{s2.pk}."
         )
 
-    s1_key = s1.scene_key
-    s2_key = s2.scene_key
+    s2_pk = s2.pk
 
     # Extend s1 bounds and status to cover s2
     s1.end_message_id = s2.end_message_id
@@ -1007,7 +1013,7 @@ def _merge_scenes(
     session.delete(s2)
     session.flush()
 
-    # Renumber scene keys and recompute events
+    # Recompute affected events
     if s1_event_pk is not None:
         from db.models import EventModel
         from db.event_service import _recompute_event_from_scenes
@@ -1023,17 +1029,14 @@ def _merge_scenes(
                     .all()
                 )
                 if ev2_scenes:
-                    for sc in ev2_scenes:
-                        sc.scene_key = f"tmp-ev-{sc.pk}"
-                    session.flush()
-                    for idx, sc in enumerate(ev2_scenes, start=1):
-                        sc.scene_key = f"{ev2.event_key}-{idx}"
-                    session.flush()
                     _recompute_event_from_scenes(ev2, ev2_scenes)
                     ev2.is_curated = True
                     cleaned_ev2_movements = {}
                     for cid_str, hops in (ev2.character_movements or {}).items():
-                        filtered = [h for h in hops if (h.get("scene_id") != s2_key and h.get("scene_key") != s2_key)]
+                        filtered = [
+                            h for h in hops
+                            if h.get("scene_pk") != s2_pk and str(h.get("scene_id") or "") != str(s2_pk)
+                        ]
                         if filtered:
                             cleaned_ev2_movements[str(cid_str)] = filtered
                     ev2.character_movements = cleaned_ev2_movements
@@ -1050,12 +1053,6 @@ def _merge_scenes(
                 .order_by(SceneModel.start_at, SceneModel.pk)
                 .all()
             )
-            for sc in ev1_scenes:
-                sc.scene_key = f"tmp-ev-{sc.pk}"
-            session.flush()
-            for idx, sc in enumerate(ev1_scenes, start=1):
-                sc.scene_key = f"{ev1.event_key}-{idx}"
-            session.flush()
             _recompute_event_from_scenes(ev1, ev1_scenes)
             ev1.is_curated = True
 
@@ -1064,48 +1061,30 @@ def _merge_scenes(
                 upd_hops = []
                 for h in hops:
                     h_copy = dict(h)
-                    if h_copy.get("scene_id") == s2_key or h_copy.get("scene_key") == s2_key:
-                        h_copy["scene_id"] = s1.scene_key
-                        h_copy["scene_key"] = s1.scene_key
+                    h_copy.pop("scene_key", None)
+                    if h_copy.get("scene_pk") == s2_pk or str(h_copy.get("scene_id") or "") == str(s2_pk):
+                        h_copy["scene_pk"] = s1.pk
+                        h_copy["scene_id"] = str(s1.pk)
                     upd_hops.append(h_copy)
                 updated_ev1_movements[str(cid_str)] = upd_hops
             ev1.character_movements = updated_ev1_movements
-    else:
-        if s2_event_pk is not None:
-            from db.models import EventModel
-            from db.event_service import _recompute_event_from_scenes
-            ev2 = session.query(EventModel).filter_by(pk=s2_event_pk, backup_id=str(backup_id)).first()
-            if ev2:
-                ev2_scenes = (
-                    session.query(SceneModel)
-                    .filter_by(event_pk=ev2.pk, backup_id=str(backup_id))
-                    .order_by(SceneModel.start_at, SceneModel.pk)
-                    .all()
-                )
-                if ev2_scenes:
-                    _recompute_event_from_scenes(ev2, ev2_scenes)
-                    ev2.is_curated = True
-                else:
-                    session.delete(ev2)
-                session.flush()
-
-        channel_scenes = (
-            session.query(SceneModel)
-            .filter(
-                SceneModel.channel_pk == s1.channel_pk,
-                SceneModel.backup_id == str(backup_id),
+    elif s2_event_pk is not None:
+        from db.models import EventModel
+        from db.event_service import _recompute_event_from_scenes
+        ev2 = session.query(EventModel).filter_by(pk=s2_event_pk, backup_id=str(backup_id)).first()
+        if ev2:
+            ev2_scenes = (
+                session.query(SceneModel)
+                .filter_by(event_pk=ev2.pk, backup_id=str(backup_id))
+                .order_by(SceneModel.start_at, SceneModel.pk)
+                .all()
             )
-            .order_by(cast(SceneModel.start_message_id, BigInteger).asc(), SceneModel.start_at.asc())
-            .all()
-        )
-        key_prefix = s1_key.rsplit("-", 1)[0]
-        assign_channel_scene_keys(
-            session,
-            str(backup_id),
-            int(s1.channel_pk),
-            key_prefix,
-            channel_scenes=channel_scenes,
-        )
+            if ev2_scenes:
+                _recompute_event_from_scenes(ev2, ev2_scenes)
+                ev2.is_curated = True
+            else:
+                session.delete(ev2)
+            session.flush()
 
     # Clear SceneManager cache
     try:
@@ -1219,7 +1198,6 @@ def _split_scene_at(
     orig_end_author_id = scene.end_author_id
     orig_end_excerpt = scene.end_excerpt
     orig_status = scene.status
-    orig_scene_key = scene.scene_key
 
     prev_msg_id = str(prev_sk.message_id)
     cand_msg_id = str(cand_sk.message_id)
@@ -1326,7 +1304,6 @@ def _split_scene_at(
 
     scene2 = SceneModel(
         backup_id=str(backup_id),
-        scene_key="tmp-split-new",
         channel_pk=scene.channel_pk,
         category_pk=scene.category_pk,
         event_pk=target_event_pk,
@@ -1375,7 +1352,7 @@ def _split_scene_at(
             last_at=p_info["last_at"],
         ))
 
-    # Renumber scenes (across event if event_pk is set, else within channel)
+    # Recompute event aggregates & character movements if event_pk is set
     if orig_event_pk is not None and new_ev is not None:
         session.flush()
         from db.models import EventModel
@@ -1388,16 +1365,6 @@ def _split_scene_at(
                 .order_by(SceneModel.start_at, SceneModel.pk)
                 .all()
             )
-            for sc in orig_ev_scenes:
-                sc.scene_key = f"tmp-ev-{sc.pk}"
-            session.flush()
-            for idx, sc in enumerate(orig_ev_scenes, start=1):
-                sc.scene_key = f"{orig_ev.event_key}-{idx}"
-            session.flush()
-
-            scene2.scene_key = f"{new_ev.event_key}-1"
-            session.flush()
-
             orig_movements: Dict[str, List[Dict[str, Any]]] = {}
             new_movements: Dict[str, List[Dict[str, Any]]] = {}
             chan_id_str = str(channel.discord_id if channel else scene.channel_pk)
@@ -1407,15 +1374,16 @@ def _split_scene_at(
                 ext_hops = []
                 for hop in hops:
                     h_copy = dict(hop)
+                    h_copy.pop("scene_key", None)
                     first_at_dt = t.parse_datetime(hop.get("first_at"))
                     if str(hop.get("channel_id") or "") == chan_id_str:
                         if first_at_dt and scene2.start_at and first_at_dt >= scene2.start_at:
-                            h_copy["scene_id"] = scene2.scene_key
-                            h_copy["scene_key"] = scene2.scene_key
+                            h_copy["scene_pk"] = scene2.pk
+                            h_copy["scene_id"] = str(scene2.pk)
                             ext_hops.append(h_copy)
                         else:
-                            h_copy["scene_id"] = scene.scene_key
-                            h_copy["scene_key"] = scene.scene_key
+                            h_copy["scene_pk"] = scene.pk
+                            h_copy["scene_id"] = str(scene.pk)
                             rem_hops.append(h_copy)
                     else:
                         rem_hops.append(h_copy)
@@ -1431,21 +1399,6 @@ def _split_scene_at(
 
             _recompute_event_from_scenes(orig_ev, orig_ev_scenes)
             _recompute_event_from_scenes(new_ev, [scene2])
-    else:
-        channel_scenes = (
-            session.query(SceneModel)
-            .filter(SceneModel.channel_pk == scene.channel_pk, SceneModel.backup_id == str(backup_id))
-            .order_by(cast(SceneModel.start_message_id, BigInteger).asc(), SceneModel.start_at.asc())
-            .all()
-        )
-        key_prefix = orig_scene_key.rsplit("-", 1)[0]
-        assign_channel_scene_keys(
-            session,
-            str(backup_id),
-            int(scene.channel_pk),
-            key_prefix,
-            channel_scenes=channel_scenes,
-        )
 
     # Re-link other issues that were on Scene 1 at or after cand_sf to Scene 2
     relink_q = session.query(SceneIssueModel).filter(
@@ -1558,13 +1511,13 @@ def resolve_scene_issue(
             if not s1 or not s2:
                 raise exc.NotFoundError(f"Target scenes to merge (Scene 1 #{issue.scene_pk}, Scene 2 #{issue.next_scene_pk}) not found in database.")
 
-            s2_key = s2.scene_key
+            s2_pk = s2.pk
             _merge_scenes(session, backup_id, base_path, s1, s2)
 
             issue.next_scene_pk = None
             issue.resolved_at = datetime.now(timezone.utc)
             issue.resolution = IssueResolution.MERGED.value
-            issue.resolved_note = note.strip() if note and note.strip() else f"Merged Scene {s1.scene_key} and {s2_key} by reviewer"
+            issue.resolved_note = note.strip() if note and note.strip() else f"Merged Scene #{s1.pk} and #{s2_pk} by reviewer"
             session.flush()
 
             return {
@@ -1572,8 +1525,7 @@ def resolve_scene_issue(
                 "action": "merge",
                 "issue_id": issue.pk,
                 "scene_pk": s1.pk,
-                "scene_key": s1.scene_key,
-                "merged_scene_key": s2_key,
+                "merged_scene_pk": s2_pk,
                 "resolution": issue.resolution,
                 "resolved_at": issue.resolved_at.isoformat(),
                 "resolved_note": issue.resolved_note,
@@ -1609,9 +1561,7 @@ def resolve_scene_issue(
                 "action": "split",
                 "issue_id": issue.pk,
                 "scene_pk": s1.pk,
-                "scene_key": s1.scene_key,
                 "next_scene_pk": s2.pk,
-                "next_scene_key": s2.scene_key,
                 "resolution": issue.resolution,
                 "resolved_at": issue.resolved_at.isoformat(),
                 "resolved_note": issue.resolved_note,
@@ -1901,30 +1851,6 @@ def _recompute_scene_participants(session, backup_id: str, base_path: str, scene
     session.flush()
 
 
-def _renumber_channel_scenes(session, backup_id: str, channel_pk: int) -> None:
-    """Renumbers scene keys tmp- then 1..N within a channel after scene addition or deletion."""
-    channel_scenes = (
-        session.query(SceneModel)
-        .filter(
-            SceneModel.channel_pk == channel_pk,
-            SceneModel.backup_id == str(backup_id),
-            SceneModel.event_pk.is_(None),
-        )
-        .order_by(cast(SceneModel.start_message_id, BigInteger).asc(), SceneModel.start_at.asc())
-        .all()
-    )
-    if not channel_scenes:
-        return
-    key_prefix = channel_scenes[0].scene_key.rsplit("-", 1)[0]
-    assign_channel_scene_keys(
-        session,
-        str(backup_id),
-        int(channel_pk),
-        key_prefix,
-        channel_scenes=channel_scenes,
-    )
-
-
 def _sync_scene_after_message_resolution(
     session, backup_id: str, base_path: str, flagged: FlaggedMessageModel
 ) -> None:
@@ -2043,10 +1969,8 @@ def _sync_scene_after_message_resolution(
                     shifted_scene_starts[sc.pk] = (m_id, new_excerpt)
                     _recompute_scene_participants(session, backup_id, base_path, sc)
                 else:
-                    chan_pk = sc.channel_pk
                     session.delete(sc)
                     session.flush()
-                    _renumber_channel_scenes(session, backup_id, chan_pk)
 
         # 3. For auto_split or split issues on this message: sync issue candidate to shifted start
         for iss in candidate_issues:
@@ -2077,10 +2001,8 @@ def _sync_scene_after_message_resolution(
                             iss.candidate_excerpt = new_excerpt
                             _recompute_scene_participants(session, backup_id, base_path, sc2)
                         else:
-                            chan_pk = sc2.channel_pk
                             session.delete(sc2)
                             session.flush()
-                            _renumber_channel_scenes(session, backup_id, chan_pk)
 
         # 4. End boundary shrinking
         for sc in end_scenes:
@@ -2101,10 +2023,8 @@ def _sync_scene_after_message_resolution(
                     sc.end_excerpt = new_excerpt
                     _recompute_scene_participants(session, backup_id, base_path, sc)
                 else:
-                    chan_pk = sc.channel_pk
                     session.delete(sc)
                     session.flush()
-                    _renumber_channel_scenes(session, backup_id, chan_pk)
 
     try:
         from models import SceneManager
@@ -2678,15 +2598,15 @@ def add_manual_flagged_message(
         found_author = None
         is_truncated = False
 
-        c_path = Path(channel.path)
-        f_path = Path(base_path) / c_path if (Path(base_path) / c_path).exists() else Path(base_path) / "Data" / c_path
-        if f_path.exists():
-            chan_data = t.load_from_json(f_path.as_posix())
-            raw_msgs = chan_data.get("messages", [])
-            found_msg = next((m for m in raw_msgs if str(m.get("id")) == str(message_id)), None)
-            if found_msg:
-                found_content = str(found_msg.get("content", ""))
-                found_author = found_msg.get("author", {})
+        if backup_allows_local_json(backup_id, base_path, storage_mode=backup.storage_mode):
+            f_path = resolve_channel_json_candidate(base_path, channel.path)
+            if f_path is not None:
+                chan_data = t.load_from_json(f_path.as_posix())
+                raw_msgs = chan_data.get("messages", [])
+                found_msg = next((m for m in raw_msgs if str(m.get("id")) == str(message_id)), None)
+                if found_msg:
+                    found_content = str(found_msg.get("content", ""))
+                    found_author = found_msg.get("author", {})
 
         if found_author is None:
             skels = load_channel_skeletons(
@@ -2842,7 +2762,7 @@ def create_manual_scene_split(
 
         if str(target_scene.start_message_id) == str(message_id):
             raise exc.ValidationError(
-                f"Message {message_id} is already the start message of Scene {target_scene.scene_key}."
+                f"Message {message_id} is already the start message of Scene #{target_scene.pk}."
             )
 
         flagged_map = {str(message_id): flagged.content} if flagged else None
@@ -2882,9 +2802,7 @@ def create_manual_scene_split(
             "action": "split",
             "issue_id": issue.pk,
             "scene_pk": s1.pk,
-            "scene_key": s1.scene_key,
             "next_scene_pk": s2.pk,
-            "next_scene_key": s2.scene_key,
             "resolution": issue.resolution,
             "resolved_at": issue.resolved_at.isoformat(),
             "resolved_note": issue.resolved_note,
@@ -3183,17 +3101,7 @@ def update_scene_metadata(
     clean_name = custom_name.strip() if isinstance(custom_name, str) and custom_name.strip() else None
 
     with db_session(backup_id=backup_id, backup_path=base_path) as session:
-        query = session.query(SceneModel).filter(SceneModel.backup_id == str(backup_id))
-        s_str = str(scene_id).strip()
-        scene = None
-        if s_str.isdigit():
-            scene = query.filter((SceneModel.pk == int(s_str)) | (SceneModel.scene_key == s_str)).first()
-        else:
-            scene = query.filter(SceneModel.scene_key == s_str).first()
-
-        if not scene:
-            raise exc.NotFoundError(f"Scene '{scene_id}' not found in backup '{backup_id}'.")
-
+        scene = _find_scene_by_id(session, backup_id, scene_id)
         scene.custom_name = clean_name
         session.flush()
 
@@ -3201,39 +3109,27 @@ def update_scene_metadata(
         if scene.event_pk:
             ev = session.query(EventModel).filter(EventModel.pk == scene.event_pk).first()
             if ev and ev.character_movements:
-                custom_by_key = {sc.scene_key: sc.custom_name for sc in ev.scenes}
-                custom_by_chan = {sc.channel.discord_id: sc.custom_name for sc in ev.scenes if sc.channel and sc.custom_name}
-                updated_moves = {}
-                for cid, hops in (ev.character_movements or {}).items():
-                    hop_list = []
-                    for h in hops:
-                        h_copy = dict(h)
-                        s_id = h_copy.get("scene_key") or h_copy.get("scene_id")
-                        ch_id = h_copy.get("channel_id")
-                        if s_id and s_id in custom_by_key:
-                            h_copy["custom_name"] = custom_by_key[s_id]
-                        elif ch_id and ch_id in custom_by_chan:
-                            h_copy["custom_name"] = custom_by_chan[ch_id]
-                        hop_list.append(h_copy)
-                    updated_moves[cid] = hop_list
-                ev.character_movements = updated_moves
+                ev.character_movements = sync_event_character_movements(list(ev.scenes), ev.character_movements)
                 session.flush()
 
         return {
             "status": "success",
+            "id": str(scene.pk),
             "pk": scene.pk,
             "scene_pk": scene.pk,
-            "scene_key": scene.scene_key,
             "custom_name": scene.custom_name,
         }
+
+
 def _find_scene_by_id(session, backup_id: str, scene_id: Any) -> SceneModel:
-    query = session.query(SceneModel).filter(SceneModel.backup_id == str(backup_id))
     s_str = str(scene_id).strip()
     scene = None
     if s_str.isdigit():
-        scene = query.filter((SceneModel.pk == int(s_str)) | (SceneModel.scene_key == s_str)).first()
-    else:
-        scene = query.filter(SceneModel.scene_key == s_str).first()
+        scene = (
+            session.query(SceneModel)
+            .filter(SceneModel.backup_id == str(backup_id), SceneModel.pk == int(s_str))
+            .first()
+        )
     if not scene:
         raise exc.NotFoundError(f"Scene '{scene_id}' not found in backup '{backup_id}'.")
     return scene
@@ -3304,7 +3200,7 @@ def _evaluate_scene_pair_merge(session, backup_id: str, s1: SceneModel, s2: Scen
         )
         if intervening:
             can_merge = False
-            disabled_reason = f"Scene #{intervening.pk} ({intervening.scene_key}) intervenes between these scenes."
+            disabled_reason = f"Scene #{intervening.pk} intervenes between these scenes."
 
     issue = _find_issue_between_scenes(session, backup_id, s1, s2)
     curator_split = _is_curator_split(issue)
@@ -3370,7 +3266,6 @@ def get_scene_merge_neighbors(
         prev_info = {
             "exists": prev_scene is not None,
             "scene_pk": prev_scene.pk if prev_scene else None,
-            "scene_key": prev_scene.scene_key if prev_scene else None,
             "custom_name": prev_scene.custom_name if prev_scene else None,
             "can_merge": False,
             "disabled_reason": "First scene in channel" if prev_scene is None else None,
@@ -3385,7 +3280,6 @@ def get_scene_merge_neighbors(
         next_info = {
             "exists": next_scene is not None,
             "scene_pk": next_scene.pk if next_scene else None,
-            "scene_key": next_scene.scene_key if next_scene else None,
             "custom_name": next_scene.custom_name if next_scene else None,
             "can_merge": False,
             "disabled_reason": "Last scene in channel" if next_scene is None else None,
@@ -3400,7 +3294,6 @@ def get_scene_merge_neighbors(
         return {
             "status": "success",
             "scene_pk": scene.pk,
-            "scene_key": scene.scene_key,
             "kind": scene.kind,
             "prev": prev_info,
             "next": next_info,
@@ -3480,7 +3373,6 @@ def merge_adjacent_scene(
                     "Merging them will combine the scenes and mark the issue as merged. Please confirm to proceed."
                 ),
                 "direction": direction,
-                "target_scene_key": (s1.scene_key if direction == "prev" else s2.scene_key),
                 "target_pk": (s1.pk if direction == "prev" else s2.pk),
                 "issue_id": issue.pk if issue else None,
             }
@@ -3490,8 +3382,8 @@ def merge_adjacent_scene(
         s2_start_excerpt = s2.start_excerpt
         s1_participants = list(s1.participants)
         s2_participants = list(s2.participants)
-        s1_key = s1.scene_key
-        s2_key = s2.scene_key
+        s1_pk = s1.pk
+        s2_pk = s2.pk
         s1_name = s1.custom_name
         s2_name = s2.custom_name
 
@@ -3524,7 +3416,7 @@ def merge_adjacent_scene(
             merged_s1.custom_name = s2_name
 
         # Handle scene issue: update existing or create resolved one
-        resolved_note = note.strip() if note and note.strip() else f"Merged {s1_key} and {s2_key} by curator"
+        resolved_note = note.strip() if note and note.strip() else f"Merged Scene #{s1_pk} and #{s2_pk} by curator"
         now_utc = datetime.now(timezone.utc)
 
         if issue:
@@ -3562,32 +3454,237 @@ def merge_adjacent_scene(
         if merged_s1.event_pk:
             ev = session.query(EventModel).filter(EventModel.pk == merged_s1.event_pk).first()
             if ev and ev.character_movements:
-                custom_by_key = {sc.scene_key: sc.custom_name for sc in ev.scenes}
-                custom_by_chan = {sc.channel.discord_id: sc.custom_name for sc in ev.scenes if sc.channel and sc.custom_name}
-                updated_moves = {}
-                for cid, hops in (ev.character_movements or {}).items():
-                    hop_list = []
-                    for h in hops:
-                        h_copy = dict(h)
-                        s_id = h_copy.get("scene_key") or h_copy.get("scene_id")
-                        ch_id = h_copy.get("channel_id")
-                        if s_id and s_id in custom_by_key:
-                            h_copy["custom_name"] = custom_by_key[s_id]
-                        elif ch_id and ch_id in custom_by_chan:
-                            h_copy["custom_name"] = custom_by_chan[ch_id]
-                        hop_list.append(h_copy)
-                    updated_moves[cid] = hop_list
-                ev.character_movements = updated_moves
+                ev.character_movements = sync_event_character_movements(list(ev.scenes), ev.character_movements)
                 session.flush()
 
         return {
             "status": "success",
             "merged_scene": {
+                "id": str(merged_s1.pk),
                 "pk": merged_s1.pk,
-                "scene_key": merged_s1.scene_key,
+                "scene_pk": merged_s1.pk,
                 "custom_name": merged_s1.custom_name,
                 "kind": merged_s1.kind,
             },
-            "deleted_scene_key": s2_key,
+            "deleted_scene_pk": s2_pk,
         }
+
+
+# --- MAINTENANCE & MANUAL CURATION CLEANUP ---
+
+
+def _clear_scene_cache_safe(backup_id: str) -> None:
+    try:
+        from models import SceneManager
+        SceneManager.clear_cache(backup_id)
+    except Exception:
+        pass
+
+
+def _is_manual_scene_issue(issue: SceneIssueModel) -> bool:
+    return (
+        issue.kind == "manual"
+        or issue.reason in (IssueReason.MANUAL.value, "manual_split")
+    )
+
+
+def _manual_scene_issue_filter():
+    return or_(
+        SceneIssueModel.kind == "manual",
+        SceneIssueModel.reason.in_((IssueReason.MANUAL.value, "manual_split")),
+    )
+
+
+def _find_flagged_message_by_identifier(
+    session,
+    backup_id: str,
+    message_id: Union[int, str],
+) -> Optional[FlaggedMessageModel]:
+    """Resolves a FlaggedMessageModel by Discord message_id first, falling back to pk (< 10^12)."""
+    msg_str = str(message_id or "").strip()
+    if not msg_str:
+        return None
+    flagged = (
+        session.query(FlaggedMessageModel)
+        .filter(
+            FlaggedMessageModel.backup_id == str(backup_id),
+            FlaggedMessageModel.message_id == msg_str,
+        )
+        .first()
+    )
+    if flagged is None and msg_str.isdigit() and int(msg_str) < 10**12:
+        flagged = (
+            session.query(FlaggedMessageModel)
+            .filter(
+                FlaggedMessageModel.backup_id == str(backup_id),
+                FlaggedMessageModel.pk == int(msg_str),
+            )
+            .first()
+        )
+    return flagged
+
+
+def delete_manual_scene_issue(
+    backup_id: str,
+    issue_id: int,
+    base_path: str,
+) -> Dict[str, Any]:
+    """Deletes a single unresolved manual SceneIssueModel row; rejects auto-detected or resolved issues."""
+    if isinstance(issue_id, bool) or not str(issue_id).strip().isdigit():
+        raise exc.ValidationError(f"Invalid issue_id '{issue_id}'.")
+
+    require_db(base_path, backup_id=backup_id)
+    init_db(engine_or_backup_id=backup_id, backup_path=base_path)
+    try:
+        with db_session(backup_id=backup_id, backup_path=base_path) as session:
+            issue = (
+                session.query(SceneIssueModel)
+                .filter(
+                    SceneIssueModel.backup_id == str(backup_id),
+                    SceneIssueModel.pk == int(issue_id),
+                )
+                .first()
+            )
+            if not issue:
+                raise exc.NotFoundError(f"Scene issue #{issue_id} not found.")
+            if not _is_manual_scene_issue(issue):
+                raise exc.ValidationError(
+                    f"Scene issue #{issue_id} is auto-detected and cannot be deleted."
+                )
+            if issue.resolved_at is not None:
+                raise exc.ValidationError(
+                    f"Scene issue #{issue_id} is already resolved and cannot be deleted. Reopen it first."
+                )
+
+            meta = {
+                "deleted": True,
+                "issue_id": int(issue.pk),
+                "kind": issue.kind,
+                "reason": issue.reason,
+                "scene_pk": issue.scene_pk,
+                "next_scene_pk": issue.next_scene_pk,
+                "candidate_message_id": issue.candidate_message_id,
+            }
+            session.delete(issue)
+            session.flush()
+
+        _clear_scene_cache_safe(backup_id)
+        return meta
+    except exc.BackupError:
+        raise
+    except Exception as e:
+        raise exc.CurationError(f"Failed to delete manual scene issue #{issue_id}: {e}") from e
+
+
+def delete_manual_flagged_message(
+    backup_id: str,
+    message_id: Union[int, str],
+    base_path: str,
+) -> Dict[str, Any]:
+    """Deletes a single unresolved manual FlaggedMessageModel row; rejects auto-detected or resolved items."""
+    msg_str = str(message_id or "").strip()
+    if not msg_str:
+        raise exc.ValidationError("Message ID is required.")
+
+    require_db(base_path, backup_id=backup_id)
+    init_db(engine_or_backup_id=backup_id, backup_path=base_path)
+    try:
+        with db_session(backup_id=backup_id, backup_path=base_path) as session:
+            flagged = _find_flagged_message_by_identifier(session, str(backup_id), msg_str)
+            if not flagged:
+                raise exc.NotFoundError(f"Flagged message #{message_id} not found.")
+            if flagged.kind != FlaggedKind.MANUAL.value:
+                raise exc.ValidationError(
+                    f"Flagged message #{flagged.message_id} is auto-detected and cannot be deleted."
+                )
+            if flagged.resolved_at is not None:
+                raise exc.ValidationError(
+                    f"Flagged message #{flagged.message_id} is already resolved and cannot be deleted. Reopen it first."
+                )
+
+            meta = {
+                "deleted": True,
+                "id": int(flagged.pk),
+                "pk": int(flagged.pk),
+                "message_id": str(flagged.message_id),
+                "kind": flagged.kind,
+                "channel_pk": flagged.channel_pk,
+            }
+            session.delete(flagged)
+            session.flush()
+            export_curation_snapshots(session, str(backup_id), backup_path=base_path)
+
+        _clear_scene_cache_safe(backup_id)
+        return meta
+    except exc.BackupError:
+        raise
+    except Exception as e:
+        raise exc.CurationError(f"Failed to delete manual flagged message #{message_id}: {e}") from e
+
+
+def clear_unresolved_manual_scene_issues(backup_id: str, base_path: str) -> Dict[str, Any]:
+    """Bulk-deletes all unresolved manual SceneIssueModel rows for a backup."""
+    require_db(base_path, backup_id=backup_id)
+    init_db(engine_or_backup_id=backup_id, backup_path=base_path)
+    try:
+        with db_session(backup_id=backup_id, backup_path=base_path) as session:
+            backup = (
+                session.query(BackupModel)
+                .filter(BackupModel.backup_id == str(backup_id))
+                .first()
+            )
+            if not backup:
+                raise exc.NotFoundError(f"Backup '{backup_id}' not found.")
+
+            deleted_count = (
+                session.query(SceneIssueModel)
+                .filter(
+                    SceneIssueModel.backup_id == str(backup_id),
+                    _manual_scene_issue_filter(),
+                    SceneIssueModel.resolved_at.is_(None),
+                )
+                .delete(synchronize_session=False)
+            )
+            session.flush()
+
+        _clear_scene_cache_safe(backup_id)
+        return {"deleted": int(deleted_count or 0)}
+    except exc.BackupError:
+        raise
+    except Exception as e:
+        raise exc.CurationError(f"Failed to clear unresolved manual scene issues: {e}") from e
+
+
+def clear_unresolved_manual_flagged_messages(backup_id: str, base_path: str) -> Dict[str, Any]:
+    """Bulk-deletes all unresolved manual FlaggedMessageModel rows for a backup."""
+    require_db(base_path, backup_id=backup_id)
+    init_db(engine_or_backup_id=backup_id, backup_path=base_path)
+    try:
+        with db_session(backup_id=backup_id, backup_path=base_path) as session:
+            backup = (
+                session.query(BackupModel)
+                .filter(BackupModel.backup_id == str(backup_id))
+                .first()
+            )
+            if not backup:
+                raise exc.NotFoundError(f"Backup '{backup_id}' not found.")
+
+            deleted_count = (
+                session.query(FlaggedMessageModel)
+                .filter(
+                    FlaggedMessageModel.backup_id == str(backup_id),
+                    FlaggedMessageModel.kind == FlaggedKind.MANUAL.value,
+                    FlaggedMessageModel.resolved_at.is_(None),
+                )
+                .delete(synchronize_session=False)
+            )
+            session.flush()
+            export_curation_snapshots(session, str(backup_id), backup_path=base_path)
+
+        _clear_scene_cache_safe(backup_id)
+        return {"deleted": int(deleted_count or 0)}
+    except exc.BackupError:
+        raise
+    except Exception as e:
+        raise exc.CurationError(f"Failed to clear unresolved manual flagged messages: {e}") from e
 

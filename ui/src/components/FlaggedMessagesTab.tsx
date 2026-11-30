@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { CheckCircle, Loader2, Plus } from 'lucide-react';
+import { CheckCircle, Loader2, Plus, Trash2 } from 'lucide-react';
 import { api, getErrorMessage } from '../api';
 import { PromoteMessageModal } from './curation/PromoteMessageModal';
 import { AddFlaggedMessageModal } from './curation/AddFlaggedMessageModal';
@@ -8,7 +8,7 @@ import { FlaggedMessagesFilters } from './curation/FlaggedMessagesFilters';
 import { BackupStatusGuard } from './layout/BackupStatusGuard';
 import { ListPageLayout } from './layout/ListPageLayout';
 import { useBackupStatusGuard } from '../hooks/useBackupStatusGuard';
-import { Button, Pagination } from './ui';
+import { Button, Modal, Pagination } from './ui';
 import type { BackupInfo, Character, FlaggedMessage, FlaggedMessagesResponse, FlaggedResolution } from '../types';
 import { getRoleLevel, ROLE_LEVELS } from '../utils/rbac';
 
@@ -57,6 +57,9 @@ export const FlaggedMessagesTab = ({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [deletingMsg, setDeletingMsg] = useState<FlaggedMessage | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const handlePageChange = (nextPage: number) => {
@@ -174,6 +177,38 @@ export const FlaggedMessagesTab = ({
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deletingMsg) return;
+    const targetMsgId = deletingMsg.message_id;
+    setDeletingId(targetMsgId);
+    setDeleteError(null);
+    try {
+      await api.deleteManualFlaggedMessage(backupId, targetMsgId);
+      setData(prev => ({
+        ...prev,
+        messages: prev.messages.filter(m => m.message_id !== targetMsgId),
+        total_items: Math.max(0, prev.total_items - 1),
+      }));
+      setStatusCounts(prev => ({
+        ...prev,
+        unresolved: Math.max(0, prev.unresolved - 1),
+        all: Math.max(0, prev.all - 1),
+      }));
+      setDeletingMsg(null);
+      if (data.messages.length === 1 && page > 1) {
+        setPage(page - 1);
+      } else {
+        fetchMessages();
+      }
+      if (onRefreshSummary) onRefreshSummary();
+    } catch (err) {
+      console.error('Failed to delete manual flagged message:', err);
+      setDeleteError(getErrorMessage(err, 'Failed to delete manual flagged message.'));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   if (!canCurate) {
     return (
       <div className="banner-danger" role="alert">
@@ -278,6 +313,79 @@ export const FlaggedMessagesTab = ({
               }}
             />
           )}
+
+          {deletingMsg && (
+            <Modal
+              isOpen={true}
+              onClose={() => {
+                if (!deletingId) {
+                  setDeletingMsg(null);
+                  setDeleteError(null);
+                }
+              }}
+              title={
+                <div className="flex-row items-center gap-xs">
+                  <Trash2 size={18} className="text-danger" />
+                  <span>Delete Manual Flagged Message</span>
+                </div>
+              }
+              size="md"
+              footer={
+                <div className="flex-row justify-end gap-xs w-full">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setDeletingMsg(null);
+                      setDeleteError(null);
+                    }}
+                    disabled={deletingId !== null}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={handleConfirmDelete}
+                    loading={deletingId === deletingMsg.message_id}
+                    disabled={deletingId !== null}
+                    icon={<Trash2 size={14} />}
+                  >
+                    Delete Flagged Message
+                  </Button>
+                </div>
+              }
+            >
+              <div className="flex-col gap-md">
+                {deleteError && (
+                  <div className="banner-danger mb-0">
+                    <span className="text-md">{deleteError}</span>
+                  </div>
+                )}
+                <p className="text-md text-primary m-0" style={{ lineHeight: 1.5 }}>
+                  Permanently remove manual flagged message{' '}
+                  <code>#{deletingMsg.message_id}</code>
+                  {deletingMsg.channel_name ? ` in #${deletingMsg.channel_name}` : ''} from the
+                  review queue?
+                </p>
+                {deletingMsg.content && (
+                  <div
+                    className="text-secondary text-sm p-sm border-radius-sm"
+                    style={{
+                      fontStyle: 'italic',
+                      background: 'var(--bg-tertiary)',
+                      border: '1px solid var(--border-color)',
+                      maxHeight: '140px',
+                      overflowY: 'auto',
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    {deletingMsg.content}
+                  </div>
+                )}
+              </div>
+            </Modal>
+          )}
         </>
       }
     >
@@ -313,10 +421,18 @@ export const FlaggedMessagesTab = ({
               message={msg}
               isResolving={resolvingId === msg.message_id}
               isReopening={reopeningId === msg.message_id}
+              isDeleting={deletingId === msg.message_id}
+              canDelete={canCurate}
               mutationDisabled={!statusGuard.canMutate}
               onPromote={m => { if (statusGuard.canMutate) setPromotingMsg(m); }}
               onResolve={(m, res) => { if (statusGuard.canMutate) handleResolve(m, res); }}
               onReopen={id => { if (statusGuard.canMutate) handleReopen(id); }}
+              onDelete={m => {
+                if (statusGuard.canMutate) {
+                  setDeleteError(null);
+                  setDeletingMsg(m);
+                }
+              }}
             />
           ))}
         </div>

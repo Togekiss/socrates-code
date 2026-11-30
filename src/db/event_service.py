@@ -2,7 +2,7 @@ import os
 from datetime import datetime, timezone
 import math
 from typing import Any, Dict, List, Optional, Set, Tuple
-from sqlalchemy import BigInteger, cast, func, or_
+from sqlalchemy import BigInteger, and_, cast, func, or_
 from sqlalchemy.orm import selectinload, joinedload
 
 from db.session import db_session, require_db, init_db, skeleton_db_session, has_skeleton_db
@@ -27,6 +27,9 @@ from db.scene_service import (
     snowflake_int,
     resolve_effective_skeleton,
     load_channel_skeletons,
+    backup_allows_local_json,
+    resolve_channel_json_candidate,
+    is_unlinked_issue_compatible_with_kind,
 )
 from find_character_scenes import EXCERPT_MAX_LEN
 from index_events import compute_event_movements, _smooth_runs
@@ -62,16 +65,17 @@ def _recompute_cluster_metadata(
     ev_key = f"ev-{ev_idx}"
     cl["id"] = ev_key
 
-    custom_name_by_scene_key: Dict[str, Optional[str]] = {}
+    custom_name_by_seg_id: Dict[str, Optional[str]] = {}
     custom_name_by_channel_id: Dict[str, Optional[str]] = {}
-    old_key_to_new_key: Dict[str, str] = {}
+    old_id_to_new_id: Dict[str, str] = {}
     for s_idx, s in enumerate(scenes, start=1):
-        old_key = str(s.get("scene_key") or s.get("id") or "")
-        s_key = f"{ev_key}-{s_idx}"
-        if old_key:
-            old_key_to_new_key[old_key] = s_key
-        s["id"] = s_key
-        s["scene_key"] = s_key
+        old_id = str(s.get("id") or s.get("pk") or s.get("scene_pk") or "")
+        s.pop("scene_key", None)
+        s_pk = s.get("pk") or s.get("scene_pk")
+        new_id = str(s_pk) if s_pk is not None else f"{ev_key}-{s_idx}"
+        if old_id:
+            old_id_to_new_id[old_id] = new_id
+        s["id"] = new_id
         s["index"] = s_idx
         chan_id = str(s.get("channelId") or s.get("channel", {}).get("id", ""))
         start_mid = str(s.get("start", {}).get("id", ""))
@@ -82,7 +86,7 @@ def _recompute_cluster_metadata(
             or s.get("custom_name")
         )
         s["custom_name"] = c_name
-        custom_name_by_scene_key[s_key] = c_name
+        custom_name_by_seg_id[new_id] = c_name
         if chan_id and c_name:
             custom_name_by_channel_id[chan_id] = c_name
 
@@ -116,14 +120,14 @@ def _recompute_cluster_metadata(
 
     for cid_str, hops in movements.items():
         for hop in hops:
-            raw_s_id = str(hop.get("scene_id") or hop.get("scene_key") or "")
-            s_id = old_key_to_new_key.get(raw_s_id, raw_s_id)
+            hop.pop("scene_key", None)
+            raw_s_id = str(hop.get("scene_pk") or hop.get("scene_id") or "")
+            s_id = old_id_to_new_id.get(raw_s_id, raw_s_id)
             if s_id:
                 hop["scene_id"] = s_id
-                hop["scene_key"] = s_id
             ch_id = str(hop.get("channel_id") or "")
-            if s_id and s_id in custom_name_by_scene_key:
-                hop["custom_name"] = custom_name_by_scene_key[s_id]
+            if s_id and s_id in custom_name_by_seg_id:
+                hop["custom_name"] = custom_name_by_seg_id[s_id]
             elif ch_id and ch_id in custom_name_by_channel_id:
                 hop["custom_name"] = custom_name_by_channel_id[ch_id]
 
@@ -247,6 +251,79 @@ def _reconcile_curated_clusters(
     return final_clusters
 
 
+def sync_event_character_movements(
+    scenes: List[SceneModel],
+    raw_movements: Optional[Dict[str, Any]],
+    *,
+    temp_id_to_pk: Optional[Dict[str, int]] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Resolves scene_pk / scene_id / custom_name on EventModel.character_movements hops."""
+    if not isinstance(raw_movements, dict) or not raw_movements:
+        return {}
+
+    custom_by_pk = {sc.pk: sc.custom_name for sc in scenes}
+    scenes_by_chan_did: Dict[str, List[SceneModel]] = {}
+    text_pk_by_chan_did: Dict[str, int] = {}
+    custom_by_chan_did: Dict[str, Optional[str]] = {}
+    for sc in scenes:
+        c_did = sc.channel.discord_id if sc.channel else ""
+        if not c_did:
+            continue
+        scenes_by_chan_did.setdefault(c_did, []).append(sc)
+        if not sc.channel or sc.channel.type != "GuildPublicThread":
+            text_pk_by_chan_did.setdefault(c_did, sc.pk)
+        if sc.custom_name:
+            custom_by_chan_did[c_did] = sc.custom_name
+
+    updated: Dict[str, List[Dict[str, Any]]] = {}
+    for cid_str, hops in raw_movements.items():
+        if not isinstance(hops, list):
+            continue
+        hop_list: List[Dict[str, Any]] = []
+        for hop in hops:
+            if not isinstance(hop, dict):
+                continue
+            h_copy = dict(hop)
+            h_copy.pop("scene_key", None)
+            ch_id = str(h_copy.get("channel_id") or "")
+            raw_pk = h_copy.get("scene_pk")
+            raw_sid = str(h_copy.get("scene_id") or "")
+            resolved_pk: Optional[int] = None
+
+            if temp_id_to_pk and raw_sid in temp_id_to_pk:
+                resolved_pk = temp_id_to_pk[raw_sid]
+            elif raw_pk is not None and str(raw_pk).isdigit() and int(raw_pk) in custom_by_pk:
+                resolved_pk = int(raw_pk)
+            elif raw_sid.isdigit() and int(raw_sid) in custom_by_pk:
+                resolved_pk = int(raw_sid)
+            elif ch_id in scenes_by_chan_did:
+                cands = scenes_by_chan_did[ch_id]
+                f_sf = snowflake_int(h_copy.get("first_message_id"))
+                matched_sc = None
+                if f_sf > 0:
+                    for sc in cands:
+                        if snowflake_int(sc.start_message_id) <= f_sf <= snowflake_int(sc.end_message_id):
+                            matched_sc = sc
+                            break
+                if matched_sc is not None:
+                    resolved_pk = matched_sc.pk
+                elif ch_id in text_pk_by_chan_did:
+                    resolved_pk = text_pk_by_chan_did[ch_id]
+                else:
+                    resolved_pk = cands[0].pk
+
+            if resolved_pk is not None:
+                h_copy["scene_pk"] = int(resolved_pk)
+                h_copy["scene_id"] = str(resolved_pk)
+                if resolved_pk in custom_by_pk:
+                    h_copy["custom_name"] = custom_by_pk[resolved_pk]
+            elif ch_id in custom_by_chan_did:
+                h_copy["custom_name"] = custom_by_chan_did[ch_id]
+            hop_list.append(h_copy)
+        updated[str(cid_str)] = hop_list
+    return updated
+
+
 def _save_indexed_events_in_session(
     session,
     backup_id: str,
@@ -325,15 +402,25 @@ def _save_indexed_events_in_session(
         .filter(
             SceneIssueModel.backup_id == str(backup_id),
             SceneIssueModel.resolved_at.isnot(None),
-            SceneIssueModel.scene_pk.in_(event_scene_pks_subquery),
+            or_(
+                SceneIssueModel.scene_pk.in_(event_scene_pks_subquery),
+                SceneIssueModel.next_scene_pk.in_(event_scene_pks_subquery),
+                and_(
+                    SceneIssueModel.scene_pk.is_(None),
+                    SceneIssueModel.next_scene_pk.is_(None),
+                ),
+            ),
         )
         .all()
     )
+    prev_event_issue_pks: Set[int] = set()
     resolved_issues_by_chan: Dict[int, List[SceneIssueModel]] = {}
     for r_iss in resolved_event_issues:
-        c_pk = event_scene_pk_to_chan_pk.get(r_iss.scene_pk) if r_iss.scene_pk else None
-        if c_pk is not None:
-            resolved_issues_by_chan.setdefault(c_pk, []).append(r_iss)
+        if r_iss.scene_pk is not None:
+            prev_event_issue_pks.add(r_iss.pk)
+            c_pk = event_scene_pk_to_chan_pk.get(r_iss.scene_pk)
+            if c_pk is not None:
+                resolved_issues_by_chan.setdefault(c_pk, []).append(r_iss)
         r_iss.scene_pk = None
         r_iss.next_scene_pk = None
 
@@ -392,6 +479,7 @@ def _save_indexed_events_in_session(
         str(iss.candidate_message_id): iss
         for iss in resolved_event_issues
         if iss.candidate_message_id
+        and is_unlinked_issue_compatible_with_kind(iss, SceneKind.EVENT.value)
     }
 
     # 5. Insert EventModel, SceneModel, and SceneParticipantModel rows
@@ -410,10 +498,13 @@ def _save_indexed_events_in_session(
             end_at=end_dt,
             message_count=int(cl.get("message_count", 0)),
             is_curated=bool(cl.get("is_curated", False)),
-            character_movements=cl.get("character_movements", {}),
+            character_movements={},
         )
         session.add(ev_model)
         session.flush()
+
+        ev_created_scenes: List[SceneModel] = []
+        temp_id_to_pk: Dict[str, int] = {}
 
         for s in cl.get("scenes", []):
             chan_discord_id = str(s.get("channelId") or s.get("channel", {}).get("id", ""))
@@ -455,7 +546,6 @@ def _save_indexed_events_in_session(
 
             scene_model = SceneModel(
                 backup_id=str(backup_id),
-                scene_key=str(s.get("scene_key") or s.get("id")),
                 channel_pk=chan_model.pk,
                 category_pk=category_pk,
                 event_pk=ev_model.pk,
@@ -476,6 +566,9 @@ def _save_indexed_events_in_session(
             )
             session.add(scene_model)
             session.flush()
+            ev_created_scenes.append(scene_model)
+            if s.get("id"):
+                temp_id_to_pk[str(s["id"])] = scene_model.pk
             channel_scenes_map.setdefault(chan_model.pk, []).append((scene_model, s))
 
             seen_char_pks = set()
@@ -512,6 +605,12 @@ def _save_indexed_events_in_session(
                                 character_pk=char_pk,
                                 position=pos,
                             ))
+
+        ev_model.character_movements = sync_event_character_movements(
+            ev_created_scenes,
+            cl.get("character_movements", {}),
+            temp_id_to_pk=temp_id_to_pk,
+        )
 
     session.flush()
 
@@ -589,8 +688,10 @@ def _save_indexed_events_in_session(
                     r_iss.next_scene_pk = None
                     applied_cand_ids.add(cand_id_str)
 
-    # Fallback re-linking for any resolved issues not explicitly matched by tags
+    # Fallback re-linking for any resolved event issues not explicitly matched by tags
     for r_iss in resolved_event_issues:
+        if r_iss.pk not in prev_event_issue_pks:
+            continue
         cand_mid = str(r_iss.candidate_message_id or "")
         if cand_mid in applied_cand_ids:
             continue
@@ -704,8 +805,7 @@ def _format_scene_entry(
         })
 
     entry: Dict[str, Any] = {
-        "id": s.scene_key,
-        "scene_key": s.scene_key,
+        "id": str(s.pk),
         "pk": s.pk,
         "scene_pk": s.pk,
         "type": "thread" if (s.channel and s.channel.type == "GuildPublicThread") else "channel",
@@ -754,16 +854,19 @@ def format_event_model(
 
     text_scenes: List[SceneModel] = []
     thread_scenes: List[SceneModel] = []
-    custom_name_by_scene_key: Dict[str, Optional[str]] = {}
+    custom_name_by_pk: Dict[int, Optional[str]] = {}
     custom_name_by_channel_id: Dict[str, Optional[str]] = {}
+    pk_by_channel_id: Dict[str, int] = {}
 
     for s in ev_scenes:
-        custom_name_by_scene_key[s.scene_key] = s.custom_name
+        custom_name_by_pk[s.pk] = s.custom_name
         if s.channel and s.custom_name:
             custom_name_by_channel_id[s.channel.discord_id] = s.custom_name
         if s.channel and s.channel.type == "GuildPublicThread":
             thread_scenes.append(s)
         else:
+            if s.channel:
+                pk_by_channel_id.setdefault(s.channel.discord_id, s.pk)
             text_scenes.append(s)
 
     # Group threads by parent channel_pk
@@ -799,7 +902,6 @@ def format_event_model(
             l_link = th_entries[-1]["end"]["link"]
             channels_formatted.append({
                 "id": f"{ev.event_key}-parent-{parent_chan.position}",
-                "scene_key": f"{ev.event_key}-parent-{parent_chan.position}",
                 "pk": first_th.pk,
                 "scene_pk": first_th.pk,
                 "type": "channel",
@@ -884,18 +986,26 @@ def format_event_model(
         clean_item["position"] = pos_idx
         participants_condensed.append(clean_item)
 
-    # Enrich character_movements with custom_name and first_link
+    # Enrich character_movements with scene_pk, custom_name and first_link
     raw_movements = ev.character_movements or {}
     formatted_movements: Dict[str, List[Dict[str, Any]]] = {}
     for cid_str, hops in raw_movements.items():
         enriched_hops = []
         for hop in hops:
-            s_id = hop.get("scene_id") or hop.get("scene_key") or ""
             ch_id = str(hop.get("channel_id") or "")
+            raw_pk = hop.get("scene_pk")
+            raw_sid = str(hop.get("scene_id") or "")
+            if raw_pk is not None and str(raw_pk).isdigit():
+                s_pk: Optional[int] = int(raw_pk)
+            elif raw_sid.isdigit():
+                s_pk = int(raw_sid)
+            else:
+                s_pk = pk_by_channel_id.get(ch_id)
+            s_id = str(s_pk) if s_pk is not None else raw_sid
             f_mid = str(hop.get("first_message_id") or "")
             c_name = (
-                custom_name_by_scene_key.get(s_id)
-                if s_id in custom_name_by_scene_key
+                custom_name_by_pk.get(s_pk)
+                if s_pk in custom_name_by_pk
                 else (custom_name_by_channel_id.get(ch_id) or hop.get("custom_name"))
             )
             f_link = (
@@ -904,8 +1014,8 @@ def format_event_model(
                 else (hop.get("first_link") or "")
             )
             enriched_hops.append({
+                "scene_pk": s_pk,
                 "scene_id": s_id,
-                "scene_key": s_id,
                 "channel_id": ch_id,
                 "channel_name": hop.get("channel_name", ""),
                 "custom_name": c_name,
@@ -1308,8 +1418,6 @@ def _update_event_metadata_in_session(
             matched_key = None
             if str(sc.pk) in norm_names:
                 matched_key = str(sc.pk)
-            elif sc.scene_key in norm_names:
-                matched_key = sc.scene_key
             elif sc.channel and str(sc.channel.discord_id) in norm_names:
                 matched_key = str(sc.channel.discord_id)
             elif sc.channel and sc.channel.name in norm_names:
@@ -1319,24 +1427,9 @@ def _update_event_metadata_in_session(
                 raw_val = norm_names[matched_key]
                 sc.custom_name = raw_val.strip() if isinstance(raw_val, str) and raw_val.strip() else None
 
-    # Sync custom_name into character_movements JSON
-    custom_by_key = {sc.scene_key: sc.custom_name for sc in ev.scenes}
-    custom_by_chan = {sc.channel.discord_id: sc.custom_name for sc in ev.scenes if sc.channel and sc.custom_name}
+    # Sync custom_name and scene_pk into character_movements JSON
     if ev.character_movements:
-        new_movements = {}
-        for cid_str, hops in ev.character_movements.items():
-            updated_hops = []
-            for hop in hops:
-                h_copy = dict(hop)
-                s_id = h_copy.get("scene_id") or h_copy.get("scene_key")
-                ch_id = str(h_copy.get("channel_id") or "")
-                if s_id in custom_by_key:
-                    h_copy["custom_name"] = custom_by_key[s_id]
-                elif ch_id in custom_by_chan:
-                    h_copy["custom_name"] = custom_by_chan[ch_id]
-                updated_hops.append(h_copy)
-            new_movements[str(cid_str)] = updated_hops
-        ev.character_movements = new_movements
+        ev.character_movements = sync_event_character_movements(list(ev.scenes), ev.character_movements)
 
     session.flush()
     backup = session.query(BackupModel).filter_by(backup_id=str(backup_id)).first()
@@ -1527,11 +1620,14 @@ def _merge_events_in_session(
                     start_message_id=str(s1_end_sf + 1),
                     end_message_id=str(max(0, s2_start_sf - 1)),
                 )
-            elif chan_model and chan_model.path and base_path:
-                fp = Path(base_path) / chan_model.path
-                if not fp.exists():
-                    fp = Path(base_path) / "Data" / chan_model.path
-                if fp.exists():
+            elif (
+                chan_model
+                and chan_model.path
+                and base_path
+                and backup_allows_local_json(backup_id, base_path, session=session)
+            ):
+                fp = resolve_channel_json_candidate(base_path, chan_model.path)
+                if fp is not None:
                     channel_data = t.load_from_json(fp.as_posix())
                     for m in channel_data.get("messages", []):
                         m_sf = snowflake_int(m.get("id"))
@@ -1646,7 +1742,7 @@ def _merge_events_in_session(
 
             ch_scenes = [merged_s1] + ch_scenes[2:]
 
-    # Fetch surviving scenes and renumber
+    # Fetch surviving scenes
     surviving_scenes = (
         session.query(SceneModel)
         .options(joinedload(SceneModel.channel))
@@ -1655,16 +1751,8 @@ def _merge_events_in_session(
         .all()
     )
 
-    for sc in surviving_scenes:
-        sc.scene_key = f"tmp-ev-{sc.pk}"
-    session.flush()
-
-    for idx, sc in enumerate(surviving_scenes, start=1):
-        sc.scene_key = f"{primary_event.event_key}-{idx}"
-    session.flush()
-
-    scene_key_by_chan_id = {
-        sc.channel.discord_id: sc.scene_key
+    scene_pk_by_chan_id = {
+        sc.channel.discord_id: sc.pk
         for sc in surviving_scenes
         if sc.channel and sc.channel.type != "GuildPublicThread"
     }
@@ -1682,9 +1770,10 @@ def _merge_events_in_session(
         for h in hops:
             ch_id = str(h.get("channel_id") or "")
             h_copy = dict(h)
-            if ch_id in scene_key_by_chan_id:
-                h_copy["scene_id"] = scene_key_by_chan_id[ch_id]
-                h_copy["scene_key"] = scene_key_by_chan_id[ch_id]
+            h_copy.pop("scene_key", None)
+            if ch_id in scene_pk_by_chan_id:
+                h_copy["scene_pk"] = scene_pk_by_chan_id[ch_id]
+                h_copy["scene_id"] = str(scene_pk_by_chan_id[ch_id])
             if ch_id in custom_name_by_chan_id:
                 h_copy["custom_name"] = custom_name_by_chan_id[ch_id]
             h_copy["_first_dt"] = _parse_dt(h_copy.get("first_at")) or datetime.min.replace(tzinfo=timezone.utc)
@@ -1813,8 +1902,7 @@ def _split_event_in_session(
     extracted_scenes: List[SceneModel] = []
     for sc in all_scenes:
         if (
-            sc.scene_key in target_set
-            or str(sc.pk) in target_set
+            str(sc.pk) in target_set
             or (sc.channel and sc.channel.discord_id in target_set)
             or (sc.channel and sc.channel.name in target_set)
         ):
@@ -1844,9 +1932,9 @@ def _split_event_in_session(
             max_num = max(max_num, int(k[3:]))
     new_event_key = f"ev-{max_num + 1}"
 
-    extracted_old_keys = {sc.scene_key for sc in extracted_scenes}
+    extracted_pks = {sc.pk for sc in extracted_scenes}
     extracted_chan_ids = {sc.channel.discord_id for sc in extracted_scenes if sc.channel}
-    remaining_old_keys = {sc.scene_key for sc in remaining_scenes}
+    remaining_pks = {sc.pk for sc in remaining_scenes}
     remaining_chan_ids = {sc.channel.discord_id for sc in remaining_scenes if sc.channel}
 
     new_ev = EventModel(
@@ -1869,29 +1957,19 @@ def _split_event_in_session(
     ev.is_curated = True
     session.flush()
 
-    # Renumber scene keys in both events
     remaining_scenes.sort(key=lambda s: (s.start_at or datetime.min.replace(tzinfo=timezone.utc), s.pk))
     extracted_scenes.sort(key=lambda s: (s.start_at or datetime.min.replace(tzinfo=timezone.utc), s.pk))
 
-    old_to_new_rem: Dict[str, str] = {}
-    old_to_new_ext: Dict[str, str] = {}
-
-    for sc in remaining_scenes + extracted_scenes:
-        sc.scene_key = f"tmp-split-{sc.pk}"
-    session.flush()
-
-    for idx, sc in enumerate(remaining_scenes, start=1):
-        nk = f"{ev.event_key}-{idx}"
-        if sc.channel:
-            old_to_new_rem[sc.channel.discord_id] = nk
-        sc.scene_key = nk
-
-    for idx, sc in enumerate(extracted_scenes, start=1):
-        nk = f"{new_ev.event_key}-{idx}"
-        if sc.channel:
-            old_to_new_ext[sc.channel.discord_id] = nk
-        sc.scene_key = nk
-    session.flush()
+    pk_by_chan_rem = {
+        sc.channel.discord_id: sc.pk
+        for sc in remaining_scenes
+        if sc.channel and sc.channel.type != "GuildPublicThread"
+    }
+    pk_by_chan_ext = {
+        sc.channel.discord_id: sc.pk
+        for sc in extracted_scenes
+        if sc.channel and sc.channel.type != "GuildPublicThread"
+    }
 
     # Partition character_movements between original and new event
     orig_movements: Dict[str, List[Dict[str, Any]]] = {}
@@ -1901,19 +1979,25 @@ def _split_event_in_session(
         rem_hops = []
         ext_hops = []
         for hop in hops:
-            s_id = hop.get("scene_id") or hop.get("scene_key")
+            raw_pk = hop.get("scene_pk")
+            raw_sid = str(hop.get("scene_id") or "")
+            s_pk = int(raw_pk) if raw_pk is not None and str(raw_pk).isdigit() else (int(raw_sid) if raw_sid.isdigit() else None)
             ch_id = str(hop.get("channel_id") or "")
-            if s_id in extracted_old_keys or (s_id not in remaining_old_keys and ch_id in extracted_chan_ids):
+            if s_pk in extracted_pks or (s_pk not in remaining_pks and ch_id in extracted_chan_ids):
                 h_copy = dict(hop)
-                if ch_id in old_to_new_ext:
-                    h_copy["scene_id"] = old_to_new_ext[ch_id]
-                    h_copy["scene_key"] = old_to_new_ext[ch_id]
+                h_copy.pop("scene_key", None)
+                target_pk = s_pk if s_pk in extracted_pks else pk_by_chan_ext.get(ch_id)
+                if target_pk is not None:
+                    h_copy["scene_pk"] = int(target_pk)
+                    h_copy["scene_id"] = str(target_pk)
                 ext_hops.append(h_copy)
-            elif s_id in remaining_old_keys or ch_id in remaining_chan_ids:
+            elif s_pk in remaining_pks or ch_id in remaining_chan_ids:
                 h_copy = dict(hop)
-                if ch_id in old_to_new_rem:
-                    h_copy["scene_id"] = old_to_new_rem[ch_id]
-                    h_copy["scene_key"] = old_to_new_rem[ch_id]
+                h_copy.pop("scene_key", None)
+                target_pk = s_pk if s_pk in remaining_pks else pk_by_chan_rem.get(ch_id)
+                if target_pk is not None:
+                    h_copy["scene_pk"] = int(target_pk)
+                    h_copy["scene_id"] = str(target_pk)
                 rem_hops.append(h_copy)
 
         if rem_hops:

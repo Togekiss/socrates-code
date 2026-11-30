@@ -243,7 +243,6 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
             now = datetime.datetime.now(datetime.timezone.utc)
             scene = SceneModel(
                 backup_id=backup.backup_id,
-                scene_key="1-1-1",
                 category_pk=channel.pk,
                 channel_pk=channel.pk,
                 status=SceneStatus.OPEN,
@@ -273,7 +272,7 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
             session.add(flagged)
             session.commit()
 
-            loaded_scene = session.query(SceneModel).filter_by(scene_key="1-1-1").first()
+            loaded_scene = session.query(SceneModel).filter_by(channel_pk=channel.pk, start_message_id="111").first()
             self.assertIsNotNone(loaded_scene)
             self.assertEqual(loaded_scene.start_message_id, "111")
             self.assertEqual(loaded_scene.message_count, 10)
@@ -301,9 +300,9 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
 
     def test_schema_version_tracking(self):
         """Verifies that schema_version table correctly tracks CURRENT_SCHEMA_VERSION."""
-        self.assertEqual(CURRENT_SCHEMA_VERSION, 7)
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 8)
         current_ver = get_db_schema_version(self.engine)
-        self.assertEqual(current_ver, 7)
+        self.assertEqual(current_ver, 8)
 
         with self.Session() as session:
             record = session.query(SchemaVersionModel).filter_by(version=CURRENT_SCHEMA_VERSION).first()
@@ -376,7 +375,6 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
 
             scene = SceneModel(
                 backup_id=backup.backup_id,
-                scene_key="6-1-ev1",
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 kind=SceneKind.EVENT.value,
@@ -1920,6 +1918,482 @@ class TestSkeletonModelsAndSession(unittest.TestCase):
                 self.assertFalse(has_skeleton_db(backup_path=b_dir.as_posix()))
             finally:
                 close_all_engines()
+
+
+class TestPhase1SchemaV8ConfigAndSerializers(unittest.TestCase):
+    """Covers Schema v8 columns/indexes, StorageMode.OFFLINE, config mutual exclusion, and serializer flags."""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine)
+
+    def tearDown(self):
+        close_all_engines()
+        self.engine.dispose()
+
+    def test_schema_v8_columns_and_indexes(self):
+        self.assertEqual(StorageMode.OFFLINE.value, "offline")
+        self.assertEqual(CURRENT_SCHEMA_VERSION, 8)
+
+        inspector = inspect(self.engine)
+        backup_cols = {c["name"]: c for c in inspector.get_columns("backups")}
+        self.assertIn("active_sync_mode", backup_cols)
+
+        chan_cols = {c["name"]: c for c in inspector.get_columns("channels")}
+        self.assertIn("indexed_kind", chan_cols)
+        self.assertIn("is_excluded_move", chan_cols)
+
+        scene_cols = {c["name"]: c for c in inspector.get_columns("scenes")}
+        self.assertNotIn("scene_key", scene_cols)
+        scene_uniques = {uc["name"] for uc in inspector.get_unique_constraints("scenes")}
+        self.assertNotIn("uq_backup_scene_key", scene_uniques)
+
+        scene_indexes = {idx["name"]: idx for idx in inspector.get_indexes("scenes")}
+        self.assertIn("ix_scenes_channel_start_msg", scene_indexes)
+        self.assertEqual(scene_indexes["ix_scenes_channel_start_msg"]["column_names"], ["channel_pk", "start_message_id"])
+
+    def test_storage_mode_offline_and_admin_config_mutual_exclusion(self):
+        from pydantic import ValidationError
+        from models.config_schemas import AdminConfigSchema, BackupConfigSchema
+        from utils.path_safety import strip_category_prefix
+
+        self.assertEqual(strip_category_prefix("  14# Group Chats "), "Group Chats")
+
+        # All storage modes including offline are valid
+        for mode in ("backupless", "full", "offline"):
+            cfg = AdminConfigSchema(storageMode=mode)
+            self.assertEqual(cfg.storageMode, mode)
+            bcfg = BackupConfigSchema(storageMode=mode)
+            self.assertEqual(bcfg.storageMode, mode)
+
+        # Config normalization + SQL roundtrip preserves storageMode="offline"
+        normalized = config_service._normalize_loaded_json_config(
+            {"admin": {"serverName": "Offline Guild", "storageMode": "offline"}}
+        )
+        self.assertEqual(normalized["admin"]["storageMode"], "offline")
+
+        with self.Session() as session:
+            b = BackupModel(
+                backup_id="off_1",
+                backup_name="Offline Backup",
+                server_id="101",
+                server_name="Offline Guild",
+                storage_mode="backupless",
+            )
+            session.add(b)
+            session.flush()
+            cat_group = ChannelModel(
+                backup_id="off_1",
+                discord_id="1106268351220678767",
+                type="GuildCategory",
+                name="Group Chats",
+                position=7,
+                path="7# Group Chats",
+            )
+            session.add(cat_group)
+            session.flush()
+
+            config_service.populate_config_models_from_dict(
+                session,
+                b,
+                {"admin": {"storageMode": "offline", "chatroomCategories": ["1106268351220678767"], "eventCategories": ["200"]}, "rbac": {}},
+            )
+            session.flush()
+            self.assertEqual(b.storage_mode, "offline")
+            reloaded = config_service.serialize_backup_config_from_session(session, b.backup_id)
+            self.assertEqual(reloaded["admin"]["storageMode"], "offline")
+
+            # Partial update overlapping existing DB Snowflake ID via prefixed name must raise and not mutate
+            with self.assertRaises(ValueError):
+                config_service.populate_config_models_from_dict(
+                    session,
+                    b,
+                    {"admin": {"eventCategories": ["  7# Group Chats "]}},
+                )
+            still_saved = config_service.serialize_backup_config_from_session(session, b.backup_id)
+            self.assertEqual(still_saved["admin"]["chatroomCategories"], ["1106268351220678767"])
+            self.assertEqual(still_saved["admin"]["eventCategories"], ["200"])
+
+            # Single payload ID-vs-name aliasing must also raise
+            with self.assertRaises(ValueError):
+                config_service.populate_config_models_from_dict(
+                    session,
+                    b,
+                    {"admin": {"chatroomCategories": ["1106268351220678767"], "eventCategories": ["Group Chats"]}},
+                )
+
+            # Legacy name in DB vs incoming Snowflake ID must raise
+            config_service.populate_config_models_from_dict(
+                session,
+                b,
+                {"admin": {"chatroomCategories": ["Group Chats"], "eventCategories": []}},
+                name_to_id_map={},
+            )
+            with self.assertRaises(ValueError):
+                config_service.populate_config_models_from_dict(
+                    session,
+                    b,
+                    {"admin": {"eventCategories": ["1106268351220678767"]}},
+                )
+
+        # Mutual exclusion rejects overlap across chatroomCategories & eventCategories (even with leading spaces / N# prefixes / casing)
+        with self.assertRaises(ValidationError) as ctx1:
+            AdminConfigSchema(
+                chatroomCategories=["  14# Group Chats "],
+                eventCategories=["group chats"],
+            )
+        self.assertIn("chatroomCategories", str(ctx1.exception))
+
+        with self.assertRaises(ValidationError):
+            AdminConfigSchema(
+                chatroomCategories=["1019770957172326470"],
+                eventCategories=["1019770957172326470"],
+            )
+
+        with self.assertRaises(ValidationError):
+            AdminConfigSchema(
+                chatroomCategories=["Shared Cat"],
+                eventCategories=["9# Shared Cat"],
+            )
+
+    def test_active_sync_mode_helpers_and_completion_clear(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            b_path = (Path(tmpdir) / "sync_mode_backup").as_posix()
+            b_id = "mode_test_1"
+            try:
+                status_service.init_backup_export(
+                    backup_id=b_id,
+                    backup_path=b_path,
+                    backup_name="SyncModeTest",
+                    storage_mode=StorageMode.OFFLINE.value,
+                )
+                self.assertIsNone(status_service.get_active_sync_mode(b_id, b_path))
+
+                for valid_mode in ("incremental", "refresh_discord", "archive"):
+                    res = status_service.set_active_sync_mode(b_id, b_path, valid_mode)
+                    self.assertEqual(res, valid_mode)
+                    self.assertEqual(status_service.get_active_sync_mode(b_id, b_path), valid_mode)
+
+                with self.assertRaises(ValueError):
+                    status_service.set_active_sync_mode(b_id, b_path, "invalid_mode")
+
+                # Running keeps active_sync_mode; completing (SUCCESS or PENDING) clears it
+                status_service.update_step_status(b_id, b_path, Step.INDEX_SCENES, Status.RUNNING, write_snapshot=False)
+                self.assertEqual(status_service.get_active_sync_mode(b_id, b_path), "archive")
+
+                status_service.update_step_status(b_id, b_path, Step.INDEX_SCENES, Status.SUCCESS, write_snapshot=False)
+                self.assertIsNone(status_service.get_active_sync_mode(b_id, b_path))
+
+                status_service.set_active_sync_mode(b_id, b_path, "refresh_discord")
+                status_service.update_step_status(b_id, b_path, Step.INDEX_SCENES, Status.PENDING, write_snapshot=False)
+                self.assertIsNone(status_service.get_active_sync_mode(b_id, b_path))
+
+                # save_backup_state transitioning to SyncStatus.IDLE clears active_sync_mode
+                from types import SimpleNamespace
+                status_service.set_active_sync_mode(b_id, b_path, "incremental")
+                dummy_obj = SimpleNamespace(
+                    id="555",
+                    name="SyncModeTest",
+                    updated_at=None,
+                    steps={Step.DOWNLOAD: Status.SUCCESS, Step.INDEX_SCENES: Status.SUCCESS},
+                    categories=[],
+                )
+                status_service.save_backup_state(b_id, b_path, dummy_obj, scope="base", write_snapshot=False)
+                self.assertIsNone(status_service.get_active_sync_mode(b_id, b_path))
+            finally:
+                close_all_engines()
+
+    def test_build_backup_info_dict_v8_fields_and_pending_role_changes(self):
+        from db.serializers import build_backup_info_dict
+
+        with self.Session() as session:
+            backup = BackupModel(
+                backup_id="ser_v8",
+                backup_name="Serializer V8",
+                server_id="555",
+                server_name="V8 Guild",
+                storage_mode=StorageMode.OFFLINE.value,
+                active_sync_mode="refresh_discord",
+            )
+            session.add(backup)
+            session.flush()
+
+            cat_rp = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9001",
+                type="GuildCategory",
+                name="Roleplay",
+                position=1,
+                path="1# Roleplay",
+            )
+            cat_ev = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9002",
+                type="GuildCategory",
+                name="Summer Arc",
+                position=2,
+                path="2# Summer Arc",
+            )
+            session.add_all([cat_rp, cat_ev])
+            session.flush()
+
+            ch_rp = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9101",
+                type="GuildTextChat",
+                parent_pk=cat_rp.pk,
+                name="barside",
+                position=1,
+                path="1# Roleplay/1# barside.json",
+                message_count=12,
+                indexed_kind=SceneKind.SCENE.value,
+                is_excluded_move=False,
+            )
+            thr_rp = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9201",
+                type="GuildPublicThread",
+                parent_pk=None,
+                name="barside-thread",
+                position=1,
+                path="1# Roleplay/1# barside-thread.json",
+                message_count=3,
+                indexed_kind=SceneKind.SCENE.value,
+                is_excluded_move=True,
+            )
+            ch_ev = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9102",
+                type="GuildTextChat",
+                parent_pk=cat_ev.pk,
+                name="festival",
+                position=1,
+                path="2# Events/1# festival.json",
+                message_count=8,
+                indexed_kind=SceneKind.EVENT.value,
+                is_excluded_move=False,
+            )
+            # Empty channel (0 or None message_count and 0 scenes) whose indexed_kind differs must NOT trigger pending role changes
+            ch_empty = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9103",
+                type="GuildTextChat",
+                parent_pk=cat_ev.pk,
+                name="empty-ev",
+                position=2,
+                path="2# Events/2# empty-ev.json",
+                message_count=0,
+                indexed_kind=SceneKind.SCENE.value,
+            )
+            ch_null_empty = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9105",
+                type="GuildTextChat",
+                parent_pk=cat_ev.pk,
+                name="null-empty-ev",
+                position=4,
+                path="2# Events/4# null-empty-ev.json",
+                message_count=None,
+                indexed_kind=SceneKind.SCENE.value,
+            )
+            # Unindexed channel (indexed_kind=None) must NOT trigger pending role changes
+            ch_unindexed = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9104",
+                type="GuildTextChat",
+                parent_pk=cat_ev.pk,
+                name="new-ev",
+                position=3,
+                path="2# Events/3# new-ev.json",
+                message_count=5,
+                indexed_kind=None,
+            )
+            session.add_all([ch_rp, ch_ev, ch_empty, ch_null_empty, ch_unindexed])
+            session.flush()
+            thr_rp.parent_pk = ch_rp.pk
+            thr_priv = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9202",
+                type="GuildPrivateThread",
+                parent_pk=ch_rp.pk,
+                name="barside-priv-thread",
+                position=2,
+                path="1# Roleplay/1# barside-priv-thread.json",
+                message_count=4,
+                indexed_kind=SceneKind.SCENE.value,
+            )
+            session.add_all([thr_rp, thr_priv])
+            session.flush()
+
+            # Retained legacy events_category with indexed_kind='event' stays clean (desired='event')
+            cat_legacy_ev = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="events_category",
+                type="GuildCategory",
+                name="Events",
+                position=99,
+                path="Events",
+                is_deleted=True,
+            )
+            # Real Snowflake category named 'Events' (must NOT hardcode to 'event' unless configured)
+            cat_real_events_name = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="888877776666555444",
+                type="GuildCategory",
+                name="Events",
+                position=3,
+                path="3# Events",
+            )
+            session.add_all([cat_legacy_ev, cat_real_events_name])
+            session.flush()
+
+            ch_legacy_ev = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9301",
+                type="GuildTextChat",
+                parent_pk=cat_legacy_ev.pk,
+                name="event-1",
+                position=1,
+                path="Events/event-1.json",
+                message_count=6,
+                indexed_kind=SceneKind.EVENT.value,
+                is_deleted=True,
+            )
+            ch_real_events_name = ChannelModel(
+                backup_id="ser_v8",
+                discord_id="9302",
+                type="GuildTextChat",
+                parent_pk=cat_real_events_name.pk,
+                name="main-stage",
+                position=1,
+                path="3# Events/1# main-stage.json",
+                message_count=9,
+                indexed_kind=SceneKind.SCENE.value,
+            )
+            session.add_all([ch_legacy_ev, ch_real_events_name])
+            session.flush()
+
+            ev_cfg = BackupCategoryConfigModel(
+                backup_id="ser_v8",
+                kind=CategoryConfigKind.EVENT.value,
+                category_ref="9002",
+            )
+            session.add(ev_cfg)
+            session.flush()
+
+            info_clean = build_backup_info_dict(session, "ser_v8")
+            self.assertEqual(info_clean["storage_mode"], "offline")
+            self.assertEqual(info_clean["active_sync_mode"], "refresh_discord")
+            self.assertFalse(info_clean["has_pending_role_changes"])
+
+            # Real Snowflake category named 'Events' with channel indexed as 'event' -> pending when not in eventCategories
+            ch_real_events_name.indexed_kind = SceneKind.EVENT.value
+            session.flush()
+            self.assertTrue(build_backup_info_dict(session, "ser_v8")["has_pending_role_changes"])
+
+            # Configuring the real Snowflake category in eventCategories clears pending flag
+            cfg_real_ev = BackupCategoryConfigModel(
+                backup_id="ser_v8",
+                kind=CategoryConfigKind.EVENT.value,
+                category_ref="888877776666555444",
+            )
+            session.add(cfg_real_ev)
+            session.flush()
+            self.assertFalse(build_backup_info_dict(session, "ser_v8")["has_pending_role_changes"])
+
+            # Clear non-empty rp channel indexed_kind so only GuildPrivateThread triggers role change check
+            ch_rp.indexed_kind = None
+            session.flush()
+
+            rp_cat_dict = [c for c in info_clean["categories"] if c["id"] == "9001"][0]
+            rp_ch_dict = rp_cat_dict["channels"][0]
+            self.assertEqual(rp_ch_dict["indexed_kind"], "scene")
+            self.assertFalse(rp_ch_dict["is_excluded_move"])
+            self.assertEqual(rp_ch_dict["threads"][0]["indexed_kind"], "scene")
+            self.assertTrue(rp_ch_dict["threads"][0]["is_excluded_move"])
+
+            # Switching Roleplay category into chatroomCategories triggers pending role change via GuildPrivateThread
+            session.add(
+                BackupCategoryConfigModel(
+                    backup_id="ser_v8",
+                    kind=CategoryConfigKind.CHATROOM.value,
+                    category_ref="9001",
+                )
+            )
+            session.flush()
+            info_dirty = build_backup_info_dict(session, "ser_v8")
+            self.assertTrue(info_dirty["has_pending_role_changes"])
+
+            # Verify category & channel per-kind scene/session/event counts for StatusTab
+            from datetime import datetime as _dt, timezone as _tz
+            now_dt = _dt.now(_tz.utc)
+            ev_row = EventModel(backup_id="ser_v8", event_key="ev-1", name="Festival", is_curated=True, start_at=now_dt, end_at=now_dt)
+            session.add(ev_row)
+            session.flush()
+            session.add_all([
+                SceneModel(
+                    backup_id="ser_v8",
+                    channel_pk=ch_rp.pk,
+                    category_pk=cat_rp.pk,
+                    kind=SceneKind.SCENE.value,
+                    status=SceneStatus.CLOSED.value,
+                    start_message_id="1",
+                    end_message_id="2",
+                    message_count=2,
+                    start_at=now_dt,
+                    end_at=now_dt,
+                    start_author_id="1",
+                    end_author_id="1",
+                ),
+                SceneModel(
+                    backup_id="ser_v8",
+                    channel_pk=thr_priv.pk,
+                    category_pk=cat_rp.pk,
+                    kind=SceneKind.SESSION.value,
+                    status=SceneStatus.CLOSED.value,
+                    start_message_id="3",
+                    end_message_id="4",
+                    message_count=2,
+                    start_at=now_dt,
+                    end_at=now_dt,
+                    start_author_id="1",
+                    end_author_id="1",
+                ),
+                SceneModel(
+                    backup_id="ser_v8",
+                    channel_pk=ch_ev.pk,
+                    category_pk=cat_ev.pk,
+                    event_pk=ev_row.pk,
+                    kind=SceneKind.EVENT.value,
+                    status=SceneStatus.CLOSED.value,
+                    start_message_id="5",
+                    end_message_id="6",
+                    message_count=2,
+                    start_at=now_dt,
+                    end_at=now_dt,
+                    start_author_id="1",
+                    end_author_id="1",
+                ),
+            ])
+            session.flush()
+            counts_info = build_backup_info_dict(session, "ser_v8")
+            cat_ev_dict = [c for c in counts_info["categories"] if c["id"] == "9002"][0]
+            self.assertEqual(cat_ev_dict["indexed_kind"], "event")
+            self.assertEqual(cat_ev_dict["number_of_events"], 1)
+            self.assertEqual(cat_ev_dict["number_of_scenes"], 0)
+            self.assertEqual(cat_ev_dict["channels"][0]["number_of_events"], 1)
+            cat_rp_dict2 = [c for c in counts_info["categories"] if c["id"] == "9001"][0]
+            self.assertEqual(cat_rp_dict2["number_of_scenes"], 1)
+            self.assertEqual(cat_rp_dict2["number_of_sessions"], 1)
+            chat_thr_dict = [t for t in cat_rp_dict2["channels"][0]["threads"] if t["id"] == "9202"][0]
+            self.assertEqual(chat_thr_dict["number_of_sessions"], 1)
+
+            # Removing configs -> festival & main-stage ('event' != 'scene') still pending
+            session.query(BackupCategoryConfigModel).filter_by(backup_id="ser_v8").delete()
+            session.flush()
+            info_dirty_ev = build_backup_info_dict(session, "ser_v8")
+            self.assertTrue(info_dirty_ev["has_pending_role_changes"])
 
 
 

@@ -138,10 +138,12 @@ function AuthCallback() {
 
 function NewBackupTab({
   user,
+  existingBackups,
   onStart,
   onCancel,
 }: {
   user: User;
+  existingBackups: BackupInfo[];
   onStart: (newBackupId?: string) => void;
   onCancel: () => void;
 }) {
@@ -171,6 +173,9 @@ function NewBackupTab({
   );
 
   const serverInfo = servers.find(s => s.id === selectedServer);
+  const sameServerBackups = selectedServer
+    ? existingBackups.filter(b => String(b.server_id || '') === String(selectedServer))
+    : [];
   const initialConfigForServer =
     selectedServer && serverInfo
       ? {
@@ -231,6 +236,7 @@ function NewBackupTab({
               backupId="New Backup"
               initialConfig={initialConfigForServer}
               globalConfig={globalConfig}
+              sameServerBackups={sameServerBackups}
               onStart={onStart}
               onCancel={onCancel}
             />
@@ -662,7 +668,7 @@ function AppContent() {
             <div>
               <strong>Database schema is outdated:</strong> Backup database is schema v
               {backupInfo.schema_version ?? 0}, but the application requires v
-              {backupInfo.current_schema_version ?? 5}. Please upgrade the database.
+              {backupInfo.current_schema_version ?? 8}. Please upgrade the database.
             </div>
           </div>
           {canManageBackup && (
@@ -938,6 +944,7 @@ function AppContent() {
               isInstanceAdmin ? (
                 <NewBackupTab
                   user={user}
+                  existingBackups={backups}
                   onStart={async (newBackupId?: string) => {
                     try {
                       const data = await api.getBackups();

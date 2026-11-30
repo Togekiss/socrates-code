@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, Check, RotateCcw, Sparkles, EyeOff, CheckCheck, ArrowRight, AlertTriangle } from 'lucide-react';
+import { ExternalLink, Check, RotateCcw, Sparkles, EyeOff, CheckCheck, ArrowRight, AlertTriangle, Trash2 } from 'lucide-react';
 import { DataCard, Badge, Button } from '../ui';
 import type { FlaggedMessage, FlaggedResolution } from '../../types';
 import { safeDiscordUrl } from '../../utils/rbac';
@@ -8,23 +8,30 @@ interface FlaggedMessageCardProps {
   message: FlaggedMessage;
   isResolving: boolean;
   isReopening: boolean;
+  isDeleting?: boolean;
+  canDelete?: boolean;
   mutationDisabled?: boolean;
   onPromote: (msg: FlaggedMessage) => void;
   onResolve: (msg: FlaggedMessage, resolution: FlaggedResolution) => void;
   onReopen: (messageId: string) => void;
+  onDelete?: (msg: FlaggedMessage) => void;
 }
 
 export const FlaggedMessageCard: React.FC<FlaggedMessageCardProps> = ({
   message,
   isResolving,
   isReopening,
+  isDeleting = false,
+  canDelete = false,
   mutationDisabled = false,
   onPromote,
   onResolve,
   onReopen,
+  onDelete,
 }) => {
   const [isExpanded, setIsExpanded] = React.useState(false);
   const isResolved = message.resolved_at !== null && message.resolved_at !== undefined;
+  const showDeleteButton = canDelete && message.kind === 'manual' && !isResolved && Boolean(onDelete);
   const isOverridden = message.resolution === 'override' && !!message.override_author;
   const currentAuthor = isOverridden ? message.override_author : message.author || {};
   const currentAuthorName = currentAuthor?.name || currentAuthor?.nickname || 'Unknown Author';
@@ -174,12 +181,25 @@ export const FlaggedMessageCard: React.FC<FlaggedMessageCardProps> = ({
                 variant="success"
                 size="sm"
                 onClick={() => onResolve(message, 'kept')}
-                disabled={isResolving || mutationDisabled}
+                disabled={isResolving || isDeleting || mutationDisabled}
                 title={syncLockedTitle}
                 icon={<CheckCheck size={13} />}
               >
                 Keep As-Is
               </Button>
+              {showDeleteButton && (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => onDelete!(message)}
+                  disabled={isResolving || isDeleting || mutationDisabled}
+                  loading={isDeleting}
+                  title={syncLockedTitle || 'Delete this unresolved manual flagged message'}
+                  icon={<Trash2 size={13} />}
+                >
+                  Delete
+                </Button>
+              )}
             </>
           )}
         </div>
