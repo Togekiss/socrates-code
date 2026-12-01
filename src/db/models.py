@@ -33,7 +33,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, relationship
 
-CURRENT_SCHEMA_VERSION = 8  # See docs/database_design.md for full schema changelog
+CURRENT_SCHEMA_VERSION = 8  # See docs/database.md for full schema changelog
 
 
 class CategoryConfigKind(StrEnum):

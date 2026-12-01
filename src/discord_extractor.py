@@ -2026,7 +2026,7 @@ class DiscordExtractor:
             "iconUrl": _guild_icon_url(safe_guild_id, guild_raw.get("icon")),
         }
 
-        # `--relative-positions` sorting per DCE_specification.md §3
+        # `--relative-positions` sorting per docs/reference/DCE_specification.md §3
         sorted_raw = sorted(
             raw_channels,
             key=lambda ch: (
