@@ -64,5 +64,25 @@ socrates/
 - **One owner per topic:** Document each mechanism, threshold, or env var in its owning doc above; link to it from elsewhere instead of repeating it.
 - **Co-locate pitfalls:** Add non-obvious runtime traps to the owning subsystem doc's `## Known Pitfalls & Quirks` section (and remove traps once fixed or obsolete).
 - **No volatile trivia:** Never add exact endpoint/test counts, exhaustive per-function or leaf-`.tsx` file lists, or `#L...` source line anchors.
-- **Keep working docs separate:** During multi-phase work, track plans/worklogs in a temporary working doc without touching canonical docs until the work is verified; when retiring working docs or audits, archive them in `old_working_files/` or `audits/` as `YYYY-MM-DD_<initiative>_<type>.md`.
+- **Keep working docs separate:** During multi-phase work, track plans/worklogs in a temporary working doc without touching canonical docs until the work is verified; when retiring working docs or audits, archive them in `old_working_files/` or `audits/` as `YYYY-MM-DD_<initiative>_<type>.md` with the corresponding header below.
 - **Add a new doc only for a new subsystem:** Expand existing docs first; only create a new top-level `docs/*.md` file if a distinct new subsystem emerges (and add it to the routing table above).
+
+### Archival Headers
+
+For retired working documents in `docs/old_working_files/`:
+```markdown
+> [!WARNING]
+> **ARCHIVED WORKING DOCUMENT — HISTORICAL REFERENCE ONLY**
+> - **Branch:** `<branch-name>`
+> - **Valid Period:** `YYYY-MM-DD` to `YYYY-MM-DD`
+> - **Status:** Completed & merged into `main`
+> - **Current Source of Truth:** See [`docs/README.md`](../README.md) for the canonical documentation.
+```
+
+For point-in-time audits in `docs/audits/`:
+```markdown
+> [!NOTE]
+> **HISTORICAL AUDIT SNAPSHOT (`YYYY-MM-DD`)**
+> - **Branch:** `<branch-name>`
+> - **Context:** Point-in-time assessment; subsequent fixes and final architecture are documented in [`docs/README.md`](../README.md).
+```
