@@ -30,3 +30,9 @@ src/__pycache__
 
 !.github/
 !.github/**
+
+!docs/
+!docs/**
+docs/audits
+docs/old_working_files
+docs/reference/discord
