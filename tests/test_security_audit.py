@@ -3,6 +3,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -567,7 +568,17 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
             client.cookies.clear()
             client.cookies.update(session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], jti="j-ia", csrf="c-ia"))
             r_run = client.post("/api/admin/tests/run", headers={"X-CSRF-Token": "c-ia"})
-            self.assertEqual(r_run.status_code, 200)
+            self.assertEqual(r_run.status_code, 202)
+            status_body = None
+            for _ in range(100):
+                r_st = client.get("/api/admin/tests/status")
+                self.assertEqual(r_st.status_code, 200)
+                status_body = r_st.json()
+                if status_body.get("status") != "running":
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(status_body)
+            self.assertEqual(status_body["status"], "success")
 
         # Verify global_audit.sqlite recorded admin.tests_run and stranger's rbac.denied
         r_global_tests = client.get("/api/admin/audit-logs?action=admin.tests_run")

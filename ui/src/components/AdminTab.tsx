@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import {
   RotateCcw,
@@ -7,6 +7,7 @@ import {
   CheckCircle,
   XCircle,
   FlaskConical,
+  Loader2,
 } from 'lucide-react';
 import { PanelSurface, Button, LogConsole } from './ui';
 import { AuditLogViewer } from './AuditLogViewer';
@@ -23,23 +24,76 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
 
   const [activeTestAction, setActiveTestAction] = useState<'reset' | 'seed' | 'suite' | 'upgrade-all' | null>(null);
   const [testResult, setTestResult] = useState<AdminTestActionResponse | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
-  const fetchLogs = () => {
+  const stopPollingSuite = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const fetchLogs = useCallback(() => {
     setLoadingLogs(true);
     api.getGlobalLogs(100)
       .then(res => setLogs(res.logs || []))
       .catch(console.error)
       .finally(() => setLoadingLogs(false));
-  };
+  }, []);
+
+  const startPollingSuite = useCallback(() => {
+    stopPollingSuite();
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const statusRes = await api.getPythonTestsStatus();
+        if (!isMountedRef.current) return;
+        setTestResult(statusRes);
+        if (statusRes.status !== 'running') {
+          stopPollingSuite();
+          setActiveTestAction(null);
+          fetchLogs();
+          onRefreshSummary?.();
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        stopPollingSuite();
+        setActiveTestAction(null);
+        setTestResult({
+          status: 'failed',
+          message: err instanceof Error ? err.message : 'Failed to poll test suite status',
+        });
+      }
+    }, 2000);
+  }, [fetchLogs, onRefreshSummary, stopPollingSuite]);
 
   const fetchConfig = () => {
     api.getGlobalConfig().then(res => setGlobalConfig(res)).catch(console.error);
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     fetchLogs();
     fetchConfig();
-  }, []);
+    api.getPythonTestsStatus()
+      .then(res => {
+        if (!isMountedRef.current) return;
+        if (res.status === 'running') {
+          setActiveTestAction('suite');
+          setTestResult(res);
+          startPollingSuite();
+        } else if (res.status !== 'idle' && res.message) {
+          setTestResult(res);
+        }
+      })
+      .catch(() => {
+        // Non-fatal on initial mount
+      });
+    return () => {
+      isMountedRef.current = false;
+      stopPollingSuite();
+    };
+  }, [fetchLogs, startPollingSuite, stopPollingSuite]);
 
   const clearLogs = () => {
     api.clearGlobalLogs().then(() => setLogs([])).catch(console.error);
@@ -66,16 +120,39 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
     setActiveTestAction(action);
     setTestResult(null);
 
+    if (action === 'suite') {
+      try {
+        const res = await api.runPythonTests();
+        if (!isMountedRef.current) return;
+        setTestResult(res);
+        if (res.status === 'running') {
+          startPollingSuite();
+          return;
+        }
+        setActiveTestAction(null);
+        fetchLogs();
+        onRefreshSummary?.();
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const errorMsg = err instanceof Error ? err.message : 'Action failed';
+        setTestResult({
+          status: 'failed',
+          message: errorMsg,
+        });
+        setActiveTestAction(null);
+        fetchLogs();
+      }
+      return;
+    }
+
     try {
       let res: AdminTestActionResponse;
       if (action === 'reset') {
         res = await api.resetTestingBackup();
       } else if (action === 'seed') {
         res = await api.seedTestingBackup();
-      } else if (action === 'upgrade-all') {
-        res = await api.upgradeAllDatabases();
       } else {
-        res = await api.runPythonTests();
+        res = await api.upgradeAllDatabases();
       }
       setTestResult(res);
     } catch (err) {
@@ -153,9 +230,23 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
 
         {testResult && (
           <div className="flex-col gap-sm">
-            <div className={`banner-${testResult.status === 'success' ? 'success' : 'danger'} mb-0`}>
+            <div
+              className={`banner-${
+                testResult.status === 'success'
+                  ? 'success'
+                  : testResult.status === 'running'
+                    ? 'info'
+                    : 'danger'
+              } mb-0`}
+            >
               <div className="flex-row items-center gap-sm">
-                {testResult.status === 'success' ? <CheckCircle size={18} /> : <XCircle size={18} />}
+                {testResult.status === 'success' ? (
+                  <CheckCircle size={18} />
+                ) : testResult.status === 'running' ? (
+                  <Loader2 size={18} className="animate-spin" />
+                ) : (
+                  <XCircle size={18} />
+                )}
                 <strong>{testResult.message}</strong>
               </div>
             </div>

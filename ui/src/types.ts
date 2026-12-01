@@ -526,7 +526,13 @@ export interface SessionsResponse extends PaginatedResponse { sessions: ChatSess
 export interface EventsResponse extends PaginatedResponse { events: EventRecord[]; }
 
 export interface AdminTestActionResponse {
-  status: 'success' | 'failed'; message: string; returncode?: number; output?: string; report?: Record<string, unknown>;
+  status: 'idle' | 'running' | 'success' | 'failed';
+  message: string;
+  returncode?: number | null;
+  output?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  report?: Record<string, unknown>;
 }
 export interface SceneMergeNeighborInfo {
   exists: boolean;

@@ -4992,45 +4992,42 @@ def upgrade_all_databases(user = Depends(require_instance_admin)):
 
 
 _TEST_RUN_LOCK = threading.Lock()
+_TEST_RUN_STATE_LOCK = threading.Lock()
+_TEST_RUN_STATE: Dict[str, Any] = {
+    "status": "idle",
+    "message": "",
+    "returncode": None,
+    "output": "",
+    "started_at": None,
+    "finished_at": None,
+}
 _TEST_RUN_SCRUB_ENV_KEYS = ("DISCORD_TOKEN", "DISCORD_CLIENT_SECRET", "JWT_SECRET")
 
 
-@app.post("/api/admin/tests/run")
-def run_python_tests(user = Depends(require_instance_admin)):
-    actor = _ensure_instance_admin(user)
-    if not _TEST_RUN_LOCK.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="Test suite is already running")
+def _utc_iso_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+
+def _execute_python_test_suite_worker(
+    actor: str,
+    env: Dict[str, str],
+    project_root: str,
+    python_exec: str,
+    data_root: str,
+) -> None:
+    """Runs `unittest discover` in an isolated temp root and records the result in `_TEST_RUN_STATE`."""
+    final_state: Dict[str, Any] = {
+        "status": "failed",
+        "returncode": -1,
+        "message": "Failed to execute Python test suite.",
+        "output": "",
+        "finished_at": None,
+    }
     try:
-        t.global_log("info", "API: Running Python test suite (unittest discover tests)...")
-        _release_db_locks()
-
-        python_exec = sys.executable
-        project_root = get_project_root()
-        src_dir = (Path(project_root) / "src").as_posix()
-        prod_mode = is_production_env() or (
-            os.environ.get("SOCRATES_PRODUCTION_TESTS_ONLY", "").strip().lower() in ("1", "true", "yes")
-        )
-
-        env = os.environ.copy()
-        for sensitive_key in _TEST_RUN_SCRUB_ENV_KEYS:
-            env.pop(sensitive_key, None)
-        env.pop("K_SERVICE", None)
-        env["SOCRATES_ENV"] = "test"
-        env["SOCRATES_TEST_SUITE"] = "1"
-        if prod_mode:
-            env["SOCRATES_PRODUCTION_TESTS_ONLY"] = "1"
-
-        existing_pythonpath = env.get("PYTHONPATH", "")
-        paths = [src_dir, project_root]
-        if existing_pythonpath:
-            paths.append(existing_pythonpath)
-        env["PYTHONPATH"] = os.pathsep.join(paths)
-
         from db.test_backup_service import stage_tmp_test_data_root
 
         with tempfile.TemporaryDirectory(prefix="socrates_test_data_") as tmp_data_dir:
-            stage_tmp_test_data_root(get_data_root(), tmp_data_dir)
+            stage_tmp_test_data_root(data_root, tmp_data_dir)
             env["SOCRATES_DATA_DIR"] = Path(tmp_data_dir).as_posix()
             env["SOCRATES_GLOBAL_AUDIT_DB_PATH"] = (Path(tmp_data_dir) / "out" / "global_audit.sqlite").as_posix()
             env["SOCRATES_SQLITE_TMP_CACHE"] = "0"
@@ -5071,16 +5068,14 @@ def run_python_tests(user = Depends(require_instance_admin)):
                     metadata={"timeout": 400},
                     status="error",
                 )
-                return JSONResponse(
-                    status_code=504,
-                    content={
-                        "status": "failed",
-                        "returncode": -1,
-                        "message": msg,
-                        "detail": msg,
-                        "output": cleaned_partial,
-                    },
-                )
+                final_state = {
+                    "status": "failed",
+                    "returncode": -1,
+                    "message": msg,
+                    "output": cleaned_partial,
+                    "finished_at": _utc_iso_now(),
+                }
+                return
             _release_db_locks()
 
         output_parts = []
@@ -5088,8 +5083,7 @@ def run_python_tests(user = Depends(require_instance_admin)):
             output_parts.append(proc.stdout.strip())
         if proc.stderr and proc.stderr.strip():
             output_parts.append(proc.stderr.strip())
-        combined_output = "\n".join(output_parts)
-        cleaned_output = t.clean(combined_output)
+        cleaned_output = t.clean("\n".join(output_parts))
 
         _audit(
             action="admin.tests_run",
@@ -5105,28 +5099,100 @@ def run_python_tests(user = Depends(require_instance_admin)):
         if proc.returncode == 0:
             msg = "Python test suite passed (exit code 0)."
             t.global_log("base", f"API: {msg}")
-            return {
-                "status": "success",
-                "returncode": 0,
-                "message": msg,
-                "output": cleaned_output,
-            }
+            final_status = "success"
         else:
             msg = f"Python test suite failed (exit code {proc.returncode})."
             t.global_log("error", f"API: {msg}")
-            return {
-                "status": "failed",
-                "returncode": proc.returncode,
-                "message": msg,
-                "output": cleaned_output,
-            }
-    except HTTPException:
-        raise
+            final_status = "failed"
+
+        final_state = {
+            "status": final_status,
+            "returncode": proc.returncode,
+            "message": msg,
+            "output": cleaned_output,
+            "finished_at": _utc_iso_now(),
+        }
     except Exception as e:
         t.global_log("error", f"API: Failed to execute Python test suite: {e}")
-        raise _internal_error("endpoint error", e)
+        final_state = {
+            "status": "failed",
+            "returncode": -1,
+            "message": f"Failed to execute Python test suite: {e}",
+            "output": "",
+            "finished_at": _utc_iso_now(),
+        }
     finally:
         _TEST_RUN_LOCK.release()
+        with _TEST_RUN_STATE_LOCK:
+            _TEST_RUN_STATE.update(final_state)
+
+
+@app.post("/api/admin/tests/run", status_code=202)
+def run_python_tests(user = Depends(require_instance_admin)):
+    actor = _ensure_instance_admin(user)
+    if not _TEST_RUN_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Test suite is already running")
+
+    try:
+        t.global_log("info", "API: Running Python test suite (unittest discover tests)...")
+        _release_db_locks()
+
+        python_exec = sys.executable
+        project_root = get_project_root()
+        src_dir = (Path(project_root) / "src").as_posix()
+        prod_mode = is_production_env() or (
+            os.environ.get("SOCRATES_PRODUCTION_TESTS_ONLY", "").strip().lower() in ("1", "true", "yes")
+        )
+
+        env = os.environ.copy()
+        for sensitive_key in _TEST_RUN_SCRUB_ENV_KEYS:
+            env.pop(sensitive_key, None)
+        env.pop("K_SERVICE", None)
+        env["SOCRATES_ENV"] = "test"
+        env["SOCRATES_TEST_SUITE"] = "1"
+        if prod_mode:
+            env["SOCRATES_PRODUCTION_TESTS_ONLY"] = "1"
+
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        paths = [src_dir, project_root]
+        if existing_pythonpath:
+            paths.append(existing_pythonpath)
+        env["PYTHONPATH"] = os.pathsep.join(paths)
+
+        with _TEST_RUN_STATE_LOCK:
+            _TEST_RUN_STATE.update({
+                "status": "running",
+                "message": "Python test suite is running in the background...",
+                "returncode": None,
+                "output": "",
+                "started_at": _utc_iso_now(),
+                "finished_at": None,
+            })
+
+        worker = threading.Thread(
+            target=_execute_python_test_suite_worker,
+            args=(actor, env, project_root, python_exec, get_data_root()),
+            daemon=True,
+        )
+        worker.start()
+        return {
+            "status": "running",
+            "message": "Python test suite started in background.",
+        }
+    except HTTPException:
+        _TEST_RUN_LOCK.release()
+        raise
+    except Exception as e:
+        _TEST_RUN_LOCK.release()
+        t.global_log("error", f"API: Failed to start Python test suite: {e}")
+        raise _internal_error("endpoint error", e)
+
+
+@app.get("/api/admin/tests/status")
+def get_python_tests_status(user = Depends(require_instance_admin)):
+    _ensure_instance_admin(user)
+    with _TEST_RUN_STATE_LOCK:
+        return dict(_TEST_RUN_STATE)
 
 
 @app.get("/api/admin/audit-logs")

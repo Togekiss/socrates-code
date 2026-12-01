@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -582,6 +583,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("POST", "/api/admin/test-backup/seed"),
             ("POST", "/api/admin/upgrade-all"),
             ("POST", "/api/admin/tests/run"),
+            ("GET", "/api/admin/tests/status"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/config"),
             ("PUT", f"/api/backups/{BACKUP_ELYSIUM}/config"),
             ("POST", f"/api/backups/{BACKUP_ELYSIUM}/cancel"),
@@ -701,6 +703,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("POST", "/api/admin/test-backup/seed", None),
             ("POST", "/api/admin/upgrade-all", None),
             ("POST", "/api/admin/tests/run", None),
+            ("GET", "/api/admin/tests/status", None),
         ]
         with patch.object(server, "get_live_bot_guilds", return_value={GUILD_ELYSIUM, GUILD_OTHER}):
             for method, path, payload in admin_only_endpoints:
@@ -736,8 +739,20 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                     cookies=admin_cookies,
                     headers={"X-CSRF-Token": DEFAULT_TEST_CSRF},
                 )
-                self.assertEqual(resp.status_code, 200)
-                self.assertEqual(resp.json()["status"], "success")
+                self.assertEqual(resp.status_code, 202)
+                self.assertEqual(resp.json()["status"], "running")
+
+                status_body = None
+                for _ in range(100):
+                    r_st = self.client.get("/api/admin/tests/status", cookies=admin_cookies)
+                    self.assertEqual(r_st.status_code, 200)
+                    status_body = r_st.json()
+                    if status_body.get("status") != "running":
+                        break
+                    time.sleep(0.02)
+
+                self.assertIsNotNone(status_body)
+                self.assertEqual(status_body["status"], "success")
                 called_env = captured["env"]
                 self.assertNotIn("DISCORD_TOKEN", called_env)
                 self.assertNotIn("DISCORD_CLIENT_SECRET", called_env)
@@ -771,7 +786,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
         finally:
             server._TEST_RUN_LOCK.release()
 
-    def test_run_python_tests_timeout_returns_504_and_releases_lock(self):
+    def test_run_python_tests_timeout_records_failed_status_and_releases_lock(self):
         admin_cookies = self._cookies_for_instance_admin()
         timeout_err = subprocess.TimeoutExpired(
             cmd=["python", "-m", "unittest"],
@@ -785,12 +800,21 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 cookies=admin_cookies,
                 headers={"X-CSRF-Token": DEFAULT_TEST_CSRF},
             )
-        self.assertEqual(resp.status_code, 504)
-        body = resp.json()
+            self.assertEqual(resp.status_code, 202)
+
+            body = None
+            for _ in range(100):
+                r_st = self.client.get("/api/admin/tests/status", cookies=admin_cookies)
+                self.assertEqual(r_st.status_code, 200)
+                body = r_st.json()
+                if body.get("status") != "running":
+                    break
+                time.sleep(0.02)
+
+        self.assertIsNotNone(body)
         self.assertEqual(body["status"], "failed")
         self.assertEqual(body["returncode"], -1)
         self.assertIn("timed out", body["message"].lower())
-        self.assertIn("timed out", body["detail"].lower())
         self.assertIn("partial stdout", body["output"])
         self.assertIn("partial stderr", body["output"])
         self.assertNotIn("\x1b[93m", body["output"])
@@ -953,7 +977,13 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 "orig_run = server.subprocess.run\n"
                 "server.subprocess.run = lambda *a, **kw: type('P', (), {'returncode': 0, 'stdout': 'OK', 'stderr': ''})()\n"
                 "try:\n"
+                "    import time as _t\n"
                 "    r3 = client.post('/api/admin/tests/run', headers=hdrs)\n"
+                "    for _ in range(100):\n"
+                "        r_st = client.get('/api/admin/tests/status')\n"
+                "        if r_st.json().get('status') != 'running':\n"
+                "            break\n"
+                "        _t.sleep(0.02)\n"
                 "finally:\n"
                 "    server.subprocess.run = orig_run\n"
                 "import tests.test_env\n"
@@ -980,7 +1010,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             res = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertEqual(res["r1"], 200)
             self.assertEqual(res["r2"], 200)
-            self.assertEqual(res["r3"], 200)
+            self.assertEqual(res["r3"], 202)
             self.assertFalse(res["unittest_loaded"])
             self.assertEqual(Path(res["data_dir"]).resolve(), tmp_root.resolve())
             self.assertEqual(Path(res["const_root"]).resolve(), tmp_root.resolve())

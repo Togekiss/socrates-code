@@ -563,6 +563,9 @@ export const api = {
   runPythonTests: (): Promise<AdminTestActionResponse> =>
     fetchWithAuth(`${API_BASE}/admin/tests/run`, { method: 'POST' }).then(res => res.json()),
 
+  getPythonTestsStatus: (): Promise<AdminTestActionResponse> =>
+    fetchWithAuth(`${API_BASE}/admin/tests/status`).then(res => res.json()),
+
   // --- Backup RBAC & Users Endpoints ---
   getBackupDiscordRoles: (backupId: string): Promise<DiscordRolesResponse> =>
     fetchWithAuth(`${API_BASE}/backups/${backupId}/discord-roles`).then(res => res.json()),
