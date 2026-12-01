@@ -187,5 +187,6 @@ All live Discord API calls in `DiscordExtractor` and `backup_server.py` accept a
 
 ## 6. Known Pitfalls & Quirks
 
+- **Hanging tests:** When running the testing suite as an agent, tests that hang or do not finish cleanly can result in agents waiting an indeterminate amount of time for the tests to complete. Always run tests alongside a 5 minute (300 second) timeout.
 - **Windows Sandbox `socket.socketpair()` Restriction:** Standard FastAPI/Starlette `TestClient` requires `socket.socketpair()`, which fails in restricted Windows sandboxes. `test_api_endpoints.py` and `test_curation_endpoints.py` call route handlers directly in-process (requiring normalized defaults for FastAPI `Query(...)` sentinels; see [`backend.md`](backend.md)), whereas `test_security_phase1.py`–`test_security_phase5.py` use a custom socket-free `_WakeSelector` / `_TestEventLoop` harness.
 - **`.env` Loading Guard (`unittest` / `SOCRATES_TEST_SUITE`):** `load_dotenv()` is automatically skipped in `src/server.py` and `src/discord_extractor.py` when `"unittest" in sys.modules` or `SOCRATES_TEST_SUITE == "1"` so local `DISCORD_TOKEN` secrets never trigger live networking or leak into offline tests.
