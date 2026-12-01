@@ -24,8 +24,8 @@ export interface ScenesFilterProps {
   setWritersFilter: (v: string[]) => void;
   writerLogic: 'AND' | 'OR';
   setWriterLogic: (v: 'AND' | 'OR') => void;
-  typesFilter: string[];
-  setTypesFilter: (v: string[]) => void;
+  typesFilter?: string[];
+  setTypesFilter?: (v: string[]) => void;
   statusesFilter: string[];
   setStatusesFilter: (v: string[]) => void;
   includeAlterEgos: boolean;
@@ -59,7 +59,7 @@ export const ScenesFilter: React.FC<ScenesFilterProps> = ({
   setWritersFilter,
   writerLogic,
   setWriterLogic,
-  typesFilter,
+  typesFilter = [],
   setTypesFilter,
   statusesFilter,
   setStatusesFilter,
@@ -141,7 +141,7 @@ export const ScenesFilter: React.FC<ScenesFilterProps> = ({
     setWritersFilter([]);
     setByMe(false);
     setStatusesFilter([]);
-    setTypesFilter([]);
+    setTypesFilter?.([]);
     setBefore('');
     setAfter('');
     setIncludeAlterEgos(true);
@@ -346,7 +346,7 @@ export const ScenesFilter: React.FC<ScenesFilterProps> = ({
                 <FilterChip
                   key={t}
                   active={typesFilter.includes(t)}
-                  onClick={() => toggleArrayItem(typesFilter, setTypesFilter, t)}
+                  onClick={() => setTypesFilter && toggleArrayItem(typesFilter, setTypesFilter, t)}
                 >
                   {t}
                 </FilterChip>

@@ -38,7 +38,7 @@ Main functionality:
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Depends, Cookie, Response, Request, Body
 from fastapi.params import Depends as DependsParam
-from fastapi.responses import StreamingResponse, FileResponse, RedirectResponse, JSONResponse
+from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, ConfigDict
@@ -199,11 +199,6 @@ class AssignCharacterWriterRequest(BaseModel):
 class ResolveIssueRequest(BaseModel):
     resolution: str
     note: Optional[str] = None
-
-
-class PromoteFlaggedMessageRequest(BaseModel):
-    content: Optional[str] = None
-    author: Optional[Dict[str, Any]] = None
 
 
 class ManualSplitRequest(BaseModel):
@@ -1831,6 +1826,15 @@ def get_backup_audit_logs(
     user = Depends(get_current_user),
 ):
     base_path, _, _, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
+    if not isinstance(page, int) or page < 1: page = 1
+    if not isinstance(per_page, int) or per_page < 1: per_page = 50
+    per_page = min(per_page, 200)
+    if not isinstance(actor_user_id, str): actor_user_id = None
+    if not isinstance(action, str): action = None
+    if not isinstance(target_type, str): target_type = None
+    if not isinstance(status, str): status = None
+    if not isinstance(from_ts, str): from_ts = None
+    if not isinstance(to_ts, str): to_ts = None
     from db.session import audit_db_session
     try:
         with audit_db_session(base_path) as session:
@@ -2141,13 +2145,11 @@ def _validate_full_mode_json_files(backup_id: str, base_path: str) -> None:
             storage_mode = None
 
     if storage_mode is None:
-        cfg_path = safe_join_within(base_path, "backup_config.json")
-        if cfg_path.is_file():
-            try:
-                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                storage_mode = _extract_storage_mode(cfg)
-            except Exception:
-                storage_mode = None
+        try:
+            cfg = config_service.load_backup_config_dict(backup_id=backup_id, backup_path=base_path)
+            storage_mode = _extract_storage_mode(cfg)
+        except Exception:
+            storage_mode = None
 
     data_dir = Path(base_path) / "Data"
     has_jsons = data_dir.is_dir() and any(
@@ -2301,59 +2303,6 @@ def sync_backup(
     return {"status": "started", "mode": mode}
 
 
-@app.post("/api/backups/{backup_id}/run")
-def run_backup(
-    backup_id: str,
-    background_tasks: BackgroundTasks = None,
-    config: Optional[BackupConfigSchema] = Body(default=None),
-    user = Depends(get_current_user),
-):
-    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
-    if status_service.is_backup_syncing(backup_id, base_path):
-        raise HTTPException(status_code=409, detail="Backup sync is already in progress.")
-
-    cur_sync_status, cur_storage_mode = _get_backup_sync_and_storage_state(backup_id, base_path)
-    if cur_storage_mode == StorageMode.OFFLINE.value:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot sync an offline/archived backup. Use Offline Re-index instead.",
-        )
-
-    was_paused = (cur_sync_status == SyncStatus.PAUSED.value) or status_service.is_backup_paused(backup_id, base_path)
-
-    payload = _coerce_config_payload(config, BackupConfigSchema) if config is not None else None
-    if payload:
-        payload.pop("import_options", None)
-        _assert_storage_mode_unchanged(payload, cur_storage_mode)
-        if was_paused:
-            raise HTTPException(
-                status_code=409,
-                detail="Finish or cancel the current sync before editing configuration.",
-            )
-        try:
-            config_service.validate_backup_config_role_overlap(backup_id, base_path, payload)
-            _save_backup_config_preserving_rbac(base_path, payload, backup_id=backup_id)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            raise _internal_error(f"Failed to save backup config for {backup_id}", e, backup_id=backup_id)
-
-    t.global_log("info", f"API: Starting backup pipeline for {backup_id}...")
-    if background_tasks:
-        background_tasks.add_task(run_script_in_background, 'backup_server.py', backup_id)
-    _audit(
-        action="pipeline.run",
-        target_type="backup",
-        target_id=str(backup_id),
-        actor=actor,
-        actor_role=role_name,
-        backup_id=str(backup_id),
-        backup_dir=base_path,
-        after={"config_updated": bool(payload)},
-    )
-    return {"status": "started"}
-
-
 @app.post("/api/backups/{backup_id}/archive")
 def archive_backup(
     backup_id: str,
@@ -2477,8 +2426,8 @@ def reindex_backup(
     else:
         req_obj = req if req is not None else ReindexBackupRequest()
 
-    if status_service.is_backup_syncing(backup_id, base_path):
-        raise HTTPException(status_code=409, detail="Cannot reindex while sync is in progress.")
+    if status_service.is_backup_syncing(backup_id, base_path) or status_service.is_backup_paused(backup_id, base_path):
+        raise HTTPException(status_code=409, detail="Cannot reindex while sync is in progress or paused.")
 
     rescan_json = bool(req_obj.rescan_json)
     if rescan_json:
@@ -2813,6 +2762,7 @@ def merge_characters(backup_id: str, req: MergeCharactersRequest, user = Depends
     before_source = _snapshot_backup_record(backup_id, base_path, "character", req.source_id)
     before_target = _snapshot_backup_record(backup_id, base_path, "character", req.target_id)
     try:
+        check_not_syncing(backup_id, base_path)
         character_service.merge_characters(backup_id, base_path, req.source_id, req.target_id)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -2833,6 +2783,9 @@ def merge_characters(backup_id: str, req: MergeCharactersRequest, user = Depends
         return {"status": "success"}
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Merge conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         api_log(backup_id, "error", f"Merge failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -2863,6 +2816,7 @@ def nest_character(backup_id: str, req: NestCharacterRequest, user = Depends(get
             raise
     before_child = _snapshot_backup_record(backup_id, base_path, "character", req.child_id)
     try:
+        check_not_syncing(backup_id, base_path)
         character_service.nest_character(backup_id, base_path, req.child_id, req.parent_id, req.version_type)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -2883,6 +2837,9 @@ def nest_character(backup_id: str, req: NestCharacterRequest, user = Depends(get
         return {"status": "success"}
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Nest conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         api_log(backup_id, "error", f"Nest failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -2913,6 +2870,7 @@ def unnest_character(backup_id: str, char_id: int, user = Depends(get_current_us
             raise
     before_char = _snapshot_backup_record(backup_id, base_path, "character", char_id)
     try:
+        check_not_syncing(backup_id, base_path)
         character_service.unnest_character(backup_id, base_path, char_id)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -2932,6 +2890,9 @@ def unnest_character(backup_id: str, char_id: int, user = Depends(get_current_us
         return {"status": "success"}
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Unnest conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         api_log(backup_id, "error", f"Unnest failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -2973,6 +2934,7 @@ def update_character(backup_id: str, char_id: int, req: UpdateCharacterRequest, 
         eff_update_writer_id = False
     before_char = _snapshot_backup_record(backup_id, base_path, "character", char_id)
     try:
+        check_not_syncing(backup_id, base_path)
         char_dict = character_service.update_character(
             backup_id,
             base_path,
@@ -3001,23 +2963,15 @@ def update_character(backup_id: str, char_id: int, req: UpdateCharacterRequest, 
         return {"status": "success", "character": char_dict}
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Character {char_id} update conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Character {char_id} update failed: {e}")
         raise HTTPException(status_code=404 if "not found" in str(e).lower() else 400, detail=str(e))
     except Exception as e:
         api_log(backup_id, "error", f"Update failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
-
-
-@app.get("/api/backups/{backup_id}/writers")
-def get_writers(backup_id: str, user = Depends(get_current_user)):
-    base_path = get_authorized_backup_path(backup_id, user)
-    try:
-        return character_service.get_writers(backup_id, base_path)
-    except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
-        raise
-    except Exception as e:
-        raise _internal_error("endpoint error", e)
 
 
 # --- SCENE ENDPOINTS ---
@@ -3170,7 +3124,7 @@ def update_scene(backup_id: str, scene_id: str, req: UpdateSceneMetadataRequest,
 
 @app.get("/api/backups/{backup_id}/scenes/{scene_id}/merge-neighbors")
 def get_scene_merge_neighbors(backup_id: str, scene_id: str, user = Depends(get_current_user)):
-    base_path = get_authorized_backup_path(backup_id, user)
+    base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
     try:
         res = curation_service.get_scene_merge_neighbors(backup_id, base_path, scene_id)
         return res
@@ -3598,6 +3552,7 @@ def get_groups(backup_id: str, user = Depends(get_current_user)):
 def create_group(backup_id: str, req: CreateGroupRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
+        check_not_syncing(backup_id, base_path)
         res = character_service.create_group(backup_id, base_path, req.names, req.member_ids)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -3616,6 +3571,9 @@ def create_group(backup_id: str, req: CreateGroupRequest, user = Depends(get_cur
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Group creation conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         api_log(backup_id, "error", f"Group creation failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -3626,6 +3584,7 @@ def update_group(backup_id: str, group_id: int, req: UpdateGroupRequest, user = 
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_group = _snapshot_backup_record(backup_id, base_path, "group", group_id)
     try:
+        check_not_syncing(backup_id, base_path)
         res = character_service.update_group(backup_id, base_path, group_id, names=req.names, member_ids=req.member_ids)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -3645,6 +3604,9 @@ def update_group(backup_id: str, group_id: int, req: UpdateGroupRequest, user = 
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Group update conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Group update failed: {e}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -3658,6 +3620,7 @@ def delete_group(backup_id: str, group_id: int, user = Depends(get_current_user)
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_group = _snapshot_backup_record(backup_id, base_path, "group", group_id)
     try:
+        check_not_syncing(backup_id, base_path)
         res = curation_service.delete_group(backup_id, base_path, group_id)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -3675,6 +3638,9 @@ def delete_group(backup_id: str, group_id: int, user = Depends(get_current_user)
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Group deletion conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Group deletion failed: {e}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -3702,6 +3668,7 @@ def get_writers_detailed(backup_id: str, user = Depends(get_current_user)):
 def create_writer(backup_id: str, req: CreateWriterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
+        check_not_syncing(backup_id, base_path)
         res = curation_service.create_writer(
             backup_id,
             base_path,
@@ -3724,6 +3691,9 @@ def create_writer(backup_id: str, req: CreateWriterRequest, user = Depends(get_c
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Writer creation conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Writer creation failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -3735,7 +3705,11 @@ def create_writer(backup_id: str, req: CreateWriterRequest, user = Depends(get_c
 @app.put("/api/backups/{backup_id}/writers/{writer_id}")
 def update_writer(backup_id: str, writer_id: int, req: UpdateWriterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="participant")
+    fields_set = getattr(req, "model_fields_set", set())
     eff_discord_user_id = req.discord_user_id
+    clear_discord_user_id = "discord_user_id" in fields_set and (
+        req.discord_user_id is None or not str(req.discord_user_id).strip()
+    )
     if role_level == rbac.ROLE_LEVELS["participant"]:
         try:
             rbac.assert_participant_writer_update(
@@ -3757,8 +3731,10 @@ def update_writer(backup_id: str, writer_id: int, req: UpdateWriterRequest, user
                 )
             raise
         eff_discord_user_id = None
+        clear_discord_user_id = False
     before_writer = _snapshot_backup_record(backup_id, base_path, "writer", writer_id)
     try:
+        check_not_syncing(backup_id, base_path)
         res = curation_service.update_writer(
             backup_id,
             base_path,
@@ -3766,6 +3742,7 @@ def update_writer(backup_id: str, writer_id: int, req: UpdateWriterRequest, user
             display_name=req.display_name,
             aliases=req.aliases,
             discord_user_id=eff_discord_user_id,
+            clear_discord_user_id=clear_discord_user_id,
         )
         after_writer = _snapshot_backup_record(backup_id, base_path, "writer", writer_id) or res
         _audit(
@@ -3783,6 +3760,9 @@ def update_writer(backup_id: str, writer_id: int, req: UpdateWriterRequest, user
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Writer update conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Writer update failed: {e}")
         raise HTTPException(status_code=404 if "not found" in str(e).lower() else 400, detail=str(e))
@@ -3796,6 +3776,7 @@ def delete_writer(backup_id: str, writer_id: int, user = Depends(get_current_use
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_writer = _snapshot_backup_record(backup_id, base_path, "writer", writer_id)
     try:
+        check_not_syncing(backup_id, base_path)
         res = curation_service.delete_writer(backup_id, base_path, writer_id=writer_id)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -3813,6 +3794,9 @@ def delete_writer(backup_id: str, writer_id: int, user = Depends(get_current_use
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Writer deletion conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Writer deletion failed: {e}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -3933,22 +3917,12 @@ def get_curation_summary(backup_id: str, user = Depends(get_current_user)):
 # --- REVIEW QUEUES & OVERRIDES ENDPOINTS ---
 
 
-@app.get("/api/backups/{backup_id}/characters/unassigned-writers")
-def get_unassigned_characters(backup_id: str, user = Depends(get_current_user)):
-    base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
-    try:
-        return curation_service.get_unassigned_characters(backup_id, base_path)
-    except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
-        raise
-    except Exception as e:
-        raise _internal_error("endpoint error", e)
-
-
 @app.put("/api/backups/{backup_id}/characters/{char_id}/assign-writer")
 def assign_character_writer(backup_id: str, char_id: int, req: AssignCharacterWriterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_char = _snapshot_backup_record(backup_id, base_path, "character", char_id)
     try:
+        check_not_syncing(backup_id, base_path)
         res = curation_service.assign_character_writer(backup_id, base_path, char_id=char_id, writer_id=req.writer_id)
         from models import SceneManager
         SceneManager.clear_cache(backup_id)
@@ -3969,6 +3943,9 @@ def assign_character_writer(backup_id: str, char_id: int, req: AssignCharacterWr
         return res
     except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
         raise
+    except exc.ConflictError as e:
+        api_log(backup_id, "error", f"Assigning writer conflict: {e}")
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         api_log(backup_id, "error", f"Assigning writer failed: {e}")
         raise HTTPException(status_code=404, detail=str(e))
@@ -3991,6 +3968,12 @@ def get_scene_issues(
     user = Depends(get_current_user),
 ):
     base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
+    if not isinstance(kind, str): kind = None
+    if not isinstance(reason, str): reason = None
+    if not isinstance(status, str): status = "unresolved"
+    if not isinstance(channel_id, str): channel_id = None
+    if not isinstance(scene_type, str): scene_type = None
+    if not isinstance(scene_kind, str): scene_kind = None
     if not isinstance(page, int) or page < 1: page = 1
     if not isinstance(per_page, int) or per_page < 1: per_page = 50
     per_page = min(per_page, 200)
@@ -4055,6 +4038,8 @@ def resolve_scene_issue(backup_id: str, issue_id: int, req: ResolveIssueRequest,
         res = curation_service.resolve_scene_issue(
             backup_id, base_path, issue_id=issue_id, note=req.note, resolution=req.resolution
         )
+        from models import SceneManager
+        SceneManager.clear_cache(backup_id)
         after_issue = _snapshot_backup_record(backup_id, base_path, "scene_issue", issue_id) or res
         _audit(
             action="scene_issue.resolve",
@@ -4092,6 +4077,8 @@ def reopen_scene_issue(backup_id: str, issue_id: int, user = Depends(get_current
     try:
         check_not_syncing(backup_id, base_path)
         res = curation_service.reopen_scene_issue(backup_id, base_path, issue_id=issue_id)
+        from models import SceneManager
+        SceneManager.clear_cache(backup_id)
         after_issue = _snapshot_backup_record(backup_id, base_path, "scene_issue", issue_id) or res
         _audit(
             action="scene_issue.reopen",
@@ -4130,6 +4117,8 @@ def create_manual_scene_split(backup_id: str, req: ManualSplitRequest, user = De
         res = curation_service.create_manual_scene_split(
             backup_id, base_path, discord_link=req.discord_link, note=req.note
         )
+        from models import SceneManager
+        SceneManager.clear_cache(backup_id)
         _audit(
             action="scene_issue.manual_split",
             target_type="scene_issue",
@@ -4201,6 +4190,12 @@ def get_flagged_messages(
     user = Depends(get_current_user),
 ):
     base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
+    if not isinstance(status, str): status = "unresolved"
+    if not isinstance(kind, str): kind = None
+    if not isinstance(resolution, str): resolution = None
+    if not isinstance(channel_id, str): channel_id = None
+    if not isinstance(scene_type, str): scene_type = None
+    if not isinstance(scene_kind, str): scene_kind = None
     if not isinstance(page, int) or page < 1: page = 1
     if not isinstance(per_page, int) or per_page < 1: per_page = 50
     per_page = min(per_page, 200)
@@ -4604,112 +4599,6 @@ def reopen_flagged_message(backup_id: str, message_id: str, user = Depends(get_c
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/flagged-messages/{message_id}/promote")
-def promote_flagged_message(backup_id: str, message_id: str, req: Optional[PromoteFlaggedMessageRequest] = None, user = Depends(get_current_user)):
-    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
-    before_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id)
-    content = req.content if req else None
-    author = req.author if req else None
-    try:
-        check_not_syncing(backup_id, base_path)
-        res = curation_service.promote_flagged_message(
-            backup_id,
-            base_path,
-            message_id=message_id,
-            content=content,
-            author=author
-        )
-        after_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id) or res
-        _audit(
-            action="flagged_message.promote",
-            target_type="flagged_message",
-            target_id=str(message_id),
-            actor=actor,
-            actor_role=role_name,
-            backup_id=backup_id,
-            backup_dir=base_path,
-            before=before_fm,
-            after=after_fm,
-        )
-        api_log(backup_id, "base", "Flagged message promoted successfully.")
-        return res
-    except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
-        raise
-    except exc.ConflictError as e:
-        api_log(backup_id, "error", f"Promoting flagged message conflict: {e}")
-        raise HTTPException(status_code=409, detail=str(e))
-    except exc.NotFoundError as e:
-        api_log(backup_id, "error", f"Flagged message not found: {e}")
-        raise HTTPException(status_code=404, detail=str(e))
-    except (exc.ValidationError, ValueError) as e:
-        api_log(backup_id, "error", f"Promoting flagged message failed: {e}")
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        api_log(backup_id, "error", f"Promoting flagged message failed: {e}")
-        raise _internal_error("endpoint error", e)
-
-
-@app.get("/api/backups/{backup_id}/message-overrides")
-def get_message_overrides(
-    backup_id: str,
-    page: int = Query(1, ge=1),
-    per_page: int = Query(50, ge=1, le=200),
-    user = Depends(get_current_user),
-):
-    base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
-    if not isinstance(page, int) or page < 1: page = 1
-    if not isinstance(per_page, int) or per_page < 1: per_page = 50
-    per_page = min(per_page, 200)
-    try:
-        return curation_service.get_message_overrides(
-            backup_id,
-            base_path,
-            page=page,
-            per_page=per_page
-        )
-    except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
-        raise
-    except Exception as e:
-        raise _internal_error("endpoint error", e)
-
-
-@app.delete("/api/backups/{backup_id}/message-overrides/{message_id}")
-def delete_message_override(backup_id: str, message_id: str, user = Depends(get_current_user)):
-    base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
-    before_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id)
-    try:
-        check_not_syncing(backup_id, base_path)
-        res = curation_service.delete_message_override(backup_id, base_path, message_id=message_id)
-        after_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id) or res
-        _audit(
-            action="message_override.delete",
-            target_type="message_override",
-            target_id=str(message_id),
-            actor=actor,
-            actor_role=role_name,
-            backup_id=backup_id,
-            backup_dir=base_path,
-            before=before_fm,
-            after=after_fm,
-        )
-        api_log(backup_id, "base", "Message override deleted.")
-        return res
-    except (HTTPException, exc.DatabaseConnectionError, exc.DatabaseSchemaMismatchError):
-        raise
-    except exc.ConflictError as e:
-        api_log(backup_id, "error", f"Deleting message override conflict: {e}")
-        raise HTTPException(status_code=409, detail=str(e))
-    except exc.NotFoundError as e:
-        api_log(backup_id, "error", f"Message override not found: {e}")
-        raise HTTPException(status_code=404, detail=str(e))
-    except (exc.ValidationError, ValueError) as e:
-        api_log(backup_id, "error", f"Deleting message override failed: {e}")
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        api_log(backup_id, "error", f"Deleting message override failed: {e}")
-        raise _internal_error("endpoint error", e)
-
-
 @app.delete("/api/backups/{backup_id}/flagged-messages/{message_id}")
 def delete_manual_flagged_message(backup_id: str, message_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
@@ -4842,12 +4731,6 @@ def get_my_writer(backup_id: str, user = Depends(get_current_user)):
         raise _internal_error("endpoint error", e)
 
 
-SSE_MAX_DURATION_SECONDS = 300.0
-SSE_MAX_CONCURRENT_STREAMS_PER_USER = 5
-_SSE_ACTIVE_STREAMS_LOCK = threading.Lock()
-_SSE_ACTIVE_STREAMS: Dict[str, int] = {}
-
-
 @app.get("/api/backups/{backup_id}/logs")
 def get_backup_logs(backup_id: str, lines: int = Query(100, ge=1, le=2000), user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="server_admin")
@@ -4894,63 +4777,6 @@ def clear_backup_logs(backup_id: str, user = Depends(get_current_user)):
         backup_dir=base_path,
     )
     return {"status": "cleared"}
-
-
-@app.get("/api/backups/{backup_id}/logs/stream")
-def stream_logs(backup_id: str, user = Depends(get_current_user)):
-    base_path, actor, _, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
-    log_file = safe_join_within(base_path, "log.txt").as_posix()
-    user_key = str(actor.get("sub") or actor.get("id") or "anonymous")
-
-    with _SSE_ACTIVE_STREAMS_LOCK:
-        active_count = _SSE_ACTIVE_STREAMS.get(user_key, 0)
-        if active_count >= SSE_MAX_CONCURRENT_STREAMS_PER_USER:
-            raise HTTPException(status_code=429, detail="Too many concurrent log streams")
-        _SSE_ACTIVE_STREAMS[user_key] = active_count + 1
-
-    def log_generator():
-        started_at = time.monotonic()
-        try:
-            t.flush_logs(log_file)
-            # Wait for the file to be created if it doesn't exist yet
-            for _ in range(20):
-                if time.monotonic() - started_at >= SSE_MAX_DURATION_SECONDS:
-                    yield "event: end\ndata: [Stream duration limit reached]\n\n"
-                    return
-                t.flush_logs(log_file)
-                if Path(log_file).exists():
-                    break
-                time.sleep(0.5)
-
-            if not Path(log_file).exists():
-                yield "data: [Log file not found]\n\n"
-                return
-
-            with open(log_file, mode='r', encoding='utf-8') as f:
-                # Yield the last 10 lines instantly to avoid UI fast-forwarding
-                last_lines = deque(f, 10)
-                for line in last_lines:
-                    yield f"data: {line.strip()}\n\n"
-
-                while True:
-                    if time.monotonic() - started_at >= SSE_MAX_DURATION_SECONDS:
-                        yield "event: end\ndata: [Stream duration limit reached]\n\n"
-                        break
-                    t.flush_logs(log_file)
-                    line = f.readline()
-                    if not line:
-                        time.sleep(0.1)
-                    else:
-                        yield f"data: {line.strip()}\n\n"
-        finally:
-            with _SSE_ACTIVE_STREAMS_LOCK:
-                remaining = _SSE_ACTIVE_STREAMS.get(user_key, 1) - 1
-                if remaining <= 0:
-                    _SSE_ACTIVE_STREAMS.pop(user_key, None)
-                else:
-                    _SSE_ACTIVE_STREAMS[user_key] = remaining
-
-    return StreamingResponse(log_generator(), media_type="text/event-stream")
 
 
 @app.get("/api/logs/global")
@@ -5037,10 +4863,10 @@ def reset_testing_backup(user = Depends(require_instance_admin)):
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/admin/test-backup/migrate")
-def migrate_testing_backup(user = Depends(require_instance_admin)):
+@app.post("/api/admin/test-backup/seed")
+def seed_testing_backup(user = Depends(require_instance_admin)):
     actor = _ensure_instance_admin(user)
-    t.global_log("info", f"API: Migrating testing backup (ID: {TEST_BACKUP_ID}) to SQLite...")
+    t.global_log("info", f"API: Seeding testing backup (ID: {TEST_BACKUP_ID}) to SQLite...")
     _release_db_locks()
     try:
         from db.test_backup_service import seed_test_backup
@@ -5049,7 +4875,7 @@ def migrate_testing_backup(user = Depends(require_instance_admin)):
         index = t.get_backups_index()
         backup = next((b for b in index if str(b.get("backup_id")) == TEST_BACKUP_ID), None)
         if not backup:
-            msg = f"Testing backup ID '{TEST_BACKUP_ID}' not found in backups_index.json"
+            msg = f"Testing backup ID '{TEST_BACKUP_ID}' not found in backup index"
             t.global_log("error", f"API: {msg}")
             raise HTTPException(status_code=404, detail=msg)
 
@@ -5068,14 +4894,14 @@ def migrate_testing_backup(user = Depends(require_instance_admin)):
         clear_runtime_step_overrides(TEST_BACKUP_ID)
         _release_db_locks()
         msg = (
-            f"Successfully migrated '{backup['backup_name']}' to SQLite "
+            f"Successfully seeded '{backup['backup_name']}' to SQLite "
             f"({report.get('characters_count', 0)} characters, "
             f"{report.get('scenes_count', 0)} scenes, "
             f"{report.get('writers_count', 0)} writers)."
         )
         t.global_log("base", f"API: {msg}")
         _audit(
-            action="admin.test_backup_migrate",
+            action="admin.test_backup_seed",
             target_type="admin",
             target_id=TEST_BACKUP_ID,
             actor=actor,
@@ -5087,13 +4913,17 @@ def migrate_testing_backup(user = Depends(require_instance_admin)):
     except HTTPException:
         raise
     except Exception as e:
-        t.global_log("error", f"API: Error migrating testing backup: {e}")
+        t.global_log("error", f"API: Error seeding testing backup: {e}")
         raise _internal_error("endpoint error", e)
 
 
 @app.post("/api/backups/{backup_id}/upgrade")
 def upgrade_backup_database(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
+    try:
+        check_not_syncing(backup_id, base_path)
+    except exc.ConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     t.global_log("info", f"API: Upgrading database for backup {backup_id}...")
     _release_db_locks()
     try:
@@ -5205,15 +5035,52 @@ def run_python_tests(user = Depends(require_instance_admin)):
             env["SOCRATES_GLOBAL_AUDIT_DB_PATH"] = (Path(tmp_data_dir) / "out" / "global_audit.sqlite").as_posix()
             env["SOCRATES_SQLITE_TMP_CACHE"] = "0"
             env["SOCRATES_TEST_DATA_STAGE_DONE"] = "1"
-            proc = subprocess.run(
-                [python_exec, "-m", "unittest", "discover", "-s", "tests", "-v"],
-                cwd=project_root,
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
+            try:
+                proc = subprocess.run(
+                    [python_exec, "-m", "unittest", "discover", "-s", "tests", "-v"],
+                    cwd=project_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=400,
+                )
+            except subprocess.TimeoutExpired as te:
+                _release_db_locks()
+                partial_parts = []
+                for stream in (te.stdout, te.stderr):
+                    if isinstance(stream, bytes):
+                        text_part = stream.decode("utf-8", errors="replace").strip()
+                    elif isinstance(stream, str):
+                        text_part = stream.strip()
+                    else:
+                        text_part = ""
+                    if text_part:
+                        partial_parts.append(text_part)
+                cleaned_partial = t.clean("\n".join(partial_parts))
+                msg = "Python test suite timed out after 400 seconds."
+                t.global_log("error", f"API: {msg}")
+                _audit(
+                    action="admin.tests_run",
+                    target_type="admin",
+                    target_id="tests",
+                    actor=actor,
+                    actor_role="instance_admin",
+                    write_global=True,
+                    metadata={"timeout": 400},
+                    status="error",
+                )
+                return JSONResponse(
+                    status_code=504,
+                    content={
+                        "status": "failed",
+                        "returncode": -1,
+                        "message": msg,
+                        "detail": msg,
+                        "output": cleaned_partial,
+                    },
+                )
             _release_db_locks()
 
         output_parts = []
@@ -5275,6 +5142,15 @@ def get_global_audit_logs(
     user = Depends(require_instance_admin),
 ):
     _ensure_instance_admin(user)
+    if not isinstance(page, int) or page < 1: page = 1
+    if not isinstance(per_page, int) or per_page < 1: per_page = 50
+    per_page = min(per_page, 200)
+    if not isinstance(actor_user_id, str): actor_user_id = None
+    if not isinstance(action, str): action = None
+    if not isinstance(target_type, str): target_type = None
+    if not isinstance(status, str): status = None
+    if not isinstance(from_ts, str): from_ts = None
+    if not isinstance(to_ts, str): to_ts = None
     from db.session import global_audit_db_session
     try:
         with global_audit_db_session(get_data_root()) as session:

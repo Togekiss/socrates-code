@@ -1,6 +1,6 @@
 """
-Test database seeding utilities for Socrates Schema v6 and legacy Schema v5 upgrade tests.
-Directly seeds Schema v6 backup.sqlite + skeletons.sqlite + seen_discord_users + indexed scenes
+Test database seeding utilities for Socrates current Schema v8 and legacy Schema v5 upgrade tests.
+Directly seeds Schema v8 backup.sqlite + skeletons.sqlite + seen_discord_users + indexed scenes
 from Backups/Elysium-sql-tests-clean (or target backup_path) fixtures.
 """
 
@@ -17,7 +17,11 @@ for p in (_SRC_DIR.as_posix(), _PROJECT_ROOT.as_posix()):
         sys.path.insert(0, p)
 
 import tests.test_env  # noqa: E402, F401
-from db.test_backup_service import resolve_info_file as _resolve_info_file, seed_test_backup  # noqa: E402, F401
+from db.test_backup_service import (  # noqa: E402, F401
+    cluster_writers,
+    resolve_info_file as _resolve_info_file,
+    seed_test_backup,
+)
 from utils import exceptions as exc  # noqa: E402
 from utils import tricks as t  # noqa: E402
 from db.session import (  # noqa: E402
@@ -25,7 +29,6 @@ from db.session import (  # noqa: E402
     get_skeleton_sqlite_path,
     close_all_engines,
 )
-from deprecated.migrate import cluster_writers  # noqa: E402
 
 
 def seed_v5_test_backup(
@@ -53,7 +56,7 @@ def seed_v5_test_backup(
     bad_file = _resolve_info_file(b_path, "bad_messages.json")
     bad_messages = t.load_from_json(bad_file.as_posix()) if bad_file else {}
 
-    # Seed v6 first in-memory / temp? No, write genuine v5 DDL directly via sqlite3!
+    # Write genuine v5 DDL directly via sqlite3 for legacy upgrade tests.
     close_all_engines()
     sqlite_file = Path(get_sqlite_path(b_path.as_posix()))
     sqlite_file.parent.mkdir(parents=True, exist_ok=True)

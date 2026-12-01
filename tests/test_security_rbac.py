@@ -29,22 +29,31 @@ import server  # noqa: E402
 import utils.tricks as t  # noqa: E402
 from db.models import (  # noqa: E402
     BackupModel,
+    BackupRbacEntryModel,
+    ChannelModel,
     CharacterModel,
     CharacterNameModel,
+    RbacAccessLevel,
+    RbacTargetType,
+    SceneKind,
+    SceneModel,
+    SceneStatus,
     WriterAliasModel,
     WriterModel,
 )
 from db.session import close_all_engines, db_session, init_db  # noqa: E402
 from models import SceneManager  # noqa: E402
-from tests.test_security_phase1 import (  # noqa: E402
-    GUILD_ELYSIUM,
-    GUILD_OTHER,
+from tests.test_env import (  # noqa: E402
     INSTANCE_ADMIN_DISCORD_ID,
     STRONG_TEST_SECRET,
-    _make_jwt,
-    _make_test_client,
+    make_jwt,
+    make_test_client,
+    session_cookie,
 )
 
+
+GUILD_ELYSIUM = "857848490683269161"
+GUILD_OTHER = "442481942794076161"
 
 ROLE_ADMIN_ID = "100000000000000001"
 ROLE_CURATOR_ID = "100000000000000002"
@@ -60,29 +69,6 @@ TEST_BACKUP_ID = "9900112233"
 ARCHIVED_BACKUP_ID = "9900112244"
 TEST_GUILD_ID = "880011223344556677"
 ARCHIVED_GUILD_ID = "880011223344556688"
-
-
-def _session_cookie(
-    sub: str,
-    guilds=None,
-    auth_method: str = "discord",
-    dev_role: str | None = None,
-    jti: str = "test-jti-1",
-    csrf: str = "test-csrf-1",
-) -> dict:
-    payload = {
-        "sub": sub,
-        "username": f"user_{sub}",
-        "auth_method": auth_method,
-        "authorized_guilds": guilds if guilds is not None else [],
-        "jti": jti,
-        "csrf": csrf,
-        "iss": "socrates",
-        "typ": "session",
-    }
-    if dev_role is not None:
-        payload["dev_role"] = dev_role
-    return {"__session": _make_jwt(payload, STRONG_TEST_SECRET)}
 
 
 class TestOAuth2AndJWTHardening(unittest.TestCase):
@@ -110,7 +96,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             },
             clear=False,
         ):
-            client = _make_test_client(server.app)
+            client = make_test_client(server.app)
             r_unconfigured = client.get("/api/auth/login-url")
             self.assertEqual(r_unconfigured.status_code, 500)
 
@@ -125,7 +111,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             },
             clear=False,
         ):
-            client = _make_test_client(server.app)
+            client = make_test_client(server.app)
 
             r_bad_uri = client.get(
                 "/api/auth/login-url",
@@ -232,7 +218,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             clear=False,
         ):
             with patch.object(server.httpx, "AsyncClient", FakeAsyncClient):
-                client = _make_test_client(server.app)
+                client = make_test_client(server.app)
 
                 # Missing preauth cookie -> rejected
                 r_no_cookie = client.post(
@@ -334,7 +320,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             app = server.FastAPI()
             server.register_dev_login_route(app)
             app.add_api_route("/api/auth/me", server.get_me, methods=["GET"])
-            client = _make_test_client(app)
+            client = make_test_client(app)
 
             r_dev = client.post("/api/auth/dev-login")
             self.assertEqual(r_dev.status_code, 200)
@@ -350,10 +336,10 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             self.assertTrue(claims["jti"])
 
         # Main app rejects wrong iss / typ on authenticated routes
-        main_client = _make_test_client(server.app)
+        main_client = make_test_client(server.app)
         with patch.dict(os.environ, {"JWT_SECRET": STRONG_TEST_SECRET}, clear=False):
-            wrong_iss = _make_jwt({"sub": UID_VIEWER, "iss": "other-app", "typ": "session"})
-            wrong_typ = _make_jwt({"sub": UID_VIEWER, "iss": "socrates", "typ": "oauth_preauth"})
+            wrong_iss = make_jwt({"sub": UID_VIEWER, "iss": "other-app", "typ": "session"})
+            wrong_typ = make_jwt({"sub": UID_VIEWER, "iss": "socrates", "typ": "oauth_preauth"})
             self.assertEqual(
                 main_client.get("/api/backups", cookies={"__session": wrong_iss}).status_code,
                 401,
@@ -374,23 +360,45 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
         self.backup_dir.mkdir(parents=True)
         self.archived_dir.mkdir(parents=True)
 
-        with open(self.backup_dir / "backup_config.json", "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "server_id": TEST_GUILD_ID,
-                    "backup_id": TEST_BACKUP_ID,
-                    "rbac": {
-                        "adminRoleIds": [ROLE_ADMIN_ID],
-                        "curatorRoleIds": [ROLE_CURATOR_ID],
-                        "participantRoleIds": [ROLE_PARTICIPANT_ID],
-                        "restrictedUserIds": [],
-                        "blockedUserIds": [],
-                    },
-                },
-                f,
-            )
-        with open(self.archived_dir / "backup_config.json", "w", encoding="utf-8") as f:
-            json.dump({"server_id": ARCHIVED_GUILD_ID, "backup_id": ARCHIVED_BACKUP_ID}, f)
+        for b_id, b_dir, gid in [
+            (TEST_BACKUP_ID, self.backup_dir, TEST_GUILD_ID),
+            (ARCHIVED_BACKUP_ID, self.archived_dir, ARCHIVED_GUILD_ID),
+        ]:
+            init_db(backup_id=b_id, backup_path=b_dir.as_posix())
+            with db_session(backup_id=b_id, backup_path=b_dir.as_posix()) as session:
+                session.add(
+                    BackupModel(
+                        backup_id=b_id,
+                        backup_name=f"Backup_{b_id}",
+                        server_id=gid,
+                        server_name="Guild",
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
+                if b_id == TEST_BACKUP_ID:
+                    session.add_all(
+                        [
+                            BackupRbacEntryModel(
+                                backup_id=b_id,
+                                target_type=RbacTargetType.ROLE.value,
+                                access_level=RbacAccessLevel.ADMIN.value,
+                                discord_id=ROLE_ADMIN_ID,
+                            ),
+                            BackupRbacEntryModel(
+                                backup_id=b_id,
+                                target_type=RbacTargetType.ROLE.value,
+                                access_level=RbacAccessLevel.CURATOR.value,
+                                discord_id=ROLE_CURATOR_ID,
+                            ),
+                            BackupRbacEntryModel(
+                                backup_id=b_id,
+                                target_type=RbacTargetType.ROLE.value,
+                                access_level=RbacAccessLevel.PARTICIPANT.value,
+                                discord_id=ROLE_PARTICIPANT_ID,
+                            ),
+                        ]
+                    )
+        close_all_engines()
 
         self.index_entries = [
             {
@@ -563,7 +571,7 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                 )
 
     def test_rbac_endpoints_validation_cache_invalidation_and_config_preservation(self):
-        client = _make_test_client(server.app)
+        client = make_test_client(server.app)
         client.headers.update({"X-CSRF-Token": "test-csrf-1"})
 
         def fake_httpx_get(url, headers=None, timeout=10.0):
@@ -593,12 +601,12 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
             ):
                 with patch.object(server, "get_live_bot_guilds", return_value={TEST_GUILD_ID}):
                     with patch.object(rbac.httpx, "get", side_effect=fake_httpx_get):
-                        admin_cookies = _session_cookie(
+                        admin_cookies = session_cookie(
                             UID_ADMIN,
                             guilds=[{"id": TEST_GUILD_ID, "owner": True, "permissions": 8}],
                             jti="jti-admin",
                         )
-                        curator_cookies = _session_cookie(
+                        curator_cookies = session_cookie(
                             UID_CURATOR,
                             guilds=[{"id": TEST_GUILD_ID, "owner": False, "permissions": 0}],
                             jti="jti-curator",
@@ -730,26 +738,8 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
         cls.backup_dir.mkdir(parents=True)
         cls.archived_dir.mkdir(parents=True)
 
-        with open(cls.backup_dir / "backup_config.json", "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "server_id": TEST_GUILD_ID,
-                    "backup_id": TEST_BACKUP_ID,
-                    "rbac": {
-                        "adminRoleIds": [ROLE_ADMIN_ID],
-                        "curatorRoleIds": [ROLE_CURATOR_ID],
-                        "participantRoleIds": [ROLE_PARTICIPANT_ID],
-                        "restrictedUserIds": [],
-                        "blockedUserIds": [],
-                    },
-                },
-                f,
-            )
         with open(cls.backup_dir / "log.txt", "w", encoding="utf-8") as f:
             f.write("2026-01-01 INFO test log line\n")
-
-        with open(cls.archived_dir / "backup_config.json", "w", encoding="utf-8") as f:
-            json.dump({"server_id": ARCHIVED_GUILD_ID, "backup_id": ARCHIVED_BACKUP_ID}, f)
 
         cls.index_entries = [
             {
@@ -784,6 +774,29 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                         created_at=datetime.now(timezone.utc),
                     )
                 )
+                if b_id == TEST_BACKUP_ID:
+                    session.add_all(
+                        [
+                            BackupRbacEntryModel(
+                                backup_id=b_id,
+                                target_type=RbacTargetType.ROLE.value,
+                                access_level=RbacAccessLevel.ADMIN.value,
+                                discord_id=ROLE_ADMIN_ID,
+                            ),
+                            BackupRbacEntryModel(
+                                backup_id=b_id,
+                                target_type=RbacTargetType.ROLE.value,
+                                access_level=RbacAccessLevel.CURATOR.value,
+                                discord_id=ROLE_CURATOR_ID,
+                            ),
+                            BackupRbacEntryModel(
+                                backup_id=b_id,
+                                target_type=RbacTargetType.ROLE.value,
+                                access_level=RbacAccessLevel.PARTICIPANT.value,
+                                discord_id=ROLE_PARTICIPANT_ID,
+                            ),
+                        ]
+                    )
 
         with db_session(backup_id=TEST_BACKUP_ID, backup_path=cls.backup_dir.as_posix()) as session:
             w1 = WriterModel(
@@ -841,6 +854,49 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                 ]
             )
 
+            cat_ch = ChannelModel(
+                backup_id=TEST_BACKUP_ID,
+                discord_id="700000000000000001",
+                type="GuildCategory",
+                name="RP",
+                position=0,
+                path="700000000000000001",
+            )
+            session.add(cat_ch)
+            session.flush()
+            text_ch = ChannelModel(
+                backup_id=TEST_BACKUP_ID,
+                discord_id="700000000000000002",
+                type="GuildTextChat",
+                parent_pk=cat_ch.pk,
+                name="tavern",
+                position=1,
+                path="700000000000000002.json",
+                indexed_kind="scene",
+            )
+            session.add(text_ch)
+            session.flush()
+            now_utc = datetime.now(timezone.utc)
+            sc = SceneModel(
+                backup_id=TEST_BACKUP_ID,
+                channel_pk=text_ch.pk,
+                category_pk=cat_ch.pk,
+                kind=SceneKind.SCENE.value,
+                status=SceneStatus.CLOSED.value,
+                start_message_id="800000000000000001",
+                end_message_id="800000000000000002",
+                start_index=0,
+                end_index=1,
+                message_count=2,
+                start_at=now_utc,
+                end_at=now_utc,
+                start_author_id="101",
+                end_author_id="101",
+            )
+            session.add(sc)
+            session.flush()
+            cls.scene_pk = sc.pk
+
         close_all_engines()
 
     @classmethod
@@ -853,7 +909,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
         server.clear_bot_guilds_cache()
         server.clear_revoked_jtis()
         rbac.clear_rbac_caches()
-        self.client = _make_test_client(server.app)
+        self.client = make_test_client(server.app)
         self.client.headers.update({"X-CSRF-Token": "test-csrf-1"})
 
     def _run_with_env(self, fn):
@@ -884,7 +940,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                             return fn()
 
     def test_viewer_masking_and_curation_lockout(self):
-        viewer_cookies = _session_cookie(
+        viewer_cookies = session_cookie(
             UID_VIEWER,
             guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
             jti="jti-v1",
@@ -936,10 +992,8 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Curation lockout (403)
             for path in [
                 f"/api/backups/{TEST_BACKUP_ID}/writers/link-suggestions",
-                f"/api/backups/{TEST_BACKUP_ID}/characters/unassigned-writers",
                 f"/api/backups/{TEST_BACKUP_ID}/scene-issues",
                 f"/api/backups/{TEST_BACKUP_ID}/flagged-messages",
-                f"/api/backups/{TEST_BACKUP_ID}/message-overrides",
             ]:
                 with self.subTest(path=path):
                     self.assertEqual(
@@ -967,7 +1021,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
         self._run_with_env(_checks)
 
     def test_participant_self_service_ownership_and_boundaries(self):
-        p_cookies = _session_cookie(
+        p_cookies = session_cookie(
             UID_PARTICIPANT,
             guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
             jti="jti-p1",
@@ -1129,17 +1183,17 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
         self._run_with_env(_checks)
 
     def test_curator_server_admin_and_instance_admin_boundaries(self):
-        curator_cookies = _session_cookie(
+        curator_cookies = session_cookie(
             UID_CURATOR,
             guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
             jti="jti-c1",
         )
-        server_admin_cookies = _session_cookie(
+        server_admin_cookies = session_cookie(
             UID_ADMIN,
             guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
             jti="jti-sa1",
         )
-        inst_admin_cookies = _session_cookie(
+        inst_admin_cookies = session_cookie(
             INSTANCE_ADMIN_DISCORD_ID,
             guilds=[],
             jti="jti-ia1",
@@ -1157,10 +1211,8 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             for path in [
                 f"/api/backups/{TEST_BACKUP_ID}/curation/summary",
                 f"/api/backups/{TEST_BACKUP_ID}/writers/link-suggestions",
-                f"/api/backups/{TEST_BACKUP_ID}/characters/unassigned-writers",
                 f"/api/backups/{TEST_BACKUP_ID}/scene-issues",
                 f"/api/backups/{TEST_BACKUP_ID}/flagged-messages",
-                f"/api/backups/{TEST_BACKUP_ID}/message-overrides",
             ]:
                 with self.subTest(curator_path=path):
                     self.assertEqual(
@@ -1222,6 +1274,63 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                 ).status_code,
                 200,
             )
+
+        self._run_with_env(_checks)
+
+    def test_sync_reindex_cancel_and_merge_neighbors_rbac(self):
+        curator_cookies = session_cookie(
+            UID_CURATOR,
+            guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
+            jti="jti-c-ops",
+        )
+        participant_cookies = session_cookie(
+            UID_PARTICIPANT,
+            guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
+            jti="jti-p-ops",
+        )
+        viewer_cookies = session_cookie(
+            UID_VIEWER,
+            guilds=[{"id": TEST_GUILD_ID, "permissions": 0}],
+            jti="jti-v-ops",
+        )
+
+        def _checks():
+            # Curator, Participant, and Viewer MUST all get 403 on /sync, /reindex, and /cancel
+            for role_name, cookies in (
+                ("curator", curator_cookies),
+                ("participant", participant_cookies),
+                ("viewer", viewer_cookies),
+            ):
+                for path, payload in (
+                    (f"/api/backups/{TEST_BACKUP_ID}/sync", {"mode": "incremental"}),
+                    (f"/api/backups/{TEST_BACKUP_ID}/reindex", {"rescan_json": False}),
+                    (f"/api/backups/{TEST_BACKUP_ID}/cancel", None),
+                ):
+                    with self.subTest(role=role_name, path=path):
+                        kwargs = {"cookies": cookies}
+                        if payload is not None:
+                            kwargs["json"] = payload
+                        resp = self.client.post(path, **kwargs)
+                        self.assertEqual(resp.status_code, 403)
+
+            # Viewer and Participant MUST get 403 on GET /scenes/{id}/merge-neighbors; Curator gets 200
+            for role_name, cookies in (
+                ("viewer", viewer_cookies),
+                ("participant", participant_cookies),
+            ):
+                with self.subTest(role=role_name, route="merge-neighbors"):
+                    resp = self.client.get(
+                        f"/api/backups/{TEST_BACKUP_ID}/scenes/{self.scene_pk}/merge-neighbors",
+                        cookies=cookies,
+                    )
+                    self.assertEqual(resp.status_code, 403)
+
+            r_cur = self.client.get(
+                f"/api/backups/{TEST_BACKUP_ID}/scenes/{self.scene_pk}/merge-neighbors",
+                cookies=curator_cookies,
+            )
+            self.assertEqual(r_cur.status_code, 200)
+            self.assertEqual(r_cur.json()["status"], "success")
 
         self._run_with_env(_checks)
 

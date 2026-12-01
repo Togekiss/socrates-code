@@ -30,7 +30,15 @@ import utils.exceptions as exc  # noqa: E402
 import utils.tricks as t  # noqa: E402
 from db import audit_service, curation_service, event_service, scene_service  # noqa: E402
 from db.audit_models import AuditLog  # noqa: E402
-from db.models import BackupModel, ChannelModel, EventModel, SceneModel  # noqa: E402
+from db.models import (  # noqa: E402
+    BackupModel,
+    BackupRbacEntryModel,
+    ChannelModel,
+    EventModel,
+    RbacAccessLevel,
+    RbacTargetType,
+    SceneModel,
+)
 from db.session import (  # noqa: E402
     checkpoint_wal,
     close_all_engines,
@@ -39,11 +47,12 @@ from db.session import (  # noqa: E402
     init_db,
 )
 from models import SceneManager  # noqa: E402
-from tests.test_security_phase1 import (  # noqa: E402
+from tests.test_env import (  # noqa: E402
     INSTANCE_ADMIN_DISCORD_ID,
     STRONG_TEST_SECRET,
-    _make_jwt,
-    _make_test_client,
+    make_jwt,
+    make_test_client,
+    session_cookie,
 )
 from utils.path_safety import (  # noqa: E402
     DISCORD_MSG_LINK_RE,
@@ -64,20 +73,6 @@ UID_ADMIN = "200000000000000011"
 UID_CURATOR = "200000000000000012"
 ROLE_ADMIN_ID = "100000000000000011"
 ROLE_CURATOR_ID = "100000000000000012"
-
-
-def _cookie_for(sub: str, guilds=None, csrf: str = "phase4-csrf") -> dict:
-    tok = _make_jwt(
-        {
-            "sub": sub,
-            "username": f"user_{sub}",
-            "auth_method": "discord",
-            "authorized_guilds": guilds or [],
-            "jti": f"jti-{sub}",
-            "csrf": csrf,
-        }
-    )
-    return {"__session": tok}
 
 
 class TestSubprocessAndCommandHardening(unittest.TestCase):
@@ -271,8 +266,8 @@ class TestPathSafetyAndValidationHelpers(unittest.TestCase):
         )
 
 
-class TestHttpHardeningPhase4(unittest.TestCase):
-    """End-to-end HTTP tests for strict schemas, CSRF, CORS, query bounds, SSE limits, and sanitized 500s."""
+class TestHttpSecurityHardening(unittest.TestCase):
+    """End-to-end HTTP tests for strict schemas, CSRF, CORS, query bounds, and sanitized 500s."""
 
     @classmethod
     def setUpClass(cls):
@@ -282,21 +277,6 @@ class TestHttpHardeningPhase4(unittest.TestCase):
         cls.backup_dir.mkdir(parents=True)
         (cls.data_root / "out").mkdir(parents=True)
 
-        with open(cls.backup_dir / "backup_config.json", "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "server_id": TEST_GUILD_ID,
-                    "backup_id": TEST_BACKUP_ID,
-                    "rbac": {
-                        "adminRoleIds": [ROLE_ADMIN_ID],
-                        "curatorRoleIds": [ROLE_CURATOR_ID],
-                        "participantRoleIds": [],
-                        "restrictedUserIds": [],
-                        "blockedUserIds": [],
-                    },
-                },
-                f,
-            )
         with open(cls.backup_dir / "log.txt", "w", encoding="utf-8") as f:
             f.write("2026-01-01 INFO phase4 line 1\n")
 
@@ -327,6 +307,22 @@ class TestHttpHardeningPhase4(unittest.TestCase):
                     server_name="Phase4 Guild",
                     created_at=datetime.now(timezone.utc),
                 )
+            )
+            session.add_all(
+                [
+                    BackupRbacEntryModel(
+                        backup_id=TEST_BACKUP_ID,
+                        target_type=RbacTargetType.ROLE.value,
+                        access_level=RbacAccessLevel.ADMIN.value,
+                        discord_id=ROLE_ADMIN_ID,
+                    ),
+                    BackupRbacEntryModel(
+                        backup_id=TEST_BACKUP_ID,
+                        target_type=RbacTargetType.ROLE.value,
+                        access_level=RbacAccessLevel.CURATOR.value,
+                        discord_id=ROLE_CURATOR_ID,
+                    ),
+                ]
             )
             cat = ChannelModel(
                 backup_id=TEST_BACKUP_ID,
@@ -413,10 +409,8 @@ class TestHttpHardeningPhase4(unittest.TestCase):
         server.clear_bot_guilds_cache()
         server.clear_revoked_jtis()
         rbac.clear_rbac_caches()
-        with server._SSE_ACTIVE_STREAMS_LOCK:
-            server._SSE_ACTIVE_STREAMS.clear()
-        self.raw_client = _make_test_client(server.app, include_csrf_headers=False)
-        self.ui_client = _make_test_client(server.app, include_csrf_headers=True)
+        self.raw_client = make_test_client(server.app, include_csrf_headers=False)
+        self.ui_client = make_test_client(server.app, include_csrf_headers=True)
 
         self.env_patcher = patch.dict(
             os.environ,
@@ -458,7 +452,7 @@ class TestHttpHardeningPhase4(unittest.TestCase):
         close_all_engines()
 
     def test_csrf_middleware_enforces_origin_x_requested_with_and_csrf_token_with_audit(self):
-        admin_cookies = _cookie_for(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="good-csrf")
+        admin_cookies = session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="good-csrf")
 
         # 1. Missing X-Requested-With -> 403 + csrf.denied audit
         r_no_hdr = self.raw_client.put(
@@ -530,8 +524,8 @@ class TestHttpHardeningPhase4(unittest.TestCase):
             self.assertTrue(server.is_origin_allowed("https://socrates-backend-509220.web.app"))
 
     def test_strict_config_schemas_reject_dangerous_and_unknown_fields_with_422(self):
-        inst_cookies = _cookie_for(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
-        admin_cookies = _cookie_for(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
+        inst_cookies = session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
+        admin_cookies = session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
 
         malicious_payloads = [
             {"script": "evil.py", "args": ["-c", "import os"]},
@@ -553,14 +547,6 @@ class TestHttpHardeningPhase4(unittest.TestCase):
                     headers={"X-CSRF-Token": "adm-csrf"},
                 )
                 self.assertEqual(r_cfg.status_code, 422)
-
-                r_run = self.ui_client.post(
-                    f"/api/backups/{TEST_BACKUP_ID}/run",
-                    json=payload,
-                    cookies=admin_cookies,
-                    headers={"X-CSRF-Token": "adm-csrf"},
-                )
-                self.assertEqual(r_run.status_code, 422)
 
                 r_global = self.ui_client.put(
                     "/api/config/global",
@@ -592,7 +578,7 @@ class TestHttpHardeningPhase4(unittest.TestCase):
         self.assertEqual(r_valid.status_code, 200)
 
     def test_backup_path_traversal_and_server_id_validation(self):
-        admin_cookies = _cookie_for(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
+        admin_cookies = session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
 
         # Index entry with ../../outside_dir rejected with 400
         self.assertEqual(
@@ -615,15 +601,15 @@ class TestHttpHardeningPhase4(unittest.TestCase):
         )
         self.assertEqual(r_cat_denied.status_code, 403)
         # Invalid server_id (as InstanceAdmin) returns 400
-        inst_cookies = _cookie_for(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
+        inst_cookies = session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
         self.assertEqual(
             self.ui_client.get("/api/servers/not-a-snowflake/categories", cookies=inst_cookies).status_code,
             400,
         )
 
     def test_pagination_bounds_and_sql_like_escaping(self):
-        admin_cookies = _cookie_for(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
-        inst_cookies = _cookie_for(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
+        admin_cookies = session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
+        inst_cookies = session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
 
         for path in [
             f"/api/backups/{TEST_BACKUP_ID}/scenes?per_page=9999",
@@ -633,7 +619,6 @@ class TestHttpHardeningPhase4(unittest.TestCase):
             f"/api/backups/{TEST_BACKUP_ID}/events?per_page=500",
             f"/api/backups/{TEST_BACKUP_ID}/scene-issues?per_page=250",
             f"/api/backups/{TEST_BACKUP_ID}/flagged-messages?per_page=300",
-            f"/api/backups/{TEST_BACKUP_ID}/message-overrides?per_page=999",
             f"/api/backups/{TEST_BACKUP_ID}/logs?lines=5000",
         ]:
             with self.subTest(path=path):
@@ -673,34 +658,8 @@ class TestHttpHardeningPhase4(unittest.TestCase):
         iss_res = curation_service.get_scene_issues(TEST_BACKUP_ID, self.backup_dir.as_posix(), page=1, per_page=5000)
         self.assertEqual(iss_res["per_page"], 200)
 
-    def test_sse_stream_duration_and_concurrency_caps(self):
-        admin_cookies = _cookie_for(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
-
-        # Stream duration cap terminates stream cleanly
-        with patch.object(server, "SSE_MAX_DURATION_SECONDS", 0.05):
-            with self.ui_client.stream(
-                "GET", f"/api/backups/{TEST_BACKUP_ID}/logs/stream", cookies=admin_cookies
-            ) as resp:
-                self.assertEqual(resp.status_code, 200)
-                body = "".join(resp.iter_text())
-                self.assertIn("[Stream duration limit reached]", body)
-
-        # Stream count cleaned up in finally
-        with server._SSE_ACTIVE_STREAMS_LOCK:
-            self.assertEqual(server._SSE_ACTIVE_STREAMS.get(UID_ADMIN, 0), 0)
-            server._SSE_ACTIVE_STREAMS[UID_ADMIN] = server.SSE_MAX_CONCURRENT_STREAMS_PER_USER
-
-        try:
-            r_429 = self.ui_client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/logs/stream", cookies=admin_cookies
-            )
-            self.assertEqual(r_429.status_code, 429)
-        finally:
-            with server._SSE_ACTIVE_STREAMS_LOCK:
-                server._SSE_ACTIVE_STREAMS.clear()
-
     def test_500_errors_sanitize_paths_sql_and_tracebacks(self):
-        admin_cookies = _cookie_for(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
+        admin_cookies = session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID, "permissions": 8}], csrf="adm-csrf")
 
         with patch.object(
             server.curation_service,

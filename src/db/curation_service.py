@@ -228,6 +228,7 @@ def update_writer(
     display_name: Optional[str] = None,
     aliases: Optional[List[str]] = None,
     discord_user_id: Optional[str] = None,
+    clear_discord_user_id: bool = False,
 ) -> Dict[str, Any]:
     """Updates a writer's display name, aliases, or discord_user_id."""
     with db_session(backup_id=backup_id, backup_path=base_path) as session:
@@ -245,7 +246,9 @@ def update_writer(
         if display_name is not None and display_name.strip():
             writer.display_name = display_name.strip()
 
-        if discord_user_id is not None:
+        if clear_discord_user_id:
+            writer.discord_user_id = None
+        elif discord_user_id is not None:
             clean_uid = discord_user_id.strip() if discord_user_id.strip() else None
             # Check unique constraint on discord_user_id
             if clean_uid:
@@ -542,49 +545,6 @@ def create_writers_from_seen_discord_users(backup_id: str, base_path: str) -> Di
         "created_count": len(created),
         "writers": created,
     }
-
-
-# --- UNASSIGNED CHARACTERS QUEUE ---
-
-
-def get_unassigned_characters(backup_id: str, base_path: str) -> List[Dict[str, Any]]:
-    """Retrieves characters that currently have no writer assigned (writer_pk IS NULL)."""
-    require_db(base_path, backup_id=backup_id)
-    init_db(engine_or_backup_id=backup_id, backup_path=base_path)
-
-    with db_session(backup_id=backup_id, backup_path=base_path) as session:
-        stats_by_pk, _ = get_character_activity_stats(session, backup_id)
-        chars = (
-            session.query(CharacterModel)
-            .options(
-                selectinload(CharacterModel.names),
-                joinedload(CharacterModel.parent),
-            )
-            .filter(
-                CharacterModel.backup_id == str(backup_id),
-                CharacterModel.writer_pk.is_(None),
-            )
-            .order_by(CharacterModel.char_id)
-            .all()
-        )
-
-        result = []
-        for c in chars:
-            c_names = [n.name for n in sorted(c.names, key=lambda x: x.position)]
-            st = stats_by_pk.get(c.pk, {"scene_count": 0, "last_active_at": None, "last_channel_name": None})
-            result.append({
-                "id": c.char_id,
-                "names": c_names,
-                "origin": c.origin,
-                "activity": c.activity,
-                "version_type": c.version_type,
-                "group_id": c.group_pk,
-                "parent_id": c.parent.char_id if c.parent else None,
-                "scene_count": st["scene_count"],
-                "last_active_at": st["last_active_at"],
-                "last_channel_name": st["last_channel_name"],
-            })
-        return result
 
 
 def assign_character_writer(
@@ -2808,62 +2768,6 @@ def create_manual_scene_split(
             "resolved_note": issue.resolved_note,
             "action_performed": True,
         }
-
-
-# --- BACKWARD COMPATIBILITY OVERRIDE WRAPPERS ---
-
-
-def promote_flagged_message(
-    backup_id: str,
-    base_path: str,
-    message_id: str,
-    content: Optional[str] = None,
-    author: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Backward-compatible wrapper for promoting a flagged message to override."""
-    res = resolve_flagged_message(
-        backup_id=backup_id,
-        base_path=base_path,
-        message_id=message_id,
-        resolution=FlaggedResolution.OVERRIDE.value,
-        override_content=content,
-        override_author=author,
-    )
-    return {
-        "status": "success",
-        "message_id": message_id,
-        "promoted_at": res["resolved_at"],
-    }
-
-
-def get_message_overrides(
-    backup_id: str, base_path: str, page: int = 1, per_page: int = 50
-) -> Dict[str, Any]:
-    """Backward-compatible retrieval of active message overrides."""
-    res = get_flagged_messages(
-        backup_id=backup_id,
-        base_path=base_path,
-        status="resolved",
-        resolution=FlaggedResolution.OVERRIDE.value,
-        page=page,
-        per_page=per_page,
-    )
-    overrides = []
-    for m in res.get("messages", []):
-        item = dict(m)
-        if item.get("override_content") is not None:
-            item["content"] = item["override_content"]
-        if item.get("override_author") is not None:
-            item["author"] = item["override_author"]
-        overrides.append(item)
-    res["overrides"] = overrides
-    return res
-
-
-def delete_message_override(backup_id: str, base_path: str, message_id: str) -> Dict[str, Any]:
-    """Backward-compatible deletion of an override (reopens the message)."""
-    reopen_flagged_message(backup_id=backup_id, base_path=base_path, message_id=message_id)
-    return {"status": "success", "deleted_override_message_id": message_id}
 
 
 def get_overrides_map(backup_id: str, base_path: str) -> Dict[str, Dict[str, Any]]:

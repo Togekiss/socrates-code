@@ -7,20 +7,17 @@ from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = PROJECT_ROOT / "src"
-TESTS_DIR = PROJECT_ROOT / "tests"
 if SRC_DIR.as_posix() not in sys.path:
     sys.path.insert(0, SRC_DIR.as_posix())
 if PROJECT_ROOT.as_posix() not in sys.path:
     sys.path.insert(0, PROJECT_ROOT.as_posix())
-if TESTS_DIR.as_posix() not in sys.path:
-    sys.path.insert(0, TESTS_DIR.as_posix())
 
 import server  # noqa: E402
-from test_security_phase1 import (  # noqa: E402
+from tests.test_env import (  # noqa: E402
     INSTANCE_ADMIN_DISCORD_ID,
     STRONG_TEST_SECRET,
-    _make_jwt,
-    _make_test_client,
+    make_jwt,
+    make_test_client,
 )
 
 EXPECTED_API_SECURITY_HEADERS = {
@@ -32,7 +29,7 @@ EXPECTED_API_SECURITY_HEADERS = {
 }
 
 
-class Phase5ApiSecurityHeadersTests(unittest.TestCase):
+class TestApiSecurityHeaders(unittest.TestCase):
     """Verify baseline security and no-store caching headers on all /api/* HTTP responses."""
 
     def _assert_api_headers(self, response):
@@ -45,7 +42,7 @@ class Phase5ApiSecurityHeadersTests(unittest.TestCase):
 
     def test_api_health_and_unauthenticated_401_include_security_headers(self):
         with patch.dict(os.environ, {"JWT_SECRET": STRONG_TEST_SECRET, "SOCRATES_ENV": "test"}, clear=False):
-            client = _make_test_client(server.app)
+            client = make_test_client(server.app)
             health_res = client.get("/api/health")
             self.assertEqual(health_res.status_code, 200)
             self._assert_api_headers(health_res)
@@ -55,7 +52,7 @@ class Phase5ApiSecurityHeadersTests(unittest.TestCase):
             self._assert_api_headers(unauth_res)
 
     def test_authenticated_api_response_includes_security_headers(self):
-        tok = _make_jwt(
+        tok = make_jwt(
             {
                 "sub": INSTANCE_ADMIN_DISCORD_ID,
                 "username": "inst-admin",
@@ -72,14 +69,14 @@ class Phase5ApiSecurityHeadersTests(unittest.TestCase):
             },
             clear=False,
         ):
-            client = _make_test_client(server.app)
+            client = make_test_client(server.app)
             client.cookies.set("__session", tok)
             res = client.get("/api/backups")
             self.assertEqual(res.status_code, 200)
             self._assert_api_headers(res)
 
     def test_csrf_denied_early_responses_include_security_headers(self):
-        tok = _make_jwt(
+        tok = make_jwt(
             {
                 "sub": INSTANCE_ADMIN_DISCORD_ID,
                 "username": "inst-admin",
@@ -90,13 +87,13 @@ class Phase5ApiSecurityHeadersTests(unittest.TestCase):
         )
         with patch.dict(os.environ, {"JWT_SECRET": STRONG_TEST_SECRET, "SOCRATES_ENV": "test"}, clear=False):
             # Missing X-Requested-With -> 403 early return
-            client_no_xrw = _make_test_client(server.app, include_csrf_headers=False)
+            client_no_xrw = make_test_client(server.app, include_csrf_headers=False)
             res1 = client_no_xrw.post("/api/auth/logout")
             self.assertEqual(res1.status_code, 403)
             self._assert_api_headers(res1)
 
             # Untrusted Origin -> 403 early return
-            client = _make_test_client(server.app)
+            client = make_test_client(server.app)
             res2 = client.post("/api/auth/logout", headers={"Origin": "https://evil.example"})
             self.assertEqual(res2.status_code, 403)
             self._assert_api_headers(res2)
@@ -108,7 +105,7 @@ class Phase5ApiSecurityHeadersTests(unittest.TestCase):
             self._assert_api_headers(res3)
 
 
-class Phase5FirebaseHostingAndContainerHygieneTests(unittest.TestCase):
+class TestFirebaseHostingAndContainerHygiene(unittest.TestCase):
     """Verify Firebase Hosting CSP/security headers, Dockerfile hardening, and ignore lists."""
 
     def test_firebase_json_contains_strict_csp_and_security_headers(self):
@@ -220,38 +217,8 @@ class Phase5FirebaseHostingAndContainerHygieneTests(unittest.TestCase):
         self.assertNotIn("scripts", dev_deps)
 
 
-class Phase5FrontendRbacAndBundleHygieneTests(unittest.TestCase):
-    """Verify frontend RBAC/privacy guards and clean production bundle."""
-
-    def test_rbac_helpers_and_ui_guards_present(self):
-        rbac_path = PROJECT_ROOT / "ui" / "src" / "utils" / "rbac.ts"
-        if not rbac_path.exists():
-            self.skipTest("Repo-only path ui/src/utils/rbac.ts not present in container")
-        rbac_src = rbac_path.read_text(encoding="utf-8")
-        self.assertIn("safeDiscordUrl", rbac_src)
-        self.assertIn("safeDiscordAvatarUrl", rbac_src)
-        self.assertIn("getEffectiveRoleLevel", rbac_src)
-
-        app_src = (PROJECT_ROOT / "ui" / "src" / "App.tsx").read_text(encoding="utf-8")
-        self.assertIn("isInstanceAdmin", app_src)
-        self.assertIn("AccessDeniedState", app_src)
-        self.assertIn("botInGuild === false", app_src)
-        self.assertNotIn("window.location.hostname === 'localhost'", app_src)
-
-        sidebar_src = (PROJECT_ROOT / "ui" / "src" / "components" / "layout" / "Sidebar.tsx").read_text(encoding="utf-8")
-        self.assertIn("user?.is_instance_admin === true", sidebar_src)
-        self.assertIn("resolvedRoleLevel >= 3", sidebar_src)
-        self.assertIn("resolvedRoleLevel >= 4", sidebar_src)
-
-        writers_src = (PROJECT_ROOT / "ui" / "src" / "components" / "WritersTab.tsx").read_text(encoding="utf-8")
-        self.assertIn("showDiscordId", writers_src)
-        self.assertIn("canCurate", writers_src)
-
-        writer_modal_src = (PROJECT_ROOT / "ui" / "src" / "components" / "curation" / "WriterEditModal.tsx").read_text(encoding="utf-8")
-        self.assertIn("isParticipantSelfEdit", writer_modal_src)
-
-        char_modal_src = (PROJECT_ROOT / "ui" / "src" / "components" / "characters" / "CharacterEditModal.tsx").read_text(encoding="utf-8")
-        self.assertIn("isParticipantMode", char_modal_src)
+class TestFrontendBundleHygiene(unittest.TestCase):
+    """Verify clean production bundle without dev-login leakage."""
 
     def test_production_dist_has_no_dev_login_endpoint(self):
         dist_assets = PROJECT_ROOT / "ui" / "dist" / "assets"

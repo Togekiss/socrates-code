@@ -53,7 +53,6 @@ export const EventsTab = ({
   const [characterLogic, setCharacterLogic] = useState<'AND' | 'OR'>('AND');
   const [writersFilter, setWritersFilter] = useState<string[]>([]);
   const [writerLogic, setWriterLogic] = useState<'AND' | 'OR'>('AND');
-  const [typesFilter, setTypesFilter] = useState<string[]>([]);
   const [statusesFilter, setStatusesFilter] = useState<string[]>([]);
   const [includeAlterEgos, setIncludeAlterEgos] = useState(true);
   const [includeFamiliars, setIncludeFamiliars] = useState(true);
@@ -100,7 +99,6 @@ export const EventsTab = ({
       params.append('sort', sortOrder);
       if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
 
-      typesFilter.forEach(t => params.append('types', t));
       statusesFilter.forEach(s => params.append('statuses', s));
 
       if (before) params.append('before', before);
@@ -130,7 +128,6 @@ export const EventsTab = ({
     [
       sortOrder,
       debouncedSearch,
-      typesFilter,
       statusesFilter,
       before,
       after,
@@ -185,7 +182,6 @@ export const EventsTab = ({
     includeNPCs,
     writersFilter,
     writerLogic,
-    typesFilter,
     statusesFilter,
     before,
     after,
@@ -259,8 +255,6 @@ export const EventsTab = ({
           setWritersFilter={setWritersFilter}
           writerLogic={writerLogic}
           setWriterLogic={setWriterLogic}
-          typesFilter={typesFilter}
-          setTypesFilter={setTypesFilter}
           statusesFilter={statusesFilter}
           setStatusesFilter={setStatusesFilter}
           includeAlterEgos={includeAlterEgos}

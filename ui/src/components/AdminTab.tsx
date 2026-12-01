@@ -21,7 +21,7 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
   const [logs, setLogs] = useState<string[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
-  const [activeTestAction, setActiveTestAction] = useState<'reset' | 'migrate' | 'suite' | 'upgrade-all' | null>(null);
+  const [activeTestAction, setActiveTestAction] = useState<'reset' | 'seed' | 'suite' | 'upgrade-all' | null>(null);
   const [testResult, setTestResult] = useState<AdminTestActionResponse | null>(null);
 
   const fetchLogs = () => {
@@ -61,7 +61,7 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
     api.updateGlobalConfig(newConfig).catch(console.error);
   };
 
-  const handleTestAction = async (action: 'reset' | 'migrate' | 'suite' | 'upgrade-all') => {
+  const handleTestAction = async (action: 'reset' | 'seed' | 'suite' | 'upgrade-all') => {
     if (activeTestAction) return;
     setActiveTestAction(action);
     setTestResult(null);
@@ -70,8 +70,8 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
       let res: AdminTestActionResponse;
       if (action === 'reset') {
         res = await api.resetTestingBackup();
-      } else if (action === 'migrate') {
-        res = await api.migrateTestingBackup();
+      } else if (action === 'seed') {
+        res = await api.seedTestingBackup();
       } else if (action === 'upgrade-all') {
         res = await api.upgradeAllDatabases();
       } else {
@@ -120,12 +120,12 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => handleTestAction('migrate')}
+            onClick={() => handleTestAction('seed')}
             disabled={isTestBusy}
-            loading={activeTestAction === 'migrate'}
+            loading={activeTestAction === 'seed'}
             icon={<Database size={15} />}
           >
-            Migrate Testing Backup
+            Seed Testing Backup
           </Button>
 
           <Button

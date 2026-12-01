@@ -205,11 +205,6 @@ export interface BackupConfig {
 }
 
 export interface GlobalConfig {
-  data_dir?: string;
-  discord_token?: string;
-  client_id?: string;
-  client_secret?: string;
-  redirect_uri?: string;
   admin?: AdminConfig;
   [key: string]: unknown;
 }
@@ -262,7 +257,6 @@ export interface Character {
 
 export interface CharacterGroupMember { id: number; name: string; }
 export interface CharacterGroup { id: number; name?: string; names: string[]; members: Array<CharacterGroupMember | number>; }
-export interface Writer { id: number; name: string; aliases: string[]; }
 
 export interface WriterDetailed {
   id: number;
@@ -511,12 +505,6 @@ export interface FullContentResponse {
   source: 'local_json' | 'discord_api' | 'deleted_fallback' | 'excerpt_fallback' | string;
 }
 
-export interface MessageOverride {
-  id: number; message_id: string; channel_name: string; channel_discord_id: string;
-  content: string; author: DiscordAuthor; discord_link: string; created_at: string | null;
-  is_excerpt_truncated?: boolean; is_deleted?: boolean; channel_is_deleted?: boolean; message_is_deleted?: boolean;
-}
-
 export interface PaginatedResponse {
   total_items: number; current_page: number; per_page: number; total_pages: number;
 }
@@ -533,7 +521,6 @@ export interface FlaggedMessagesResponse extends PaginatedResponse {
   scope_counts?: Record<string, number>;
 }
 
-export interface MessageOverridesResponse extends PaginatedResponse { overrides: MessageOverride[]; }
 export interface ScenesResponse extends PaginatedResponse { scenes: Scene[]; }
 export interface SessionsResponse extends PaginatedResponse { sessions: ChatSession[]; scenes?: Scene[]; }
 export interface EventsResponse extends PaginatedResponse { events: EventRecord[]; }

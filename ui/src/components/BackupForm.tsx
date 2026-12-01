@@ -141,15 +141,7 @@ export const BackupForm = ({
       .getServerCategories(admin.serverId)
       .then(res => {
         const stripCatPrefix = (val: string) => val.replace(/^\d+#\s*/, '').trim();
-        if (Array.isArray(res)) {
-          setServerCategories(
-            res.map(cat =>
-              typeof cat === 'object' && cat !== null && 'name' in cat
-                ? { ...cat, name: stripCatPrefix(String((cat as { name?: unknown }).name ?? '')) }
-                : cat
-            )
-          );
-        } else if (typeof res === 'object' && res !== null) {
+        if (typeof res === 'object' && res !== null) {
           setServerCategories(
             Object.entries(res).map(([id, name]) => ({
               id,

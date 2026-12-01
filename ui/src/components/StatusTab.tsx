@@ -63,7 +63,6 @@ export const StatusTab = ({
   const isParentManaged = parentInfo !== undefined || parentError !== undefined || parentLoading !== undefined;
   const [info, setInfo] = useState<BackupInfo | null>(parentInfo ?? null);
   const [summary, setSummary] = useState<CurationSummary | null>(parentSummary ?? null);
-  const [numWriters, setNumWriters] = useState<number>(parentInfo?.number_of_writers ?? 0);
   const [error, setError] = useState<string | null>(parentError ?? null);
   const [activeHierarchyView, setActiveHierarchyView] = useState<'categories' | 'channels' | 'threads' | null>(null);
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
@@ -80,7 +79,6 @@ export const StatusTab = ({
     let cancelled = false;
     setInfo(null);
     setSummary(null);
-    setNumWriters(0);
     setError(null);
 
     api
@@ -109,26 +107,7 @@ export const StatusTab = ({
     setInfo(parentInfo ?? null);
     setSummary(parentSummary ?? null);
     setError(parentError ?? null);
-    setNumWriters(parentInfo?.number_of_writers ?? 0);
   }, [isParentManaged, parentInfo, parentSummary, parentError]);
-
-  const infoId = info?.id;
-  const infoWritersCount = info?.number_of_writers;
-  useEffect(() => {
-    if (!backupId || !infoId || typeof infoWritersCount === 'number') return;
-    let cancelled = false;
-    api
-      .getWriters(backupId)
-      .then(w => {
-        if (!cancelled) setNumWriters(Array.isArray(w) ? w.length : 0);
-      })
-      .catch(() => {
-        if (!cancelled) setNumWriters(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [backupId, infoId, infoWritersCount]);
 
   if (!backupId) {
     return (
@@ -172,7 +151,7 @@ export const StatusTab = ({
   const numSessions = info.number_of_sessions ?? 0;
   const numEvents = info.number_of_events ?? 0;
   const numCharacters = getCount(info.number_of_characters, info.characters);
-  const numWritersVal = info.number_of_writers ?? numWriters;
+  const numWritersVal = info.number_of_writers ?? 0;
   const numCategories = getCount(info.number_of_categories, info.categories);
   const numChannels = getCount(info.number_of_channels, info.channels);
   const numThreads = getCount(info.number_of_threads, info.threads);

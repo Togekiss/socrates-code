@@ -695,25 +695,6 @@ def update_character(
         }
 
 
-def get_writers(backup_id: str, base_path: str) -> List[str]:
-    """Retrieves all distinct writer names and aliases."""
-    _require_valid_db(backup_id, base_path)
-    with db_session(backup_id=backup_id, backup_path=base_path) as session:
-        writers = (
-            session.query(WriterModel)
-            .options(selectinload(WriterModel.aliases))
-            .filter(WriterModel.backup_id == str(backup_id))
-            .all()
-        )
-
-        distinct_writers = set()
-        for w in writers:
-            distinct_writers.add(w.display_name)
-            for a in w.aliases:
-                distinct_writers.add(a.alias)
-        return sorted(list(distinct_writers))
-
-
 def get_groups(backup_id: str, base_path: str) -> List[Dict[str, Any]]:
     """Retrieves all character groups for the backup."""
     _require_valid_db(backup_id, base_path)

@@ -2,7 +2,7 @@
 Runtime helpers for resetting, seeding, and staging isolated test backups.
 
 Kept in `src/db/` with zero imports from `tests/` or `unittest` so production
-API endpoints (`/api/admin/test-backup/reset`, `/api/admin/test-backup/migrate`,
+API endpoints (`/api/admin/test-backup/reset`, `/api/admin/test-backup/seed`,
 `/api/admin/tests/run`) never trigger test-harness isolation or inject `unittest`
 into `sys.modules`.
 """
@@ -15,10 +15,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from res import constants as c
 from utils import exceptions as exc
@@ -58,13 +59,196 @@ from db.session import (
 from db.snapshots import export_backup_info_snapshot, export_character_list_snapshot
 from db.config_service import build_category_name_to_id_map, populate_config_models_from_dict
 from db.upgrade import _populate_skeletons_and_collect_users, parse_datetime
-from deprecated.migrate import (
-    cluster_writers,
-    extract_group_names,
-    migrate_channels,
-)
 
 _TEST_FIXTURE_CACHE_LOCK = threading.Lock()
+_SEED_SQLITE_CACHE_LOCK = threading.Lock()
+
+# Verified high-confidence Discord User ID links for test backup writer clustering
+DISCORD_USER_ID_LINKS: Dict[str, str] = {
+    "kei": "189839589991645185",
+    "mastermilkgane": "189839589991645185",
+    "meli": "283733331122716672",
+    "melissenpai": "283733331122716672",
+    "prim": "200668852713947137",
+    "cureprimulas": "200668852713947137",
+    "ogi": "1036826326214127687",
+    "daisybirdie.": "1036826326214127687",
+    "rasha": "501081344328204298",
+    "pen_gui": "501081344328204298",
+    "luke": "612939395141599232",
+    "stxrfell": "612939395141599232",
+    "red": "374424148702920705",
+    "crazyredridinghood": "374424148702920705",
+    "rei": "315007560346238988",
+    "reisodi": "315007560346238988",
+    "clear": "355535781349294081",
+    "bigpapa_": "355535781349294081",
+    "dreamy": "488998675331284992",
+    "dreamfreaks": "488998675331284992",
+    "jess": "937860419077406760",
+    "jess_5120": "937860419077406760",
+    "bara": "316311544214585345",
+    "meghawhopp": "316311544214585345",
+    "summer": "206892967007485953",
+    "summerbummer": "206892967007485953",
+    "sheepie": "347719740640198667",
+    "baasama": "347719740640198667",
+    "shay": "267874999568695298",
+    "spacebrawler": "267874999568695298",
+    "vinnie": "234355084115443712",
+    "love_exi3": "234355084115443712",
+    "beth": "209769525137113098",
+    "gentlebara": "209769525137113098",
+    "yuki": "316326852593451009",
+    "yuki_ikusaba": "316326852593451009",
+    "onyx": "343912046515191808",
+    "cuminboy": "343912046515191808",
+    "kiyo": "323326957213188096",
+    "kiyomizuki": "323326957213188096",
+}
+
+
+class UnionFind:
+    """Disjoint Set Union helper for writer alias clustering."""
+
+    def __init__(self):
+        self.parent: Dict[str, str] = {}
+
+    def find(self, x: str) -> str:
+        if self.parent.setdefault(x, x) != x:
+            self.parent[x] = self.find(self.parent[x])
+        return self.parent[x]
+
+    def union(self, x: str, y: str):
+        root_x = self.find(x)
+        root_y = self.find(y)
+        if root_x != root_y:
+            self.parent[root_y] = root_x
+
+
+def cluster_writers(characters_data: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Clusters writers across all characters and nested tuppers."""
+    uf = UnionFind()
+    canonical_display: Dict[str, str] = {}
+    cluster_aliases: Dict[str, Set[str]] = {}
+
+    def collect_writer_lists(item: Dict[str, Any]):
+        w_raw = item.get("writer", [])
+        if isinstance(w_raw, str):
+            w_raw = [w_raw]
+        cleaned = [w.strip() for w in w_raw if w and w.strip()]
+        if cleaned:
+            root = cleaned[0].lower()
+            if root not in canonical_display:
+                canonical_display[root] = cleaned[0]
+            for w in cleaned[1:]:
+                uf.union(root, w.lower())
+        for child in item.get("other_versions", []):
+            collect_writer_lists(child)
+
+    for item in characters_data:
+        collect_writer_lists(item)
+
+    def register_aliases(item: Dict[str, Any]):
+        w_raw = item.get("writer", [])
+        if isinstance(w_raw, str):
+            w_raw = [w_raw]
+        for w in w_raw:
+            w_strip = w.strip()
+            if w_strip:
+                root = uf.find(w_strip.lower())
+                cluster_aliases.setdefault(root, set()).add(w_strip)
+        for child in item.get("other_versions", []):
+            register_aliases(child)
+
+    for item in characters_data:
+        register_aliases(item)
+
+    writers_by_root: Dict[str, Dict[str, Any]] = {}
+    for root, aliases in cluster_aliases.items():
+        display_name = canonical_display.get(root) or sorted(aliases)[0]
+        matched_discord_id = None
+        for a in aliases:
+            if a.lower() in DISCORD_USER_ID_LINKS:
+                matched_discord_id = DISCORD_USER_ID_LINKS[a.lower()]
+                break
+        writers_by_root[root] = {
+            "display_name": display_name,
+            "discord_user_id": matched_discord_id,
+            "aliases": sorted(list(aliases)),
+        }
+
+    return writers_by_root
+
+
+def extract_group_names(names: List[str]) -> List[str]:
+    """Extracts clean group names by filtering out writer qualifiers (e.g. (Ogi), Ogi!)."""
+    cleaned: List[str] = []
+    for n in names:
+        if re.search(r'\([^)]*\)', n) or re.search(r'^\S+!', n):
+            continue
+        trimmed = n.strip()
+        if trimmed and trimmed not in cleaned:
+            cleaned.append(trimmed)
+    return cleaned
+
+
+def migrate_channels(session, backup_id: str, categories_data: List[Dict[str, Any]]) -> Dict[str, ChannelModel]:
+    """Inserts categories, channels, and threads hierarchy into ChannelModel."""
+    channel_map: Dict[str, ChannelModel] = {}
+
+    for cat_data in categories_data:
+        cat_model = ChannelModel(
+            backup_id=str(backup_id),
+            discord_id=str(cat_data["id"]),
+            type="GuildCategory",
+            parent_pk=None,
+            name=str(cat_data.get("name", "")),
+            position=int(cat_data.get("position", 0)),
+            path=str(cat_data.get("path", "")),
+            is_deleted=bool(cat_data.get("is_deleted", False)),
+            message_count=None,
+            sync_status="synced",
+        )
+        session.add(cat_model)
+        session.flush()
+        channel_map[cat_model.discord_id] = cat_model
+
+        for chan_data in cat_data.get("channels", []):
+            chan_model = ChannelModel(
+                backup_id=str(backup_id),
+                discord_id=str(chan_data["id"]),
+                type=str(chan_data.get("type", "GuildTextChat")),
+                parent_pk=cat_model.pk,
+                name=str(chan_data.get("name", "")),
+                position=int(chan_data.get("position", 0)),
+                path=str(chan_data.get("path", "")),
+                is_deleted=bool(chan_data.get("is_deleted", False)),
+                message_count=chan_data.get("number_of_messages"),
+                sync_status="synced",
+            )
+            session.add(chan_model)
+            session.flush()
+            channel_map[chan_model.discord_id] = chan_model
+
+            for thr_data in chan_data.get("threads", []):
+                thr_model = ChannelModel(
+                    backup_id=str(backup_id),
+                    discord_id=str(thr_data["id"]),
+                    type=str(thr_data.get("type", "GuildPublicThread")),
+                    parent_pk=chan_model.pk,
+                    name=str(thr_data.get("name", "")),
+                    position=int(thr_data.get("position", 0)),
+                    path=str(thr_data.get("path", "")),
+                    is_deleted=bool(thr_data.get("is_deleted", False)),
+                    message_count=thr_data.get("number_of_messages"),
+                    sync_status="synced",
+                )
+                session.add(thr_model)
+                session.flush()
+                channel_map[thr_model.discord_id] = thr_model
+
+    return channel_map
 
 
 def _resolve_data_root(data_root: Optional[Union[str, Path]] = None) -> Path:
@@ -74,6 +258,42 @@ def _resolve_data_root(data_root: Optional[Union[str, Path]] = None) -> Path:
     if env_root:
         return Path(env_root)
     return Path(c.DATA_ROOT)
+
+
+def _compute_dir_fingerprint(root: Path, exclude_runtime_artifacts: bool = False) -> str:
+    """Returns a fast SHA-256 fingerprint of relative file paths, sizes, and mtimes under `root`."""
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        if exclude_runtime_artifacts and (
+            p.name == ".sync.lock"
+            or p.name == "log.txt"
+            or p.name.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm", ".bak"))
+        ):
+            continue
+        st = p.stat()
+        rel = p.relative_to(root).as_posix()
+        h.update(f"{rel}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def _compute_dir_content_fingerprint(root: Path) -> str:
+    """Returns a content-based SHA-256 fingerprint of fixture files under `root` (immune to mtime changes)."""
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        if (
+            p.name == ".sync.lock"
+            or p.name == "log.txt"
+            or p.name.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm", ".bak"))
+        ):
+            continue
+        rel = p.relative_to(root).as_posix()
+        file_hash = hashlib.sha256(p.read_bytes()).hexdigest()
+        h.update(f"{rel}:{p.stat().st_size}:{file_hash}\n".encode("utf-8"))
+    return h.hexdigest()
 
 
 def stage_tmp_test_data_root(
@@ -97,16 +317,29 @@ def stage_tmp_test_data_root(
     if src_clean.exists():
         digest = hashlib.sha256(os.path.realpath(src_clean).encode("utf-8")).hexdigest()[:16]
         cache_dir = Path(tempfile.gettempdir()) / "socrates_test_fixture_cache" / f"clean_{digest}"
+        src_fingerprint = _compute_dir_fingerprint(src_clean)
+        marker_file = cache_dir / ".cache_complete"
         with _TEST_FIXTURE_CACHE_LOCK:
-            if not ((cache_dir / "backup_config.json").exists() or (cache_dir / "Info").exists()):
+            cache_valid = (
+                (cache_dir / "backup_config.json").is_file()
+                and (cache_dir / "Info" / "backup_info.json").is_file()
+                and marker_file.is_file()
+                and marker_file.read_text(encoding="utf-8") == src_fingerprint
+            )
+            if not cache_valid:
+                staging_cache = cache_dir.parent / f"clean_{digest}.tmp_{os.getpid()}_{threading.get_ident()}"
+                shutil.rmtree(staging_cache, ignore_errors=True)
+                staging_cache.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src_clean, staging_cache)
+                (staging_cache / ".cache_complete").write_text(src_fingerprint, encoding="utf-8")
                 shutil.rmtree(cache_dir, ignore_errors=True)
-                cache_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src_clean, cache_dir)
+                staging_cache.rename(cache_dir)
 
         dst_clean = backups_dir / "Elysium-sql-tests-clean"
         dst_test = backups_dir / "Elysium-sql-tests"
-        shutil.copytree(cache_dir, dst_clean, dirs_exist_ok=True)
-        shutil.copytree(cache_dir, dst_test, dirs_exist_ok=True)
+        ignore_marker = shutil.ignore_patterns(".cache_complete")
+        shutil.copytree(cache_dir, dst_clean, dirs_exist_ok=True, ignore=ignore_marker)
+        shutil.copytree(cache_dir, dst_test, dirs_exist_ok=True, ignore=ignore_marker)
         update_dir = dst_test / "Update"
         if update_dir.exists():
             shutil.rmtree(update_dir, ignore_errors=True)
@@ -349,6 +582,120 @@ def _seed_writers_and_characters(
     return char_id_to_pk, char_name_to_id, counts
 
 
+def _compute_seed_cache_key(
+    b_id: str,
+    b_name: str,
+    server_id: str,
+    server_name: str,
+    backup_path_field: str,
+    resolved_mode: str,
+    include_scenes: bool,
+    include_skeletons: bool,
+    b_path: Path,
+) -> str:
+    """Computes a deterministic cache key for pre-seeded SQLite test snapshots."""
+    payload = {
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "backup_id": b_id,
+        "backup_name": b_name,
+        "server_id": server_id,
+        "server_name": server_name,
+        "backup_path_field": backup_path_field,
+        "storage_mode": resolved_mode,
+        "include_scenes": bool(include_scenes),
+        "include_skeletons": bool(include_skeletons),
+        "fixture_fp": _compute_dir_content_fingerprint(b_path),
+    }
+    encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:24]
+
+
+def _try_restore_seeded_sqlite_cache(
+    seed_cache_dir: Path,
+    b_id: str,
+    b_path: Path,
+) -> Optional[Dict[str, Any]]:
+    """Restores cached backup.sqlite/skeletons.sqlite into `b_path` if a valid snapshot exists."""
+    with _SEED_SQLITE_CACHE_LOCK:
+        marker = seed_cache_dir / ".seed_complete"
+        cached_db = seed_cache_dir / "backup.sqlite"
+        metrics_file = seed_cache_dir / "metrics.json"
+        if not (marker.is_file() and cached_db.is_file() and metrics_file.is_file()):
+            return None
+        try:
+            metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+
+        try:
+            from models import SceneManager
+
+            SceneManager.clear_cache(b_id)
+        except Exception:
+            pass
+        close_engine(backup_id=b_id, backup_path=b_path.as_posix(), sync=False, invalidate_cache=True)
+        invalidate_sqlite_tmp_cache(backup_path=b_path.as_posix())
+        close_all_engines()
+        gc.collect()
+
+        for fname in (
+            "backup.sqlite",
+            "backup.sqlite-wal",
+            "backup.sqlite-shm",
+            "skeletons.sqlite",
+            "skeletons.sqlite-wal",
+            "skeletons.sqlite-shm",
+        ):
+            try:
+                (b_path / fname).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        shutil.copy2(cached_db, b_path / "backup.sqlite")
+        cached_skel = seed_cache_dir / "skeletons.sqlite"
+        if cached_skel.is_file():
+            shutil.copy2(cached_skel, b_path / "skeletons.sqlite")
+
+    t.invalidate_backups_index_cache()
+    return metrics
+
+
+def _save_seeded_sqlite_cache(
+    seed_cache_dir: Path,
+    b_id: str,
+    b_path: Path,
+    report_metrics: Dict[str, Any],
+) -> None:
+    """Checkpoints WAL and atomically saves seeded SQLite DBs + metrics into `seed_cache_dir`."""
+    close_engine(backup_id=b_id, backup_path=b_path.as_posix(), sync=True, invalidate_cache=False)
+    close_all_engines()
+    gc.collect()
+
+    src_db = b_path / "backup.sqlite"
+    if not src_db.is_file():
+        return
+
+    with _SEED_SQLITE_CACHE_LOCK:
+        staging_dir = seed_cache_dir.parent / f"{seed_cache_dir.name}.tmp_{os.getpid()}_{threading.get_ident()}"
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(src_db, staging_dir / "backup.sqlite")
+            src_skel = b_path / "skeletons.sqlite"
+            if src_skel.is_file():
+                shutil.copy2(src_skel, staging_dir / "skeletons.sqlite")
+            (staging_dir / "metrics.json").write_text(
+                json.dumps(report_metrics),
+                encoding="utf-8",
+            )
+            (staging_dir / ".seed_complete").write_text("ok", encoding="utf-8")
+            shutil.rmtree(seed_cache_dir, ignore_errors=True)
+            staging_dir.rename(seed_cache_dir)
+        except Exception:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
+
 def seed_test_backup(
     backup_id: str = "1791895360",
     backup_path: Optional[str] = None,
@@ -412,6 +759,29 @@ def seed_test_backup(
     resolved_mode = storage_mode or (
         StorageMode.FULL.value if (b_path / "Data").is_dir() else StorageMode.BACKUPLESS.value
     )
+    server_id = str((backup or {}).get("server_id") or backup_info.get("id") or "")
+    server_name = str((backup or {}).get("server_name") or backup_info.get("name") or "")
+    backup_path_field = str((backup or {}).get("path") or "")
+
+    seed_cache_dir: Optional[Path] = None
+    if skip_snapshots:
+        import tempfile
+
+        seed_key = _compute_seed_cache_key(
+            b_id=b_id,
+            b_name=b_name,
+            server_id=server_id,
+            server_name=server_name,
+            backup_path_field=backup_path_field,
+            resolved_mode=resolved_mode,
+            include_scenes=include_scenes,
+            include_skeletons=include_skeletons,
+            b_path=b_path,
+        )
+        seed_cache_dir = Path(tempfile.gettempdir()) / "socrates_seed_sqlite_cache" / f"seed_{seed_key}"
+        cached_metrics = _try_restore_seeded_sqlite_cache(seed_cache_dir, b_id, b_path)
+        if cached_metrics is not None:
+            return cached_metrics
 
     close_engine(backup_id=b_id, backup_path=b_path.as_posix(), sync=False, invalidate_cache=True)
     close_all_engines()
@@ -609,6 +979,9 @@ def seed_test_backup(
 
     if is_sqlite_tmp_cache_enabled():
         sync_dirty_sqlite_dbs(force=True)
+
+    if seed_cache_dir is not None:
+        _save_seeded_sqlite_cache(seed_cache_dir, b_id, b_path, report_metrics)
 
     t.invalidate_backups_index_cache()
     return report_metrics

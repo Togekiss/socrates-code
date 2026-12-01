@@ -43,7 +43,6 @@ from db.models import (
     FlaggedMessageModel,
     SchemaVersionModel,
     CURRENT_SCHEMA_VERSION,
-    Scope,
     Step,
     Status,
     SyncStatus,
@@ -1920,7 +1919,7 @@ class TestSkeletonModelsAndSession(unittest.TestCase):
                 close_all_engines()
 
 
-class TestPhase1SchemaV8ConfigAndSerializers(unittest.TestCase):
+class TestSchemaV8ConfigAndSerializers(unittest.TestCase):
     """Covers Schema v8 columns/indexes, StorageMode.OFFLINE, config mutual exclusion, and serializer flags."""
 
     def setUp(self):
@@ -2396,6 +2395,135 @@ class TestPhase1SchemaV8ConfigAndSerializers(unittest.TestCase):
             self.assertTrue(info_dirty_ev["has_pending_role_changes"])
 
 
+class TestStageTmpTestDataRoot(unittest.TestCase):
+    """Ensures stage_tmp_test_data_root() rebuilds partial or stale fixture caches."""
+
+    def test_rebuilds_partial_cache_and_invalidates_on_source_change(self):
+        import hashlib
+        import os
+        import shutil
+        from db.test_backup_service import stage_tmp_test_data_root
+
+        with tempfile.TemporaryDirectory() as src_tmp, tempfile.TemporaryDirectory() as dst_tmp1, tempfile.TemporaryDirectory() as dst_tmp2:
+            src_root = Path(src_tmp)
+            src_clean = src_root / "Backups" / "Elysium-sql-tests-clean"
+            (src_clean / "Info").mkdir(parents=True, exist_ok=True)
+            (src_clean / "Data").mkdir(parents=True, exist_ok=True)
+            (src_clean / "Update").mkdir(parents=True, exist_ok=True)
+            (src_clean / "backup_config.json").write_text('{"backup_id": "1791895360"}', encoding="utf-8")
+            (src_clean / "Info" / "backup_info.json").write_text('{"backup_id": "1791895360"}', encoding="utf-8")
+
+            digest = hashlib.sha256(os.path.realpath(src_clean).encode("utf-8")).hexdigest()[:16]
+            cache_dir = Path(tempfile.gettempdir()) / "socrates_test_fixture_cache" / f"clean_{digest}"
+            try:
+                # Simulate a partial/corrupted cache with only Info/ (no backup_config.json or backup_info.json)
+                shutil.rmtree(cache_dir, ignore_errors=True)
+                (cache_dir / "Info").mkdir(parents=True, exist_ok=True)
+
+                stage_tmp_test_data_root(src_root, dst_tmp1)
+                staged_clean1 = Path(dst_tmp1) / "Backups" / "Elysium-sql-tests-clean"
+                staged_test1 = Path(dst_tmp1) / "Backups" / "Elysium-sql-tests"
+                self.assertTrue((staged_clean1 / "backup_config.json").is_file())
+                self.assertTrue((staged_clean1 / "Info" / "backup_info.json").is_file())
+                self.assertTrue((staged_test1 / "backup_config.json").is_file())
+                self.assertFalse((staged_clean1 / ".cache_complete").exists())
+                self.assertFalse((staged_test1 / ".cache_complete").exists())
+                self.assertFalse((staged_test1 / "Update").exists())
+
+                # Modify source fixture -> cache must invalidate and reflect the new content
+                (src_clean / "Info" / "extra.txt").write_text("updated", encoding="utf-8")
+                stage_tmp_test_data_root(src_root, dst_tmp2)
+                staged_clean2 = Path(dst_tmp2) / "Backups" / "Elysium-sql-tests-clean"
+                self.assertTrue((staged_clean2 / "Info" / "extra.txt").is_file())
+            finally:
+                shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+class TestSeedTestBackupSqliteCache(unittest.TestCase):
+    """Ensures seed_test_backup() caches pre-seeded SQLite snapshots and invalidates on fixture changes."""
+
+    def test_seed_test_backup_uses_sqlite_snapshot_cache_on_repeat_calls(self):
+        import shutil
+        from unittest.mock import patch
+        from db.test_backup_service import _compute_seed_cache_key, seed_test_backup
+
+        clean_src = Path(__file__).resolve().parent.parent / "Backups" / "Elysium-sql-tests-clean"
+        if not clean_src.is_dir():
+            self.skipTest("Backups/Elysium-sql-tests-clean fixture unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp_root:
+            b_path = Path(tmp_root) / "Backups" / "Elysium-sql-tests"
+            shutil.copytree(clean_src, b_path)
+            backup_meta = {
+                "backup_id": "1791895360",
+                "backup_name": "Elysium-sql-tests",
+                "server_id": "857848490683269161",
+                "server_name": "(+18) Diabolik: Elysium",
+                "path": "Backups/Elysium-sql-tests",
+            }
+            key1 = _compute_seed_cache_key(
+                b_id="1791895360",
+                b_name="Elysium-sql-tests",
+                server_id="857848490683269161",
+                server_name="(+18) Diabolik: Elysium",
+                backup_path_field="Backups/Elysium-sql-tests",
+                resolved_mode="full",
+                include_scenes=True,
+                include_skeletons=True,
+                b_path=b_path,
+            )
+            cache_dir1 = Path(tempfile.gettempdir()) / "socrates_seed_sqlite_cache" / f"seed_{key1}"
+            cache_dir2 = None
+            try:
+                shutil.rmtree(cache_dir1, ignore_errors=True)
+                metrics1 = seed_test_backup(
+                    backup_id="1791895360",
+                    backup_path=b_path.as_posix(),
+                    backup=backup_meta,
+                    data_root=tmp_root,
+                )
+                self.assertTrue((cache_dir1 / ".seed_complete").is_file())
+                self.assertTrue((cache_dir1 / "backup.sqlite").is_file())
+
+                # Second call must restore from SQLite snapshot cache without re-running index_scenes
+                with patch("index_scenes.index_scenes", side_effect=AssertionError("index_scenes should not run on cache hit")):
+                    metrics2 = seed_test_backup(
+                        backup_id="1791895360",
+                        backup_path=b_path.as_posix(),
+                        backup=backup_meta,
+                        data_root=tmp_root,
+                    )
+                self.assertEqual(metrics1, metrics2)
+                self.assertTrue((b_path / "backup.sqlite").is_file())
+
+                # Mutating a fixture file changes the cache key and triggers a fresh seed
+                cfg_path = b_path / "backup_config.json"
+                cfg_path.write_text(cfg_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+                key2 = _compute_seed_cache_key(
+                    b_id="1791895360",
+                    b_name="Elysium-sql-tests",
+                    server_id="857848490683269161",
+                    server_name="(+18) Diabolik: Elysium",
+                    backup_path_field="Backups/Elysium-sql-tests",
+                    resolved_mode="full",
+                    include_scenes=True,
+                    include_skeletons=True,
+                    b_path=b_path,
+                )
+                self.assertNotEqual(key1, key2)
+                cache_dir2 = Path(tempfile.gettempdir()) / "socrates_seed_sqlite_cache" / f"seed_{key2}"
+                metrics3 = seed_test_backup(
+                    backup_id="1791895360",
+                    backup_path=b_path.as_posix(),
+                    backup=backup_meta,
+                    data_root=tmp_root,
+                )
+                self.assertEqual(metrics1, metrics3)
+                self.assertTrue((cache_dir2 / ".seed_complete").is_file())
+            finally:
+                shutil.rmtree(cache_dir1, ignore_errors=True)
+                if cache_dir2 is not None:
+                    shutil.rmtree(cache_dir2, ignore_errors=True)
 
 
 if __name__ == "__main__":

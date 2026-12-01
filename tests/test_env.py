@@ -164,7 +164,10 @@ def has_local_test_backup_fixture() -> bool:
 
 def has_local_live_backup_fixture() -> bool:
     root = get_active_data_root()
-    return (root / "Backups" / "Elysium").exists() and (root / "Backups" / "el_meu_server").exists()
+    return (
+        (root / "Backups" / "Elysium" / "backup.sqlite").is_file()
+        and (root / "Backups" / "el_meu_server" / "backup.sqlite").is_file()
+    )
 
 
 def skip_in_production_or_missing_fixture(
@@ -252,3 +255,152 @@ def use_socket_free_asyncio():
         yield
     finally:
         asyncio.set_event_loop_policy(prev_policy)
+
+
+STRONG_TEST_SECRET = "a_very_strong_test_jwt_secret_key_with_more_than_32_bytes"
+INSTANCE_ADMIN_DISCORD_ID = "999000111222333444"
+DEFAULT_TEST_CSRF = "test-csrf-1"
+
+
+def make_test_client(app_obj, *, include_csrf_headers: bool = True):
+    """Creates a FastAPI TestClient backed by SocketFreeTestEventLoop for restricted sandboxes."""
+    from fastapi.testclient import TestClient
+
+    headers = {"X-Requested-With": "Socrates-UI"} if include_csrf_headers else None
+    return TestClient(app_obj, headers=headers, backend_options={"loop_factory": SocketFreeTestEventLoop})
+
+
+def make_jwt(payload: dict, secret: str = STRONG_TEST_SECRET) -> str:
+    """Signs an HS256 test JWT with standard Socrates session defaults."""
+    from datetime import datetime, timedelta, timezone
+    import jwt
+
+    data = dict(payload)
+    if "iss" not in data:
+        data["iss"] = "socrates"
+    if "typ" not in data:
+        data["typ"] = "session"
+    if "csrf" not in data:
+        data["csrf"] = DEFAULT_TEST_CSRF
+    if "exp" not in data:
+        data["exp"] = datetime.now(timezone.utc) + timedelta(hours=1)
+    return jwt.encode(data, secret, algorithm="HS256")
+
+
+def session_cookie(
+    sub: str,
+    guilds=None,
+    auth_method: str = "discord",
+    dev_role: Optional[str] = None,
+    jti: Optional[str] = None,
+    csrf: str = DEFAULT_TEST_CSRF,
+    secret: str = STRONG_TEST_SECRET,
+) -> dict:
+    """Builds a signed `__session` cookie dictionary for authenticated TestClient requests."""
+    payload = {
+        "sub": sub,
+        "username": f"user_{sub}",
+        "auth_method": auth_method,
+        "authorized_guilds": guilds if guilds is not None else [],
+        "jti": jti if jti is not None else f"jti-{sub}",
+        "csrf": csrf,
+        "iss": "socrates",
+        "typ": "session",
+    }
+    if dev_role is not None:
+        payload["dev_role"] = dev_role
+    return {"__session": make_jwt(payload, secret)}
+
+
+class MockDiscordGuild:
+    """Mutable Discord REST API v10 mock guild for offline httpx.MockTransport tests."""
+
+    def __init__(self, guild_id: str = "820000000000000001", guild_name: str = "MockTestGuild"):
+        self.guild_id = str(guild_id)
+        self.guild_name = str(guild_name)
+        self.channels: list = []
+        self.active_threads: list = []
+        self.archived_public: dict = {}
+        self.archived_private: dict = {}
+        self.messages_by_channel: dict = {}
+        self.members: list = []
+        self.fetched_history_ids: list = []
+        self.after_calls_by_channel: dict = {}
+        self.forbidden_channel_ids: set = set()
+        self.probe_status_by_channel_id: dict = {}
+
+    def make_transport(self):
+        import httpx
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            p = request.url.path
+            if p == "/api/v10/users/@me":
+                return httpx.Response(200, json={"id": "999000", "username": "Bot", "bot": True})
+            if p == f"/api/v10/guilds/{self.guild_id}":
+                return httpx.Response(200, json={"id": self.guild_id, "name": self.guild_name, "roles": []})
+            if p == f"/api/v10/guilds/{self.guild_id}/channels":
+                return httpx.Response(200, json=list(self.channels))
+            if p == f"/api/v10/guilds/{self.guild_id}/members":
+                after_m = request.url.params.get("after")
+                if not after_m:
+                    return httpx.Response(200, json=list(self.members))
+                return httpx.Response(200, json=[])
+            if p == f"/api/v10/guilds/{self.guild_id}/threads/active":
+                return httpx.Response(200, json={"threads": list(self.active_threads), "has_more": False})
+            if p.endswith("/threads/archived/public"):
+                cid = p.split("/")[4]
+                return httpx.Response(200, json={"threads": list(self.archived_public.get(cid, [])), "has_more": False})
+            if p.endswith("/threads/archived/private"):
+                cid = p.split("/")[4]
+                return httpx.Response(200, json={"threads": list(self.archived_private.get(cid, [])), "has_more": False})
+            if p.startswith("/api/v10/channels/") and p.endswith("/messages"):
+                cid = p.split("/")[4]
+                self.fetched_history_ids.append(cid)
+                if cid in self.probe_status_by_channel_id and request.url.params.get("after") is None:
+                    code = int(self.probe_status_by_channel_id[cid])
+                    return httpx.Response(code, json={"message": f"Probe HTTP {code}"})
+                if cid in self.forbidden_channel_ids and request.url.params.get("after") is not None:
+                    return httpx.Response(403, json={"message": "Missing Access"})
+                after_val = str(request.url.params.get("after") or "0")
+                self.after_calls_by_channel.setdefault(cid, []).append(after_val)
+                after_int = int(after_val) if after_val.isdigit() else 0
+                raw_msgs = self.messages_by_channel.get(cid, [])
+                filtered = [m for m in raw_msgs if int(m["id"]) > after_int]
+                filtered.sort(key=lambda m: int(m["id"]), reverse=True)
+                return httpx.Response(200, json=filtered)
+            return httpx.Response(404, json={"message": "Not Found"})
+
+        return httpx.MockTransport(_handler)
+
+
+@contextmanager
+def virtual_discord_clock():
+    """
+    Injects a fast per-extractor virtual clock & zero-delay async sleep into DiscordExtractor
+    when `sleep_fn`/`time_fn` are not explicitly supplied, eliminating real wall-clock waits
+    in MockTransport tests while preserving rate-limit/retry telemetry.
+    """
+    from unittest.mock import patch
+    import discord_extractor
+
+    orig_init = discord_extractor.DiscordExtractor.__init__
+    real_sleep = asyncio.sleep
+
+    def _wrapped_init(self, *args, **kwargs):
+        clock = [1000.0]
+
+        def _v_time() -> float:
+            return clock[0]
+
+        async def _v_sleep(seconds: float) -> None:
+            if seconds and seconds > 0:
+                clock[0] += max(float(seconds), 1e-6)
+            await real_sleep(0)
+
+        if kwargs.get("sleep_fn") is None and kwargs.get("time_fn") is None:
+            kwargs["sleep_fn"] = _v_sleep
+            kwargs["time_fn"] = _v_time
+        return orig_init(self, *args, **kwargs)
+
+    with patch.object(discord_extractor.DiscordExtractor, "__init__", _wrapped_init):
+        yield

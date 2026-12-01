@@ -1352,11 +1352,17 @@ def _order_event_threads(
 class AsyncTokenBucket:
     """Async leaky/token bucket rate limiter enforcing <= rate requests/sec."""
 
-    def __init__(self, rate: float = GLOBAL_RATE_LIMIT_RPS, capacity: float = GLOBAL_RATE_LIMIT_RPS):
+    def __init__(
+        self,
+        rate: float = GLOBAL_RATE_LIMIT_RPS,
+        capacity: float = GLOBAL_RATE_LIMIT_RPS,
+        time_fn: Callable[[], float] = time.monotonic,
+    ):
         self.rate = float(rate)
         self.capacity = float(capacity)
+        self._time_fn = time_fn
         self._tokens = float(capacity)
-        self._last_refill = time.monotonic()
+        self._last_refill = self._time_fn()
         self._lock = asyncio.Lock()
         self.wait_count: int = 0
         self.wait_seconds: float = 0.0
@@ -1364,7 +1370,7 @@ class AsyncTokenBucket:
     async def acquire(self, sleep_fn: Callable[[float], Any] = asyncio.sleep) -> None:
         while True:
             async with self._lock:
-                now = time.monotonic()
+                now = self._time_fn()
                 elapsed = max(0.0, now - self._last_refill)
                 self._tokens = min(self.capacity, self._tokens + elapsed * self.rate)
                 self._last_refill = now
@@ -1406,6 +1412,7 @@ class DiscordExtractor:
         timeout: float = 30.0,
         max_concurrent_channels: int = 4,
         sleep_fn: Optional[Callable[[float], Any]] = None,
+        time_fn: Optional[Callable[[], float]] = None,
         throttle_notice_single_s: float = 5.0,
         throttle_notice_delta_s: float = 15.0,
         throttle_notice_cooldown_s: float = 15.0,
@@ -1417,14 +1424,19 @@ class DiscordExtractor:
         self._timeout = timeout
         self.max_concurrent_channels = max(1, int(max_concurrent_channels))
         self._sleep_fn = sleep_fn or asyncio.sleep
+        self._time_fn = time_fn or time.monotonic
 
-        self._global_bucket = AsyncTokenBucket(rate=GLOBAL_RATE_LIMIT_RPS, capacity=GLOBAL_RATE_LIMIT_RPS)
+        self._global_bucket = AsyncTokenBucket(
+            rate=GLOBAL_RATE_LIMIT_RPS,
+            capacity=GLOBAL_RATE_LIMIT_RPS,
+            time_fn=self._time_fn,
+        )
         self._global_pause_until: float = 0.0
         self._rate_lock = asyncio.Lock()
         self._route_to_bucket: Dict[str, str] = {}
         self._bucket_state: Dict[str, Tuple[int, float]] = {}
 
-        self._started_monotonic: float = time.monotonic()
+        self._started_monotonic: float = self._time_fn()
         self._requests_total: int = 0
         self._rate_limit_waits: int = 0
         self._rate_limit_wait_seconds: float = 0.0
@@ -1476,7 +1488,7 @@ class DiscordExtractor:
         elapsed = (
             max(0.0, float(elapsed_seconds))
             if elapsed_seconds is not None
-            else max(0.0, time.monotonic() - self._started_monotonic)
+            else max(0.0, self._time_fn() - self._started_monotonic)
         )
         bucket_waits = self._rate_limit_waits + int(self._global_bucket.wait_count)
         bucket_wait_s = self._rate_limit_wait_seconds + float(self._global_bucket.wait_seconds)
@@ -1553,7 +1565,7 @@ class DiscordExtractor:
 
             stats = self._snapshot_telemetry_unlocked()
             total_wait = stats["total_wait_seconds"]
-            now = time.monotonic()
+            now = self._time_fn()
             delta_wait = total_wait - self._last_notice_wait_seconds
             since_last_notice = now - self._last_throttle_notice_at if self._last_throttle_notice_at > 0 else float("inf")
 
@@ -1583,7 +1595,7 @@ class DiscordExtractor:
         while True:
             wait_for = 0.0
             async with self._rate_lock:
-                now = time.monotonic()
+                now = self._time_fn()
                 if self._global_pause_until > now:
                     wait_for = max(wait_for, self._global_pause_until - now)
                 bucket_id = self._route_to_bucket.get(r_key)
@@ -1605,7 +1617,7 @@ class DiscordExtractor:
         is_global = str(headers.get("X-RateLimit-Global", "")).lower() == "true"
 
         async with self._rate_lock:
-            now = time.monotonic()
+            now = self._time_fn()
             if bucket_id:
                 self._route_to_bucket[r_key] = bucket_id
             target_bucket = bucket_id or self._route_to_bucket.get(r_key)
@@ -1696,7 +1708,7 @@ class DiscordExtractor:
                 wait_s = max(0.0, min(retry_after if retry_after is not None else (0.5 * (2 ** attempt)), 60.0))
                 if is_global_429:
                     async with self._rate_lock:
-                        self._global_pause_until = max(self._global_pause_until, time.monotonic() + wait_s)
+                        self._global_pause_until = max(self._global_pause_until, self._time_fn() + wait_s)
                 if attempt >= MAX_HTTP_RETRIES:
                     async with self._rate_lock:
                         self._http_429_count += 1

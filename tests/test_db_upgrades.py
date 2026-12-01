@@ -18,8 +18,9 @@ from tests.test_env import skip_in_production_or_missing_fixture
 DATA_ROOT = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
 from tests.reset_test_backup import reset_test_backup
 from tests.seed_test_backup import seed_v5_test_backup
-from db.migrate import migrate_for_tests
+from db.test_backup_service import seed_test_backup
 from db.models import (
+    Base,
     CURRENT_SCHEMA_VERSION,
     BackupCategoryConfigModel,
     BackupModel,
@@ -60,7 +61,6 @@ def _get_schema_version(backup_path: str) -> int:
     return get_db_schema_version(get_engine(backup_path=backup_path))
 from server import (
     get_backup_info,
-    get_scene_issues,
     upgrade_backup_database,
     upgrade_all_databases,
 )
@@ -68,48 +68,19 @@ from server import (
 
 @skip_in_production_or_missing_fixture()
 class TestUpgradeAndSchemaEndpoints(unittest.TestCase):
-    """Tests for reason filter in scene issues, schema outdated detection, and upgrade endpoints."""
+    """Tests for schema outdated detection and upgrade endpoints."""
 
     TEST_BACKUP_ID = "1791895360"
 
     @classmethod
     def setUpClass(cls):
         reset_test_backup()
-        migrate_for_tests(cls.TEST_BACKUP_ID)
+        seed_test_backup(cls.TEST_BACKUP_ID)
 
     @classmethod
     def tearDownClass(cls):
         close_all_engines()
         reset_test_backup()
-
-    def test_reason_filter_count_badges(self):
-        """Test that filtering scene issues by reason updates status_counts appropriately."""
-        # 1. Fetch without reason filter
-        all_res = get_scene_issues(self.TEST_BACKUP_ID, status="all", per_page=100)
-        total_all = all_res["status_counts"]["all"]
-
-        # Insert test issues with distinct reasons if needed, or query existing reasons
-        with db_session(self.TEST_BACKUP_ID) as session:
-            existing_issue = session.query(SceneIssueModel).filter(
-                SceneIssueModel.backup_id == str(self.TEST_BACKUP_ID)
-            ).first()
-
-            if existing_issue:
-                reason = existing_issue.reason
-                expected_count = session.query(SceneIssueModel).filter(
-                    SceneIssueModel.backup_id == str(self.TEST_BACKUP_ID),
-                    SceneIssueModel.reason == reason
-                ).count()
-
-                reason_res = get_scene_issues(self.TEST_BACKUP_ID, reason=reason, status="all")
-                self.assertEqual(reason_res["status_counts"]["all"], expected_count)
-                self.assertLessEqual(reason_res["status_counts"]["all"], total_all)
-
-        # Non-existent reason should yield 0 counts
-        non_existent_res = get_scene_issues(self.TEST_BACKUP_ID, reason="non_existent_reason_xyz")
-        self.assertEqual(non_existent_res["status_counts"]["all"], 0)
-        self.assertEqual(non_existent_res["status_counts"]["unresolved"], 0)
-        self.assertEqual(non_existent_res["status_counts"]["resolved"], 0)
 
     def test_schema_version_in_get_backup_info(self):
         """Test that get_backup_info returns schema_version and outdated status."""
@@ -146,15 +117,95 @@ class TestUpgradeAndSchemaEndpoints(unittest.TestCase):
 
 
 @skip_in_production_or_missing_fixture()
-class TestSchemaV5ToV6Upgrade(unittest.TestCase):
-    """Tests Schema v5 -> Schema v6 + skeletons.sqlite upgrade and rollback."""
+class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
+    """Tests legacy Schema v5/v6 -> current Schema (v8) + skeletons.sqlite upgrade and rollback."""
 
     TEST_BACKUP_ID = "1791895360"
 
     def tearDown(self):
         close_all_engines()
 
-    def test_v5_to_v6_upgrade_preserves_data_and_builds_skeletons(self):
+    def test_16_schema_upgrade_v1_to_v2_migration(self):
+        """Tests that populate_schema migrates v1 values ('accepted', 'possible_split', drops details) to current schema."""
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        from db.upgrade import populate_schema
+
+        mem_engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(bind=mem_engine)
+
+        extracted_v1 = {
+            "backups": [{"backup_id": "test_v1", "backup_name": "Test V1"}],
+            "exports": [{"pk": 1, "backup_id": "test_v1", "scope": "base"}],
+            "channels": [{"pk": 1, "export_pk": 1, "discord_id": "111", "type": "GuildTextChat", "name": "c1", "position": 0, "path": "c1.json"}],
+            "scenes": [
+                {
+                    "pk": 1,
+                    "backup_id": "test_v1",
+                    "scene_key": "1-1",
+                    "channel_pk": 1,
+                    "category_pk": 1,
+                    "status": "closed",
+                    "start_message_id": "m1",
+                    "end_message_id": "m2",
+                    "start_index": 0,
+                    "end_index": 10,
+                    "start_at": "2026-01-01T10:00:00Z",
+                    "end_at": "2026-01-01T11:00:00Z",
+                    "start_author_id": "1",
+                    "end_author_id": "2",
+                }
+            ],
+            "scene_issues": [
+                {
+                    "backup_id": "test_v1",
+                    "scene_pk": 1,
+                    "next_scene_pk": None,
+                    "kind": "possible_split",
+                    "reason": "start_tag_same_roster",
+                    "candidate_message_id": "m5",
+                    "candidate_index": 5,
+                    "details": {"some_legacy": "data"},
+                    "created_at": "2026-01-01T10:30:00Z",
+                    "resolved_at": "2026-01-01T12:00:00Z",
+                    "resolution": "accepted",
+                },
+                {
+                    "backup_id": "test_v1",
+                    "scene_pk": 1,
+                    "next_scene_pk": None,
+                    "kind": "auto_split",
+                    "reason": "separate_roster",
+                    "candidate_message_id": "m8",
+                    "candidate_index": 8,
+                    "details": {"another": "legacy"},
+                    "created_at": "2026-01-01T10:45:00Z",
+                    "resolved_at": "2026-01-01T12:00:00Z",
+                    "resolution": "accepted",
+                },
+            ],
+        }
+
+        metrics = populate_schema(mem_engine, extracted_v1, "test_v1", 1, target_schema_version=CURRENT_SCHEMA_VERSION)
+        self.assertEqual(get_db_schema_version(mem_engine), CURRENT_SCHEMA_VERSION)
+        self.assertEqual(metrics["scene_issues"], 2)
+
+        with Session(mem_engine) as mem_session:
+            issues = mem_session.query(SceneIssueModel).order_by(SceneIssueModel.pk).all()
+            self.assertEqual(len(issues), 2)
+
+            iss1 = issues[0]
+            self.assertEqual(iss1.kind, "soft_boundary")
+            self.assertEqual(iss1.resolution, "merged")
+            self.assertFalse(hasattr(iss1, "details") and getattr(iss1, "details") is not None)
+
+            iss2 = issues[1]
+            self.assertEqual(iss2.kind, "auto_split")
+            self.assertEqual(iss2.resolution, "split")
+
+        mem_engine.dispose()
+
+    def test_v5_to_current_upgrade_preserves_data_and_builds_skeletons(self):
         import sqlite3
         clean_dir = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -277,7 +328,7 @@ class TestSchemaV5ToV6Upgrade(unittest.TestCase):
             finally:
                 close_all_engines()
 
-    def test_v5_to_v6_upgrade_rollback_restores_bak_on_failure(self):
+    def test_v5_to_current_upgrade_rollback_restores_bak_on_failure(self):
         clean_dir = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_backup = Path(tmpdir) / "Elysium-v5-rollback"
@@ -306,7 +357,7 @@ class TestSchemaV5ToV6Upgrade(unittest.TestCase):
             finally:
                 close_all_engines()
 
-    def test_v6_to_v7_and_idempotent_v7_upgrade_preserves_custom_configs_and_rbac(self):
+    def test_v6_to_current_and_idempotent_upgrade_preserves_custom_configs_and_rbac(self):
         import json
         import sqlite3
         from datetime import datetime, timezone

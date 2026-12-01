@@ -887,6 +887,7 @@ function AppContent() {
                   <RunTab
                     backupId={selectedBackupId!}
                     backupInfo={backupInfo}
+                    user={user}
                     roleLevel={roleLevel}
                     statusPollTick={statusPollTick}
                     onPollStatus={pollBackupStatus}

@@ -21,7 +21,6 @@ from tests.reset_test_backup import reset_test_backup
 import utils.tricks as t
 import utils.exceptions as exc
 from db.models import (
-    Base,
     BackupModel,
     SceneModel,
     SceneParticipantModel,
@@ -35,7 +34,7 @@ from db.models import (
 )
 from db.session import db_session, close_all_engines, init_db, stamp_schema_version
 from db.scene_service import save_indexed_scenes
-from db.migrate import migrate_for_tests
+from db.test_backup_service import seed_test_backup
 from models import SceneManager, BackupContext
 from server import (
     resolve_scene_issue,
@@ -59,7 +58,7 @@ class TestSceneCurationOperations(unittest.TestCase):
     def setUpClass(cls):
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(cls.BACKUP_ID)
+        seed_test_backup(cls.BACKUP_ID)
         SceneManager.clear_cache()
         close_all_engines()
 
@@ -450,7 +449,7 @@ class TestSceneCurationOperations(unittest.TestCase):
         """Tests that reopening a merged auto_split issue perfectly restores Scene 2 and issue.next_scene_pk."""
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(self.BACKUP_ID)
+        seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
             # Get scenes 1 and 2 in barside
@@ -517,7 +516,7 @@ class TestSceneCurationOperations(unittest.TestCase):
         """Tests that reopening a split soft_boundary issue merges the scene back and clears next_scene_pk."""
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(self.BACKUP_ID)
+        seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
             scene = (
@@ -572,7 +571,7 @@ class TestSceneCurationOperations(unittest.TestCase):
         """Tests that re-indexing correctly re-links decisions per channel without channel crosstalk."""
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(self.BACKUP_ID)
+        seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
             # Get two distinct channels
@@ -655,7 +654,7 @@ class TestSceneCurationOperations(unittest.TestCase):
         """Tests that splitting a scene always sets status='no_end_tag' on the left half."""
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(self.BACKUP_ID)
+        seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
             scene = (
@@ -730,7 +729,7 @@ class TestSceneCurationOperations(unittest.TestCase):
         """Tests that merging non-adjacent scenes or cross-channel scenes is rejected with 400."""
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(self.BACKUP_ID)
+        seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
             scenes = (
@@ -786,7 +785,7 @@ class TestSceneCurationOperations(unittest.TestCase):
         """Tests that end-to-end API merge persists across full index_scenes() runs."""
         close_all_engines()
         reset_test_backup()
-        migrate_for_tests(self.BACKUP_ID)
+        seed_test_backup(self.BACKUP_ID)
 
         # Index once to generate natural issues
         ctx = BackupContext.create(backup_id=self.BACKUP_ID, backup_path=self.backup_path)
@@ -832,91 +831,6 @@ class TestSceneCurationOperations(unittest.TestCase):
                 .count()
             )
             self.assertEqual(after_reindex_count, after_merge_count, "Scene count must remain merged across index_scenes()")
-
-    def test_16_schema_upgrade_v1_to_v2_migration(self):
-        """Tests that populate_schema migrates v1 values ('accepted', 'possible_split', drops details) to v2."""
-        from sqlalchemy import create_engine
-        from db.upgrade import populate_schema
-        from db.session import get_db_schema_version
-
-        mem_engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(bind=mem_engine)
-
-        # Simulated v1 extracted data
-        extracted_v1 = {
-            "backups": [{"backup_id": "test_v1", "backup_name": "Test V1"}],
-            "exports": [{"pk": 1, "backup_id": "test_v1", "scope": "base"}],
-            "channels": [{"pk": 1, "export_pk": 1, "discord_id": "111", "type": "GuildTextChat", "name": "c1", "position": 0, "path": "c1.json"}],
-            "scenes": [
-                {
-                    "pk": 1,
-                    "backup_id": "test_v1",
-                    "scene_key": "1-1",
-                    "channel_pk": 1,
-                    "category_pk": 1,
-                    "status": "closed",
-                    "start_message_id": "m1",
-                    "end_message_id": "m2",
-                    "start_index": 0,
-                    "end_index": 10,
-                    "start_at": "2026-01-01T10:00:00Z",
-                    "end_at": "2026-01-01T11:00:00Z",
-                    "start_author_id": "1",
-                    "end_author_id": "2",
-                }
-            ],
-            "scene_issues": [
-                {
-                    "backup_id": "test_v1",
-                    "scene_pk": 1,
-                    "next_scene_pk": None,
-                    "kind": "possible_split",
-                    "reason": "start_tag_same_roster",
-                    "candidate_message_id": "m5",
-                    "candidate_index": 5,
-                    "details": {"some_legacy": "data"},
-                    "created_at": "2026-01-01T10:30:00Z",
-                    "resolved_at": "2026-01-01T12:00:00Z",
-                    "resolution": "accepted",
-                },
-                {
-                    "backup_id": "test_v1",
-                    "scene_pk": 1,
-                    "next_scene_pk": None,
-                    "kind": "auto_split",
-                    "reason": "separate_roster",
-                    "candidate_message_id": "m8",
-                    "candidate_index": 8,
-                    "details": {"another": "legacy"},
-                    "created_at": "2026-01-01T10:45:00Z",
-                    "resolved_at": "2026-01-01T12:00:00Z",
-                    "resolution": "accepted",
-                },
-            ]
-        }
-
-        metrics = populate_schema(mem_engine, extracted_v1, "test_v1", 1, target_schema_version=CURRENT_SCHEMA_VERSION)
-        self.assertEqual(get_db_schema_version(mem_engine), CURRENT_SCHEMA_VERSION)
-        self.assertEqual(metrics["scene_issues"], 2)
-
-        # Check on mem_engine
-        from sqlalchemy.orm import Session
-        with Session(mem_engine) as mem_session:
-            issues = mem_session.query(SceneIssueModel).order_by(SceneIssueModel.pk).all()
-            self.assertEqual(len(issues), 2)
-
-            # possible_split -> soft_boundary, accepted -> merged
-            iss1 = issues[0]
-            self.assertEqual(iss1.kind, "soft_boundary")
-            self.assertEqual(iss1.resolution, "merged")
-            self.assertFalse(hasattr(iss1, "details") and getattr(iss1, "details") is not None)
-
-            # auto_split: accepted -> split
-            iss2 = issues[1]
-            self.assertEqual(iss2.kind, "auto_split")
-            self.assertEqual(iss2.resolution, "split")
-
-        mem_engine.dispose()
 
 
 @skip_in_production_or_missing_fixture()
@@ -1040,7 +954,6 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
             }
 
     def test_skeleton_vs_json_indexing_parity_and_rescan_json(self):
-        from db.migrate import migrate_single_backup
         from db.session import get_skeleton_sqlite_path, get_sqlite_path
 
         clean_src = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
@@ -1053,15 +966,18 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
                 if (full_dir / "Update").exists():
                     shutil.rmtree(full_dir / "Update")
 
-                migrate_single_backup(
-                    {
+                seed_test_backup(
+                    backup_id=bid,
+                    backup_path=full_dir.as_posix(),
+                    backup={
                         "path": full_dir.as_posix(),
                         "backup_id": bid,
                         "backup_name": "ParityTest",
                         "server_id": "857848490683269161",
                         "server_name": "Diabolik: Elysium",
                     },
-                    dry_run=False,
+                    include_scenes=False,
+                    include_skeletons=False,
                     skip_snapshots=True,
                 )
 
@@ -1104,9 +1020,9 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
 
 
 @skip_in_production_or_missing_fixture()
-class TestPhase3OfflineReindexAndSessionsMerge(unittest.TestCase):
+class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
     """
-    Phase 3 offline indexing & session boundary tests:
+    Offline indexing & session boundary tests:
     - `rescan_json=True` falling back to `skeletons.sqlite` when a channel JSON is missing (D7b)
       without marking `is_deleted=True` (Rule 1)
     - Deleted event channels preserved on offline re-index (`rescan_json=False` and `rescan_json=True`)
@@ -1168,7 +1084,6 @@ class TestPhase3OfflineReindexAndSessionsMerge(unittest.TestCase):
 
     def test_rescan_json_missing_file_fallback_deleted_events_and_role_cleanup(self):
         from db.config_service import load_backup_config_dict, save_backup_config_dict
-        from db.migrate import migrate_single_backup
         from db.models import EventModel, IssueReason, SceneKind
 
         clean_src = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
@@ -1181,15 +1096,18 @@ class TestPhase3OfflineReindexAndSessionsMerge(unittest.TestCase):
                 if (work_dir / "Update").exists():
                     shutil.rmtree(work_dir / "Update")
 
-                migrate_single_backup(
-                    {
+                seed_test_backup(
+                    backup_id=bid,
+                    backup_path=work_dir.as_posix(),
+                    backup={
                         "path": work_dir.as_posix(),
                         "backup_id": bid,
                         "backup_name": "Phase3RescanFallback",
                         "server_id": "857848490683269161",
                         "server_name": "Diabolik: Elysium",
                     },
-                    dry_run=False,
+                    include_scenes=False,
+                    include_skeletons=False,
                     skip_snapshots=True,
                 )
 

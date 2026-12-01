@@ -43,11 +43,11 @@ from db.session import (  # noqa: E402
     resolve_global_audit_db_path,
 )
 from models import SceneManager  # noqa: E402
-from tests.test_security_phase1 import (  # noqa: E402
+from tests.test_env import (  # noqa: E402
     INSTANCE_ADMIN_DISCORD_ID,
     STRONG_TEST_SECRET,
-    _make_jwt,
-    _make_test_client,
+    make_test_client,
+    session_cookie,
 )
 
 
@@ -66,29 +66,6 @@ TEST_GUILD_ID = "880011223344556699"
 OTHER_GUILD_ID = "880011223344556600"
 
 
-def _session_cookie(
-    sub: str,
-    guilds=None,
-    auth_method: str = "discord",
-    dev_role: str | None = None,
-    jti: str = "phase3-jti-1",
-    csrf: str = "phase3-csrf-1",
-) -> dict:
-    payload = {
-        "sub": sub,
-        "username": f"user_{sub}",
-        "auth_method": auth_method,
-        "authorized_guilds": guilds if guilds is not None else [],
-        "jti": jti,
-        "csrf": csrf,
-        "iss": "socrates",
-        "typ": "session",
-    }
-    if dev_role is not None:
-        payload["dev_role"] = dev_role
-    return {"__session": _make_jwt(payload, STRONG_TEST_SECRET)}
-
-
 class TestAuditDatabaseIsolationAndFormatting(unittest.TestCase):
     """Verifies dedicated audit.sqlite / global_audit.sqlite isolation, UTC format, and 16 KB payload caps."""
 
@@ -96,13 +73,13 @@ class TestAuditDatabaseIsolationAndFormatting(unittest.TestCase):
         close_all_engines()
         audit_service.clear_prune_throttle()
 
-    def test_audit_dbs_isolated_from_backup_sqlite_v5(self):
+    def test_audit_dbs_isolated_from_backup_sqlite(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             data_root = Path(tmpdir)
             backup_dir = data_root / "Backups" / "TestBackup"
             backup_dir.mkdir(parents=True, exist_ok=True)
 
-            # Create normal backup.sqlite at schema v5
+            # Create normal backup.sqlite at current schema
             init_db(engine_or_backup_id=TEST_BACKUP_ID, backup_path=backup_dir.as_posix())
             with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_dir.as_posix()) as session:
                 session.add(
@@ -144,7 +121,7 @@ class TestAuditDatabaseIsolationAndFormatting(unittest.TestCase):
             self.assertEqual(global_audit_path, data_root / "out" / "global_audit.sqlite")
 
             try:
-                # Verify backup.sqlite has current schema v7 and NO audit_logs table
+                # Verify backup.sqlite has current schema v8 and NO audit_logs table
                 conn = sqlite3.connect(backup_sqlite_path.as_posix())
                 try:
                     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -353,7 +330,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
             json.dumps(self.index_entries), encoding="utf-8"
         )
 
-        # Seed v5 backup.sqlite with 1 writer and 1 character
+        # Seed current-schema backup.sqlite with 1 writer and 1 character
         init_db(engine_or_backup_id=TEST_BACKUP_ID, backup_path=self.backup_dir.as_posix())
         with db_session(backup_id=TEST_BACKUP_ID, backup_path=self.backup_dir.as_posix()) as session:
             session.add(
@@ -458,7 +435,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
             app_dev = FastAPI()
             self.assertTrue(server.register_dev_login_route(app_dev))
             app_dev.add_api_route("/api/auth/logout", server.logout, methods=["POST"])
-            client = _make_test_client(app_dev)
+            client = make_test_client(app_dev)
 
             # 1. Proxied dev-login denied -> auth.denied in global_audit.sqlite
             denied_resp = client.post("/api/auth/dev-login", headers={"X-Forwarded-For": "203.0.113.5"})
@@ -474,14 +451,14 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
             self.assertEqual(logout_resp.status_code, 200)
 
         # Verify Non-InstanceAdmin gets 403 on GET /api/admin/audit-logs (and records rbac.denied)
-        client_main = _make_test_client(server.app)
-        client_main.cookies.update(_session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-admin"))
+        client_main = make_test_client(server.app)
+        client_main.cookies.update(session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-admin"))
         r_forbidden = client_main.get("/api/admin/audit-logs")
         self.assertEqual(r_forbidden.status_code, 403)
 
         # Verify InstanceAdmin gets 200 and sees auth.denied, auth.dev_login, auth.logout, rbac.denied
         client_main.cookies.clear()
-        client_main.cookies.update(_session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], jti="j-inst"))
+        client_main.cookies.update(session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], jti="j-inst"))
         r_admin = client_main.get("/api/admin/audit-logs?per_page=50")
         self.assertEqual(r_admin.status_code, 200)
         body = r_admin.json()
@@ -494,10 +471,10 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
             self.assertTrue(str(item["created_at"]).endswith("Z"))
 
     def test_curation_admin_and_denial_auditing_plus_backup_query_endpoint(self):
-        client = _make_test_client(server.app)
+        client = make_test_client(server.app)
 
         # 1. Curator updates writer -> writer.update with before/after in audit.sqlite
-        client.cookies.update(_session_cookie(UID_CURATOR, guilds=[{"id": TEST_GUILD_ID}], jti="j-cur", csrf="c-cur"))
+        client.cookies.update(session_cookie(UID_CURATOR, guilds=[{"id": TEST_GUILD_ID}], jti="j-cur", csrf="c-cur"))
         res_writer = client.put(
             f"/api/backups/{TEST_BACKUP_ID}/writers/1",
             json={"display_name": "AliceRenamed", "aliases": ["Alice", "Ali"]},
@@ -515,7 +492,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
 
         # 3. ServerAdmin updates RBAC -> rbac.update in audit.sqlite
         client.cookies.clear()
-        client.cookies.update(_session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-adm", csrf="c-adm"))
+        client.cookies.update(session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-adm", csrf="c-adm"))
         res_rbac = client.put(
             f"/api/backups/{TEST_BACKUP_ID}/rbac",
             json={
@@ -531,7 +508,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
 
         # 4. Viewer fails RBAC update -> 403 and rbac.denied in BOTH audit.sqlite & global_audit.sqlite
         client.cookies.clear()
-        client.cookies.update(_session_cookie(UID_VIEWER, guilds=[{"id": TEST_GUILD_ID}], jti="j-view", csrf="c-view"))
+        client.cookies.update(session_cookie(UID_VIEWER, guilds=[{"id": TEST_GUILD_ID}], jti="j-view", csrf="c-view"))
         res_denied = client.put(
             f"/api/backups/{TEST_BACKUP_ID}/rbac",
             json={"adminRoleIds": []},
@@ -541,20 +518,20 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
 
         # 5. Cross-guild stranger BOLA -> 403 in global_audit.sqlite ONLY (not in victim's audit.sqlite)
         client.cookies.clear()
-        client.cookies.update(_session_cookie(UID_STRANGER, guilds=[{"id": OTHER_GUILD_ID}], jti="j-str", csrf="c-str"))
+        client.cookies.update(session_cookie(UID_STRANGER, guilds=[{"id": OTHER_GUILD_ID}], jti="j-str", csrf="c-str"))
         res_bola = client.get(f"/api/backups/{TEST_BACKUP_ID}/characters")
         self.assertEqual(res_bola.status_code, 403)
 
         # 6. Curator/Participant/Viewer get 403 on GET /api/backups/{id}/audit-logs
         for role_uid, jti in ((UID_CURATOR, "jc"), (UID_PARTICIPANT, "jp"), (UID_VIEWER, "jv")):
             client.cookies.clear()
-            client.cookies.update(_session_cookie(role_uid, guilds=[{"id": TEST_GUILD_ID}], jti=jti))
+            client.cookies.update(session_cookie(role_uid, guilds=[{"id": TEST_GUILD_ID}], jti=jti))
             r_no = client.get(f"/api/backups/{TEST_BACKUP_ID}/audit-logs")
             self.assertEqual(r_no.status_code, 403)
 
         # 7. ServerAdmin reads backup audit-logs (pagination + filters)
         client.cookies.clear()
-        client.cookies.update(_session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-adm2"))
+        client.cookies.update(session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-adm2"))
         r_all = client.get(f"/api/backups/{TEST_BACKUP_ID}/audit-logs?per_page=2&page=1")
         self.assertEqual(r_all.status_code, 200)
         data = r_all.json()
@@ -588,7 +565,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         mock_proc = MagicMock(returncode=0, stdout="Ran 1 test\nOK", stderr="")
         with patch.object(server.subprocess, "run", return_value=mock_proc):
             client.cookies.clear()
-            client.cookies.update(_session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], jti="j-ia", csrf="c-ia"))
+            client.cookies.update(session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], jti="j-ia", csrf="c-ia"))
             r_run = client.post("/api/admin/tests/run", headers={"X-CSRF-Token": "c-ia"})
             self.assertEqual(r_run.status_code, 200)
 
@@ -600,106 +577,6 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         r_global_bola = client.get(f"/api/admin/audit-logs?actor_user_id={UID_STRANGER}&status=denied")
         self.assertEqual(r_global_bola.status_code, 200)
         self.assertGreaterEqual(r_global_bola.json()["total"], 1)
-
-    def test_phase6_maintenance_and_manual_delete_rbac_and_audit(self):
-        client = _make_test_client(server.app)
-        now_utc = datetime.now(timezone.utc)
-
-        with db_session(backup_id=TEST_BACKUP_ID, backup_path=self.backup_dir.as_posix()) as session:
-            iss_1 = SceneIssueModel(
-                backup_id=TEST_BACKUP_ID,
-                kind="manual",
-                reason="manual",
-                candidate_message_id="77001",
-                created_at=now_utc,
-            )
-            iss_2 = SceneIssueModel(
-                backup_id=TEST_BACKUP_ID,
-                kind="manual",
-                reason="manual",
-                candidate_message_id="77002",
-                created_at=now_utc,
-            )
-            fm_1 = FlaggedMessageModel(
-                backup_id=TEST_BACKUP_ID,
-                message_id="880000000000077001",
-                kind=FlaggedKind.MANUAL.value,
-                content="Manual flagged 1",
-                author={"id": UID_PARTICIPANT, "name": "Part"},
-                flagged_at=now_utc,
-            )
-            fm_2 = FlaggedMessageModel(
-                backup_id=TEST_BACKUP_ID,
-                message_id="880000000000077002",
-                kind=FlaggedKind.MANUAL.value,
-                content="Manual flagged 2",
-                author={"id": UID_PARTICIPANT, "name": "Part"},
-                flagged_at=now_utc,
-            )
-            session.add_all([iss_1, iss_2, fm_1, fm_2])
-            session.commit()
-            iss1_pk, iss2_pk = iss_1.pk, iss_2.pk
-
-        # 1. Viewer & Participant rejected (403) on ALL 5 Phase 6 endpoints
-        for uid, jti, csrf in (
-            (UID_VIEWER, "j-v6", "c-v6"),
-            (UID_PARTICIPANT, "j-p6", "c-p6"),
-        ):
-            client.cookies.clear()
-            client.cookies.update(_session_cookie(uid, guilds=[{"id": TEST_GUILD_ID}], jti=jti, csrf=csrf))
-            hdr = {"X-CSRF-Token": csrf}
-            self.assertEqual(client.delete(f"/api/backups/{TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr).status_code, 403)
-            self.assertEqual(client.delete(f"/api/backups/{TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr).status_code, 403)
-            self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr).status_code, 403)
-            self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr).status_code, 403)
-            self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr).status_code, 403)
-
-        # 2. Curator allowed (200) on single DELETEs, rejected (403) on /maintenance/* endpoints
-        client.cookies.clear()
-        client.cookies.update(_session_cookie(UID_CURATOR, guilds=[{"id": TEST_GUILD_ID}], jti="j-c6", csrf="c-c6"))
-        hdr_cur = {"X-CSRF-Token": "c-c6"}
-        self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_cur).status_code, 403)
-        self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_cur).status_code, 403)
-        self.assertEqual(client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_cur).status_code, 403)
-
-        r_cur_iss = client.delete(f"/api/backups/{TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr_cur)
-        self.assertEqual(r_cur_iss.status_code, 200)
-        r_cur_fm = client.delete(f"/api/backups/{TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr_cur)
-        self.assertEqual(r_cur_fm.status_code, 200)
-
-        # 3. ServerAdmin allowed (200) on /maintenance/* and single DELETEs
-        client.cookies.clear()
-        client.cookies.update(_session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-a6", csrf="c-a6"))
-        hdr_adm = {"X-CSRF-Token": "c-a6"}
-        r_clr_iss = client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_adm)
-        self.assertEqual(r_clr_iss.status_code, 200)
-        self.assertEqual(r_clr_iss.json(), {"deleted": 1})
-
-        r_clr_fm = client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_adm)
-        self.assertEqual(r_clr_fm.status_code, 200)
-        self.assertEqual(r_clr_fm.json(), {"deleted": 1})
-
-        r_prune = client.post(f"/api/backups/{TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_adm)
-        self.assertEqual(r_prune.status_code, 200)
-        self.assertEqual(r_prune.json()["pruned_characters"], 1)
-
-        # Verify audit log recorded denials + all 5 Phase 6 actions
-        with audit_db_session(self.backup_dir.as_posix()) as a_sess:
-            actions = {row.action for row in a_sess.query(AuditLog).all()}
-            self.assertIn("rbac.denied", actions)
-            self.assertIn("scene_issue.delete", actions)
-            self.assertIn("flagged_message.delete", actions)
-            self.assertIn("scene_issue.clear_unresolved_manual", actions)
-            self.assertIn("flagged_message.clear_unresolved_manual", actions)
-            self.assertIn("character.prune_unused", actions)
-
-            # Curator's single issue delete captured before/after snapshot
-            del_row = a_sess.query(AuditLog).filter_by(action="scene_issue.delete", target_id=str(iss1_pk)).one()
-            self.assertEqual(json.loads(del_row.before_json)["candidate_message_id"], "77001")
-            self.assertTrue(json.loads(del_row.after_json)["deleted"])
-            # iss2 was deleted in bulk clear
-            with db_session(backup_id=TEST_BACKUP_ID, backup_path=self.backup_dir.as_posix()) as sess_chk:
-                self.assertIsNone(sess_chk.query(SceneIssueModel).filter_by(pk=iss2_pk).first())
 
 
 if __name__ == "__main__":

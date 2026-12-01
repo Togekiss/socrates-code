@@ -1,77 +1,17 @@
 import asyncio
 import json
 import os
-import selectors
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import httpx
 import jwt
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-
-class _WakeSelector(selectors.BaseSelector):
-    """Socket-free selector for running TestClient in restricted environments."""
-
-    def __init__(self):
-        self._cond = threading.Condition()
-        self._woken = False
-        self._map = {}
-
-    def register(self, fileobj, events, data=None):
-        return selectors.SelectorKey(fileobj, 0, events, data)
-
-    def unregister(self, fileobj):
-        return None
-
-    def modify(self, fileobj, events, data=None):
-        return None
-
-    def select(self, timeout=None):
-        with self._cond:
-            if not self._woken:
-                self._cond.wait(timeout=timeout)
-            self._woken = False
-        return []
-
-    def close(self):
-        with self._cond:
-            self._woken = True
-            self._cond.notify_all()
-
-    def get_map(self):
-        return self._map
-
-
-class _TestEventLoop(asyncio.SelectorEventLoop):
-    """SelectorEventLoop without TCP self-pipe sockets for in-memory ASGI testing."""
-
-    def __init__(self):
-        self._wake_sel = _WakeSelector()
-        super().__init__(selector=self._wake_sel)
-
-    def _make_self_pipe(self):
-        pass
-
-    def _close_self_pipe(self):
-        pass
-
-    def _write_to_self(self):
-        with self._wake_sel._cond:
-            self._wake_sel._woken = True
-            self._wake_sel._cond.notify_all()
-
-
-def _make_test_client(app_obj: FastAPI, *, include_csrf_headers: bool = True) -> TestClient:
-    headers = {"X-Requested-With": "Socrates-UI"} if include_csrf_headers else None
-    return TestClient(app_obj, headers=headers, backend_options={"loop_factory": _TestEventLoop})
 
 # Add src to sys.path so server and utils can be imported directly
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -81,37 +21,31 @@ if SRC_DIR.as_posix() not in sys.path:
 if PROJECT_ROOT.as_posix() not in sys.path:
     sys.path.insert(0, PROJECT_ROOT.as_posix())
 
-from tests.test_env import has_local_live_backup_fixture, has_local_test_backup_fixture
+from tests.test_env import (  # noqa: E402
+    DEFAULT_TEST_CSRF,
+    INSTANCE_ADMIN_DISCORD_ID,
+    STRONG_TEST_SECRET,
+    SocketFreeTestEventLoop,
+    has_local_live_backup_fixture,
+    has_local_test_backup_fixture,
+    make_jwt,
+    make_test_client,
+)
 import server  # noqa: E402
 
 
-STRONG_TEST_SECRET = "a_very_strong_test_jwt_secret_key_with_more_than_32_bytes"
 GUILD_ELYSIUM = "857848490683269161"
 GUILD_OTHER = "442481942794076161"
 BACKUP_ELYSIUM = "1791895360"
 BACKUP_OTHER = "1789899843"
-INSTANCE_ADMIN_DISCORD_ID = "999000111222333444"
 REGULAR_USER_DISCORD_ID = "111222333444555666"
-
-
-def _make_jwt(payload: dict, secret: str = STRONG_TEST_SECRET) -> str:
-    data = dict(payload)
-    if "iss" not in data:
-        data["iss"] = "socrates"
-    if "typ" not in data:
-        data["typ"] = "session"
-    if "csrf" not in data:
-        data["csrf"] = "phase1-csrf"
-    if "exp" not in data:
-        data["exp"] = datetime.now(timezone.utc) + timedelta(hours=1)
-    return jwt.encode(data, secret, algorithm="HS256")
 
 
 class TestStartupAndJWTConfig(unittest.TestCase):
     """Tests production JWT fail-fast, ephemeral non-prod fallback, /api/health, and disabled OpenAPI docs."""
 
     def test_health_endpoint_is_unauthenticated(self):
-        client = _make_test_client(server.app)
+        client = make_test_client(server.app)
         resp = client.get("/api/health")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json(), {"status": "ok"})
@@ -191,8 +125,8 @@ class TestStartupAndJWTConfig(unittest.TestCase):
         prod_env["SOCRATES_DEV_ROLE"] = "instance_admin"
         script = (
             "import json, server; "
-            "from tests.test_security_phase1 import _make_test_client; "
-            "c = _make_test_client(server.app); "
+            "from tests.test_env import make_test_client; "
+            "c = make_test_client(server.app); "
             "out = {"
             "'health': c.get('/api/health').status_code, "
             "'docs': c.get('/docs').status_code, "
@@ -224,9 +158,56 @@ class TestDevLoginQuarantine(unittest.TestCase):
     """Tests strict opt-in gating, GET removal, proxy/IP rejections, claims, and TTL of /api/auth/dev-login."""
 
     def test_get_dev_login_route_does_not_exist(self):
-        client = _make_test_client(server.app)
+        client = make_test_client(server.app)
         resp = client.get("/api/auth/dev-login")
         self.assertIn(resp.status_code, {404, 405})
+
+    def test_dev_login_endpoint(self):
+        from fastapi import Response
+        from server import dev_login
+
+        mock_req = MagicMock()
+        mock_req.headers = {}
+        mock_req.client = MagicMock(host="127.0.0.1")
+        resp = Response()
+        with patch.dict(
+            os.environ,
+            {
+                "SOCRATES_ENV": "development",
+                "SOCRATES_ENABLE_DEV_LOGIN": "true",
+                "SOCRATES_DEV_ROLE": "instance_admin",
+                "K_SERVICE": "",
+            },
+            clear=False,
+        ):
+            res = dev_login(resp, mock_req)
+        self.assertEqual(res["status"], "success")
+        self.assertIn("user", res)
+        self.assertIn("authorized_guilds", res["user"])
+
+    def test_dev_login_deduplicates_authorized_guilds(self):
+        from fastapi import Request, Response
+        from server import dev_login
+
+        mock_resp = Response()
+        mock_req = MagicMock(spec=Request)
+        mock_req.headers = {}
+        mock_req.client = MagicMock(host="127.0.0.1")
+        with patch.dict(
+            os.environ,
+            {
+                "SOCRATES_ENV": "development",
+                "SOCRATES_ENABLE_DEV_LOGIN": "true",
+                "SOCRATES_DEV_ROLE": "instance_admin",
+                "K_SERVICE": "",
+            },
+            clear=False,
+        ):
+            res = dev_login(mock_resp, mock_req)
+        self.assertEqual(res["status"], "success")
+        guilds = res["user"]["authorized_guilds"]
+        guild_ids = [g["id"] for g in guilds]
+        self.assertEqual(len(guild_ids), len(set(guild_ids)), "Guild IDs must be deduplicated in dev_login")
 
     def test_register_dev_login_requires_all_four_conditions(self):
         cases = [
@@ -267,7 +248,7 @@ class TestDevLoginQuarantine(unittest.TestCase):
                 with patch.dict(os.environ, env_vals, clear=False):
                     registered = server.register_dev_login_route(temp_app)
                 self.assertFalse(registered)
-                resp = _make_test_client(temp_app).post("/api/auth/dev-login")
+                resp = make_test_client(temp_app).post("/api/auth/dev-login")
                 self.assertEqual(resp.status_code, 404)
 
     def test_dev_login_http_proxy_headers_non_loopback_and_claims(self):
@@ -283,7 +264,7 @@ class TestDevLoginQuarantine(unittest.TestCase):
         }
         with patch.dict(os.environ, env_vals, clear=False):
             self.assertTrue(server.register_dev_login_route(temp_app))
-            client = _make_test_client(temp_app)
+            client = make_test_client(temp_app)
 
             # Proxy headers must be rejected with 403
             r_xff = client.post("/api/auth/dev-login", headers={"X-Forwarded-For": "8.8.8.8"})
@@ -389,7 +370,7 @@ class TestOAuthAndGuildVerification(unittest.TestCase):
             clear=False,
         ):
             with patch.object(server.httpx, "AsyncClient", FakeAsyncClient):
-                client = _make_test_client(server.app)
+                client = make_test_client(server.app)
                 login_res = client.get("/api/auth/login-url")
                 self.assertEqual(login_res.status_code, 200)
                 state = login_res.json()["state"]
@@ -446,7 +427,7 @@ class TestOAuthAndGuildVerification(unittest.TestCase):
             clear=False,
         ):
             with patch.object(server.httpx, "AsyncClient", FakeAsyncClient):
-                client = _make_test_client(server.app)
+                client = make_test_client(server.app)
                 login_res = client.get("/api/auth/login-url")
                 self.assertEqual(login_res.status_code, 200)
                 state = login_res.json()["state"]
@@ -488,8 +469,8 @@ class TestOAuthAndGuildVerification(unittest.TestCase):
 
         with patch.dict(os.environ, {"DISCORD_TOKEN": "bot_tok_ttl"}, clear=False):
             with patch.object(server.httpx, "AsyncClient", FakeAsyncClient):
-                g1 = asyncio.run(server.fetch_live_bot_guilds_async(), loop_factory=_TestEventLoop)
-                g2 = asyncio.run(server.fetch_live_bot_guilds_async(), loop_factory=_TestEventLoop)
+                g1 = asyncio.run(server.fetch_live_bot_guilds_async(), loop_factory=SocketFreeTestEventLoop)
+                g2 = asyncio.run(server.fetch_live_bot_guilds_async(), loop_factory=SocketFreeTestEventLoop)
                 self.assertEqual(g1, {GUILD_ELYSIUM})
                 self.assertEqual(g2, {GUILD_ELYSIUM})
                 self.assertEqual(calls["count"], 1)
@@ -540,7 +521,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
         self.data_root_patcher.start()
         self.index_patcher.start()
 
-        self.client = _make_test_client(server.app)
+        self.client = make_test_client(server.app)
         self.env_patcher = patch.dict(
             os.environ,
             {
@@ -566,7 +547,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
 
     def _cookies_for_regular_user(self, guild_ids=None, sub=REGULAR_USER_DISCORD_ID):
         guilds = [{"id": gid, "name": f"Guild {gid}"} for gid in (guild_ids or [GUILD_ELYSIUM])]
-        token = _make_jwt(
+        token = make_jwt(
             {
                 "sub": sub,
                 "username": "RegularUser",
@@ -577,7 +558,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
         return {"__session": token}
 
     def _cookies_for_instance_admin(self):
-        token = _make_jwt(
+        token = make_jwt(
             {
                 "sub": INSTANCE_ADMIN_DISCORD_ID,
                 "username": "InstanceAdmin",
@@ -598,17 +579,15 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("GET", "/api/logs/global"),
             ("DELETE", "/api/logs/global"),
             ("POST", "/api/admin/test-backup/reset"),
-            ("POST", "/api/admin/test-backup/migrate"),
+            ("POST", "/api/admin/test-backup/seed"),
             ("POST", "/api/admin/upgrade-all"),
             ("POST", "/api/admin/tests/run"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/config"),
             ("PUT", f"/api/backups/{BACKUP_ELYSIUM}/config"),
-            ("POST", f"/api/backups/{BACKUP_ELYSIUM}/run"),
             ("POST", f"/api/backups/{BACKUP_ELYSIUM}/cancel"),
             ("POST", f"/api/backups/{BACKUP_ELYSIUM}/upgrade"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/characters"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/writers"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/scenes"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/sessions"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/events"),
@@ -616,12 +595,10 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/curation/summary"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/scene-issues"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/flagged-messages"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/message-overrides"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/me/writer"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/logs"),
             ("GET", f"/api/backups/{BACKUP_ELYSIUM}/logs/raw"),
             ("DELETE", f"/api/backups/{BACKUP_ELYSIUM}/logs"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/logs/stream"),
         ]
         for method, path in endpoints:
             with self.subTest(method=method, path=path):
@@ -629,9 +606,9 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 self.assertEqual(resp.status_code, 401)
 
     def test_forged_cli_claims_in_jwt_are_rejected_with_401(self):
-        forged_direct = _make_jwt({"sub": "0", "auth_method": "discord", "_direct_call": True})
-        forged_cli = _make_jwt({"sub": "0", "auth_method": "cli"})
-        forged_http = _make_jwt({"sub": "0", "auth_method": "discord", "_verified_http": True})
+        forged_direct = make_jwt({"sub": "0", "auth_method": "discord", "_direct_call": True})
+        forged_cli = make_jwt({"sub": "0", "auth_method": "cli"})
+        forged_http = make_jwt({"sub": "0", "auth_method": "discord", "_verified_http": True})
         for tok in (forged_direct, forged_cli, forged_http):
             resp = self.client.get("/api/config/global", cookies={"__session": tok})
             self.assertEqual(resp.status_code, 401)
@@ -662,7 +639,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
     def test_backup_bola_and_archived_guild_access(self):
         # Bot is in BOTH guilds, regular user only belongs to GUILD_ELYSIUM
         with patch.object(server, "get_live_bot_guilds", return_value={GUILD_ELYSIUM, GUILD_OTHER}):
-            reg_admin_tok = _make_jwt(
+            reg_admin_tok = make_jwt(
                 {
                     "sub": REGULAR_USER_DISCORD_ID,
                     "username": "Alice",
@@ -683,7 +660,6 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 ("GET", f"/api/backups/{BACKUP_OTHER}"),
                 ("GET", f"/api/backups/{BACKUP_OTHER}/config"),
                 ("GET", f"/api/backups/{BACKUP_OTHER}/logs"),
-                ("GET", f"/api/backups/{BACKUP_OTHER}/logs/stream"),
                 ("GET", f"/api/backups/{BACKUP_OTHER}/scenes"),
                 ("GET", f"/api/backups/{BACKUP_OTHER}/events"),
                 ("GET", f"/api/backups/{BACKUP_OTHER}/curation/summary"),
@@ -695,7 +671,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                         method,
                         path,
                         cookies=reg_cookies,
-                        headers={"X-CSRF-Token": "phase1-csrf"},
+                        headers={"X-CSRF-Token": DEFAULT_TEST_CSRF},
                     )
                     self.assertEqual(r.status_code, 403)
 
@@ -722,14 +698,14 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("DELETE", "/api/logs/global", None),
             ("POST", "/api/backups", {"admin": {"serverId": GUILD_ELYSIUM, "serverName": "Elysium", "backupName": "Test"}}),
             ("POST", "/api/admin/test-backup/reset", None),
-            ("POST", "/api/admin/test-backup/migrate", None),
+            ("POST", "/api/admin/test-backup/seed", None),
             ("POST", "/api/admin/upgrade-all", None),
             ("POST", "/api/admin/tests/run", None),
         ]
         with patch.object(server, "get_live_bot_guilds", return_value={GUILD_ELYSIUM, GUILD_OTHER}):
             for method, path, payload in admin_only_endpoints:
                 with self.subTest(method=method, path=path):
-                    kwargs = {"cookies": reg_cookies, "headers": {"X-CSRF-Token": "phase1-csrf"}}
+                    kwargs = {"cookies": reg_cookies, "headers": {"X-CSRF-Token": DEFAULT_TEST_CSRF}}
                     if payload is not None:
                         kwargs["json"] = payload
                     resp = self.client.request(method, path, **kwargs)
@@ -758,7 +734,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 resp = self.client.post(
                     "/api/admin/tests/run",
                     cookies=admin_cookies,
-                    headers={"X-CSRF-Token": "phase1-csrf"},
+                    headers={"X-CSRF-Token": DEFAULT_TEST_CSRF},
                 )
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.json()["status"], "success")
@@ -789,11 +765,56 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             resp = self.client.post(
                 "/api/admin/tests/run",
                 cookies=admin_cookies,
-                headers={"X-CSRF-Token": "phase1-csrf"},
+                headers={"X-CSRF-Token": DEFAULT_TEST_CSRF},
             )
             self.assertEqual(resp.status_code, 409)
         finally:
             server._TEST_RUN_LOCK.release()
+
+    def test_run_python_tests_timeout_returns_504_and_releases_lock(self):
+        admin_cookies = self._cookies_for_instance_admin()
+        timeout_err = subprocess.TimeoutExpired(
+            cmd=["python", "-m", "unittest"],
+            timeout=400,
+            output=b"\x1b[93mpartial stdout\x1b[0m",
+            stderr=b"partial stderr",
+        )
+        with patch.object(server.subprocess, "run", side_effect=timeout_err):
+            resp = self.client.post(
+                "/api/admin/tests/run",
+                cookies=admin_cookies,
+                headers={"X-CSRF-Token": DEFAULT_TEST_CSRF},
+            )
+        self.assertEqual(resp.status_code, 504)
+        body = resp.json()
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["returncode"], -1)
+        self.assertIn("timed out", body["message"].lower())
+        self.assertIn("timed out", body["detail"].lower())
+        self.assertIn("partial stdout", body["output"])
+        self.assertIn("partial stderr", body["output"])
+        self.assertNotIn("\x1b[93m", body["output"])
+
+        # Lock MUST be released even after TimeoutExpired
+        acquired = server._TEST_RUN_LOCK.acquire(blocking=False)
+        self.assertTrue(acquired, "_TEST_RUN_LOCK was not released after TimeoutExpired")
+        server._TEST_RUN_LOCK.release()
+
+        # Verify error audit entry recorded in global audit log
+        r_audit = self.client.get(
+            "/api/admin/audit-logs",
+            params={"action": "admin.tests_run"},
+            cookies=admin_cookies,
+        )
+        self.assertEqual(r_audit.status_code, 200)
+        items = r_audit.json().get("items", [])
+        self.assertTrue(
+            any(
+                it.get("status") == "error" and (it.get("metadata") or {}).get("timeout") == 400
+                for it in items
+            ),
+            f"Expected admin.tests_run timeout audit entry, got: {items}",
+        )
 
     def test_fixture_helpers_depend_only_on_fixture_presence_even_in_production(self):
         with patch.dict(
@@ -808,7 +829,15 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             self.assertTrue(has_local_test_backup_fixture())
             self.assertFalse(has_local_live_backup_fixture())
 
-            (Path(self.tmpdir.name) / "Backups" / "Elysium").mkdir(parents=True, exist_ok=True)
+            # Empty Elysium directory without backup.sqlite must still return False
+            elysium_dir = Path(self.tmpdir.name) / "Backups" / "Elysium"
+            elysium_dir.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(has_local_live_backup_fixture())
+
+            # Both Elysium/backup.sqlite and el_meu_server/backup.sqlite must exist for True
+            (elysium_dir / "backup.sqlite").write_bytes(b"")
+            self.assertFalse(has_local_live_backup_fixture())
+            (Path(self.tmpdir.name) / "Backups" / "el_meu_server" / "backup.sqlite").write_bytes(b"")
             self.assertTrue(has_local_live_backup_fixture())
 
         with tempfile.TemporaryDirectory() as empty_dir:
@@ -856,7 +885,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             stale_dir.mkdir(parents=True, exist_ok=True)
             (stale_dir / "stale.txt").write_text("old", encoding="utf-8")
 
-            admin_tok = _make_jwt(
+            admin_tok = make_jwt(
                 {
                     "sub": INSTANCE_ADMIN_DISCORD_ID,
                     "username": "inst-admin",
@@ -918,9 +947,9 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 "            self._ws._c.notify_all()\n"
                 "client = TestClient(server.app, headers={'X-Requested-With': 'Socrates-UI'}, backend_options={'loop_factory': _L})\n"
                 f"client.cookies.set('__session', {admin_tok!r})\n"
-                "hdrs = {'X-CSRF-Token': 'phase1-csrf'}\n"
+                f"hdrs = {{'X-CSRF-Token': {DEFAULT_TEST_CSRF!r}}}\n"
                 "r1 = client.post('/api/admin/test-backup/reset', headers=hdrs)\n"
-                "r2 = client.post('/api/admin/test-backup/migrate', headers=hdrs)\n"
+                "r2 = client.post('/api/admin/test-backup/seed', headers=hdrs)\n"
                 "orig_run = server.subprocess.run\n"
                 "server.subprocess.run = lambda *a, **kw: type('P', (), {'returncode': 0, 'stdout': 'OK', 'stderr': ''})()\n"
                 "try:\n"

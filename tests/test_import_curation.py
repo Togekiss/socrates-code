@@ -17,7 +17,13 @@ for p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from tests.test_env import use_socket_free_asyncio  # noqa: E402
+from tests.test_env import (  # noqa: E402
+    MockDiscordGuild,
+    STRONG_TEST_SECRET,
+    make_jwt,
+    make_test_client,
+    use_socket_free_asyncio,
+)
 from backup_server import backup_server  # noqa: E402
 from db import import_service  # noqa: E402
 from db.config_service import save_backup_config_dict  # noqa: E402
@@ -75,51 +81,6 @@ def _ts(offset_hours: int) -> str:
 
 def _dt(offset_hours: int) -> datetime:
     return datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(hours=offset_hours)
-
-
-class _MockImportGuild:
-    def __init__(self, guild_id: str = "857848490683269161", guild_name: str = "ImportTestGuild"):
-        self.guild_id = str(guild_id)
-        self.guild_name = str(guild_name)
-        self.channels: list = []
-        self.active_threads: list = []
-        self.archived_public: dict = {}
-        self.archived_private: dict = {}
-        self.messages_by_channel: dict = {}
-        self.members: list = []
-
-    def make_transport(self) -> httpx.MockTransport:
-        def _handler(request: httpx.Request) -> httpx.Response:
-            p = request.url.path
-            if p == "/api/v10/users/@me":
-                return httpx.Response(200, json={"id": "999000", "username": "Bot", "bot": True})
-            if p == f"/api/v10/guilds/{self.guild_id}":
-                return httpx.Response(200, json={"id": self.guild_id, "name": self.guild_name, "roles": []})
-            if p == f"/api/v10/guilds/{self.guild_id}/channels":
-                return httpx.Response(200, json=list(self.channels))
-            if p == f"/api/v10/guilds/{self.guild_id}/members":
-                if not request.url.params.get("after"):
-                    return httpx.Response(200, json=list(self.members))
-                return httpx.Response(200, json=[])
-            if p == f"/api/v10/guilds/{self.guild_id}/threads/active":
-                return httpx.Response(200, json={"threads": list(self.active_threads), "has_more": False})
-            if p.endswith("/threads/archived/public"):
-                cid = p.split("/")[4]
-                return httpx.Response(200, json={"threads": list(self.archived_public.get(cid, [])), "has_more": False})
-            if p.endswith("/threads/archived/private"):
-                cid = p.split("/")[4]
-                return httpx.Response(200, json={"threads": list(self.archived_private.get(cid, [])), "has_more": False})
-            if p.startswith("/api/v10/channels/") and p.endswith("/messages"):
-                cid = p.split("/")[4]
-                after_val = str(request.url.params.get("after") or "0")
-                after_int = int(after_val) if after_val.isdigit() else 0
-                raw_msgs = self.messages_by_channel.get(cid, [])
-                filtered = [m for m in raw_msgs if int(m["id"]) > after_int]
-                filtered.sort(key=lambda m: int(m["id"]), reverse=True)
-                return httpx.Response(200, json=filtered)
-            return httpx.Response(404, json={"message": "Not Found"})
-
-        return httpx.MockTransport(_handler)
 
 
 def _msg(
@@ -205,7 +166,7 @@ def _create_empty_backup(
     return bpath
 
 
-class TestPhase5SelectiveImport(unittest.TestCase):
+class TestSelectiveImportService(unittest.TestCase):
     GUILD_ID = "857848490683269161"
     CAT_RP = "100000000000000001"
     CAT_EXCL = "100000000000000002"
@@ -678,7 +639,7 @@ class TestPhase5SelectiveImport(unittest.TestCase):
             # - CH_DEL deleted on Discord
             # - CAT_EXCL excluded by keepMode=True
             # - m_rp_1 deleted on Discord (so Tavern Opening starts at m_rp_2, ends at m_rp_5 -> matches end_mid fallback!)
-            srv = _MockImportGuild(guild_id=self.GUILD_ID)
+            srv = MockDiscordGuild(guild_id=self.GUILD_ID)
             srv.channels = [
                 {"id": self.CAT_RP, "type": 4, "name": "RP", "position": 0},
                 {"id": self.CAT_EXCL, "type": 4, "name": "Excl", "position": 1},
@@ -903,7 +864,7 @@ class TestPhase5SelectiveImport(unittest.TestCase):
                     ),
                 ])
 
-            srv = _MockImportGuild(guild_id=self.GUILD_ID)
+            srv = MockDiscordGuild(guild_id=self.GUILD_ID)
             srv.channels = [
                 {"id": self.CAT_RP, "type": 4, "name": "ChatNow", "position": 0},
                 {"id": self.CAT_EV, "type": 4, "name": "Events", "position": 1},
@@ -1076,7 +1037,7 @@ class TestPhase5SelectiveImport(unittest.TestCase):
                     )
                 )
 
-            srv = _MockImportGuild(guild_id=self.GUILD_ID)
+            srv = MockDiscordGuild(guild_id=self.GUILD_ID)
             srv.channels = [
                 {"id": self.CAT_RP, "type": 4, "name": "ArenaEvents", "position": 0},
                 {"id": self.CAT_EV, "type": 4, "name": "Events", "position": 1},
@@ -1286,7 +1247,7 @@ class TestPhase5SelectiveImport(unittest.TestCase):
                 ),
             )
 
-            srv = _MockImportGuild(guild_id=self.GUILD_ID)
+            srv = MockDiscordGuild(guild_id=self.GUILD_ID)
             srv.channels = [
                 {"id": self.CAT_RP, "type": 4, "name": "RPNow", "position": 0},
                 {"id": self.CAT_EXCL, "type": 4, "name": "ChatNow", "position": 1},
@@ -1390,6 +1351,385 @@ class TestPhase5SelectiveImport(unittest.TestCase):
                     session.query(SceneIssueModel).filter_by(backup_id=tgt_bid, candidate_message_id=m_chat2).count(),
                     0,
                 )
+
+
+class TestSelectiveImportEndpoints(unittest.TestCase):
+    """Tests POST /api/backups selective import guards, RBAC, rollback, and audit logging."""
+
+    GUILD_A = "857848490683269161"
+    GUILD_B = "957848490683269999"
+    INST_ADMIN_ID = "100000000000000099"
+
+    def _seed_source_backup(
+        self,
+        tmp_dir: str,
+        bid: str,
+        *,
+        server_id: str,
+        storage_mode: str = "offline",
+        sync_status: str = "idle",
+    ) -> Path:
+        now_utc = datetime.now(timezone.utc)
+        b_dir = Path(tmp_dir) / "Backups" / f"Src_{bid}"
+        b_dir.mkdir(parents=True, exist_ok=True)
+        save_backup_config_dict(
+            backup_id=bid,
+            backup_path=b_dir.as_posix(),
+            config_data={
+                "admin": {
+                    "serverId": server_id,
+                    "serverName": "Source Guild",
+                    "backupName": f"Src_{bid}",
+                    "storageMode": storage_mode,
+                    "path": f"Backups/Src_{bid}",
+                },
+                "rbac": {
+                    "adminRoleIds": ["100000000000000001"],
+                    "blockedUserIds": ["900000000000000777"],
+                },
+            },
+            create_db_if_missing=True,
+        )
+        with db_session(backup_id=bid, backup_path=b_dir.as_posix()) as session:
+            b = session.query(BackupModel).filter_by(backup_id=bid).one()
+            b.sync_status = sync_status
+
+            w = WriterModel(backup_id=bid, display_name="WriterSrc", discord_user_id="500000000000000001")
+            session.add(w)
+            session.flush()
+            c = CharacterModel(backup_id=bid, char_id=7, writer_pk=w.pk)
+            session.add(c)
+            session.flush()
+            session.add(CharacterNameModel(character_pk=c.pk, name="HeroSrc", position=0))
+
+            cat = ChannelModel(
+                backup_id=bid, discord_id="1001", type="GuildCategory", name="RP", position=0, path="RP"
+            )
+            session.add(cat)
+            session.flush()
+            ch = ChannelModel(
+                backup_id=bid, discord_id="2001", type="GuildTextChat", parent_pk=cat.pk, name="tavern", position=0, path="2001.json"
+            )
+            session.add(ch)
+            session.flush()
+            session.add(
+                FlaggedMessageModel(
+                    backup_id=bid,
+                    message_id="900000000000000901",
+                    channel_pk=ch.pk,
+                    kind=FlaggedKind.MANUAL.value,
+                    content="Manual flagged msg",
+                    author={"id": "7", "name": "HeroSrc", "isBot": True},
+                    flagged_at=now_utc,
+                )
+            )
+            session.add(
+                BackupRbacEntryModel(
+                    backup_id=bid,
+                    target_type="user",
+                    access_level="curator",
+                    discord_id="500000000000000001",
+                )
+            )
+        t.invalidate_backups_index_cache()
+        return b_dir
+
+    def test_create_backup_import_guards_rbac_rollback_and_audit(self):
+        import server as server_mod
+        from db.audit_models import AuditLog
+        from db.session import audit_db_session
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            try:
+                src_ok = "888000101"
+                src_other_guild = "888000102"
+                src_syncing = "888000103"
+                src_outdated = "888000104"
+
+                self._seed_source_backup(tmp_dir, src_ok, server_id=self.GUILD_A, storage_mode="offline")
+                self._seed_source_backup(tmp_dir, src_other_guild, server_id=self.GUILD_B, storage_mode="full")
+                self._seed_source_backup(tmp_dir, src_syncing, server_id=self.GUILD_A, storage_mode="full", sync_status="syncing")
+                dir_outdated = self._seed_source_backup(tmp_dir, src_outdated, server_id=self.GUILD_A, storage_mode="full")
+                with db_session(backup_id=src_outdated, backup_path=dir_outdated.as_posix()) as session:
+                    sv = session.query(SchemaVersionModel).order_by(SchemaVersionModel.version.desc()).first()
+                    sv.version = CURRENT_SCHEMA_VERSION - 1
+                close_all_engines()
+
+                inst_tok = make_jwt(
+                    {
+                        "sub": self.INST_ADMIN_ID,
+                        "username": "InstAdmin",
+                        "auth_method": "discord",
+                        "authorized_guilds": [],
+                        "csrf": "inst-csrf",
+                    }
+                )
+                reg_tok = make_jwt(
+                    {
+                        "sub": "900000000000000777",
+                        "username": "BlockedOrNonAdmin",
+                        "auth_method": "discord",
+                        "authorized_guilds": [{"id": self.GUILD_A}],
+                        "csrf": "reg-csrf",
+                    }
+                )
+                hdr_inst = {"Origin": "http://localhost:5173", "X-CSRF-Token": "inst-csrf"}
+                hdr_reg = {"Origin": "http://localhost:5173", "X-CSRF-Token": "reg-csrf"}
+
+                base_payload = {
+                    "admin": {
+                        "serverId": self.GUILD_A,
+                        "serverName": "Source Guild",
+                        "backupName": "Imported Target",
+                        "storageMode": "full",
+                    },
+                }
+
+                with patch.dict(
+                    os.environ,
+                    {
+                        "SOCRATES_DATA_DIR": tmp_dir,
+                        "JWT_SECRET": STRONG_TEST_SECRET,
+                        "SOCRATES_ENV": "test",
+                        "SOCRATES_INSTANCE_ADMINS": self.INST_ADMIN_ID,
+                    },
+                    clear=False,
+                ), patch.object(
+                    server_mod, "_get_effective_bot_guilds", return_value={self.GUILD_A}
+                ), patch.object(
+                    server_mod, "run_script_in_background"
+                ) as mock_bg:
+                    t.invalidate_backups_index_cache()
+                    with make_test_client(server_mod.app) as client:
+                        # 1. import_curation=True without import_characters=True -> 422,
+                        #    and path-traversal source_backup_id -> 422
+                        r_422 = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {
+                                    "source_backup_id": src_ok,
+                                    "import_curation": True,
+                                    "import_characters": False,
+                                },
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_422.status_code, 422)
+
+                        r_trav = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {
+                                    "source_backup_id": "../evil",
+                                    "import_characters": True,
+                                },
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_trav.status_code, 422)
+
+                        # 2. storageMode="offline" rejected for new Discord backup -> 400
+                        r_offline_mode = client.post(
+                            "/api/backups",
+                            json={"admin": {"serverId": self.GUILD_A, "backupName": "Off", "storageMode": "offline"}},
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_offline_mode.status_code, 400)
+
+                        # 3. Non-instance-admin rejected -> 403
+                        r_non_admin = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {"source_backup_id": src_ok, "import_characters": True},
+                            },
+                            cookies={"__session": reg_tok},
+                            headers=hdr_reg,
+                        )
+                        self.assertEqual(r_non_admin.status_code, 403)
+
+                        # 4. Non-admin without read access on source_backup_id (even if create guard bypassed) -> 403
+                        with patch.object(
+                            server_mod,
+                            "_ensure_instance_admin",
+                            return_value={
+                                "sub": "900000000000000777",
+                                "username": "BlockedUser",
+                                "auth_method": "discord",
+                                "authorized_guilds": [{"id": self.GUILD_A}],
+                            },
+                        ):
+                            server_mod.app.dependency_overrides[server_mod.require_instance_admin] = (
+                                lambda: {
+                                    "sub": "900000000000000777",
+                                    "username": "BlockedUser",
+                                    "auth_method": "discord",
+                                    "authorized_guilds": [{"id": self.GUILD_A}],
+                                }
+                            )
+                            try:
+                                r_src_rbac = client.post(
+                                    "/api/backups",
+                                    json={
+                                        **base_payload,
+                                        "import_options": {"source_backup_id": src_ok, "import_characters": True},
+                                    },
+                                    cookies={"__session": reg_tok},
+                                    headers=hdr_reg,
+                                )
+                                self.assertEqual(r_src_rbac.status_code, 403)
+                            finally:
+                                server_mod.app.dependency_overrides.pop(server_mod.require_instance_admin, None)
+
+                        # 5. Missing source -> 404
+                        r_404 = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {"source_backup_id": "999999999", "import_characters": True},
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_404.status_code, 404)
+
+                        # 6. server_id mismatch -> 400
+                        r_mismatch = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {"source_backup_id": src_other_guild, "import_characters": True},
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_mismatch.status_code, 400)
+
+                        # 7. Source syncing -> 409
+                        r_syncing = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {"source_backup_id": src_syncing, "import_characters": True},
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_syncing.status_code, 409)
+
+                        # 8. Outdated source schema (< 8) -> 400
+                        r_outdated = client.post(
+                            "/api/backups",
+                            json={
+                                **base_payload,
+                                "import_options": {"source_backup_id": src_outdated, "import_characters": True},
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_outdated.status_code, 400)
+
+                        # Verify zero zombie directories were created by rejected calls
+                        existing_dirs = sorted(p.name for p in (Path(tmp_dir) / "Backups").iterdir())
+                        self.assertEqual(
+                            existing_dirs,
+                            sorted([f"Src_{src_ok}", f"Src_{src_other_guild}", f"Src_{src_syncing}", f"Src_{src_outdated}"]),
+                        )
+
+                        # 9. Rollback on pre-sync import error leaves zero zombie folders
+                        with patch.object(
+                            server_mod.import_service,
+                            "import_from_backup_pre_sync",
+                            side_effect=RuntimeError("Simulated import failure"),
+                        ):
+                            r_fail = client.post(
+                                "/api/backups",
+                                json={
+                                    **base_payload,
+                                    "import_options": {"source_backup_id": src_ok, "import_characters": True},
+                                },
+                                cookies={"__session": inst_tok},
+                                headers=hdr_inst,
+                            )
+                            self.assertEqual(r_fail.status_code, 500)
+                        existing_after_fail = sorted(p.name for p in (Path(tmp_dir) / "Backups").iterdir())
+                        self.assertEqual(existing_after_fail, existing_dirs)
+                        mock_bg.assert_not_called()
+
+                        # 10. Successful import from OFFLINE source -> pre-sync DB + .pending_curation_import.json + audit log
+                        r_ok = client.post(
+                            "/api/backups",
+                            json={
+                                "admin": {
+                                    **base_payload["admin"],
+                                    "verbosity": {"debugFiles": True},
+                                },
+                                "import_options": {
+                                    "source_backup_id": src_ok,
+                                    "import_characters": True,
+                                    "import_writers": True,
+                                    "import_curation": True,
+                                    "import_rbac": True,
+                                },
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_ok.status_code, 200)
+                        body = r_ok.json()
+                        new_bid = body["backup_id"]
+                        new_dir = Path(tmp_dir) / body["path"]
+                        self.assertIn("import_summary", body)
+                        self.assertEqual(body["import_summary"]["characters"], 1)
+                        self.assertEqual(body["import_summary"]["writers"], 1)
+                        self.assertEqual(body["import_summary"]["flagged_messages"], 1)
+                        self.assertEqual(body["import_summary"]["rbac_entries"], 3)
+                        self.assertTrue((new_dir / "Info" / ".pending_curation_import.json").is_file())
+                        self.assertTrue((new_dir / "Info" / "backup_config.json").is_file())
+                        info_cfg_json = json.loads((new_dir / "Info" / "backup_config.json").read_text(encoding="utf-8"))
+                        self.assertNotIn("import_options", info_cfg_json)
+                        self.assertNotIn("import_options", info_cfg_json.get("admin", {}))
+                        mock_bg.assert_called_once_with("backup_server.py", new_bid)
+
+                        with db_session(backup_id=new_bid, backup_path=new_dir.as_posix()) as session:
+                            b_persisted = session.query(BackupModel).filter_by(backup_id=new_bid).one()
+                            self.assertFalse(hasattr(b_persisted, "import_options"))
+                            self.assertTrue(b_persisted.debug_files)
+                            self.assertEqual(session.query(CharacterModel).filter_by(backup_id=new_bid).count(), 1)
+                            self.assertEqual(session.query(WriterModel).filter_by(backup_id=new_bid).count(), 1)
+                            self.assertEqual(session.query(FlaggedMessageModel).filter_by(backup_id=new_bid).count(), 1)
+                            self.assertEqual(session.query(BackupRbacEntryModel).filter_by(backup_id=new_bid).count(), 3)
+
+                        # Audit log backup.create records import_options metadata
+                        with audit_db_session(backup_dir=new_dir.as_posix()) as a_sess:
+                            aud = a_sess.query(AuditLog).filter_by(action="backup.create", target_id=new_bid).one()
+                            after_data = json.loads(aud.after_json)
+                            meta_data = json.loads(aud.metadata_json)
+                            self.assertEqual(after_data["import_options"]["source_backup_id"], src_ok)
+                            self.assertTrue(after_data["import_options"]["import_curation"])
+                            self.assertEqual(meta_data["import_options"]["counts"]["characters"], 1)
+
+                        # 11. PUT /config never chokes if import_options is included in payload
+                        with db_session(backup_id=new_bid, backup_path=new_dir.as_posix()) as session:
+                            session.query(BackupModel).filter_by(backup_id=new_bid).one().sync_status = "idle"
+                        r_cfg = client.put(
+                            f"/api/backups/{new_bid}/config",
+                            json={
+                                "admin": {"backupName": "Updated After Import"},
+                                "import_options": {"source_backup_id": src_ok, "import_characters": True},
+                            },
+                            cookies={"__session": inst_tok},
+                            headers=hdr_inst,
+                        )
+                        self.assertEqual(r_cfg.status_code, 200)
+            finally:
+                close_all_engines()
+                t.invalidate_backups_index_cache()
 
 
 if __name__ == "__main__":

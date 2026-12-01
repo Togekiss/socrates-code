@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { BackupForm } from './BackupForm';
 import { PanelSurface, Button, Badge, LogConsole, Modal } from './ui';
-import type { BackupConfig, BackupInfo, GlobalConfig } from '../types';
+import type { BackupConfig, BackupInfo, GlobalConfig, User } from '../types';
 import { getRoleLevel, ROLE_LEVELS } from '../utils/rbac';
 import { calcCompletionPct } from '../utils/formatters';
 
@@ -35,6 +35,7 @@ type MaintenanceActionType =
 interface RunTabProps {
   backupId: string;
   backupInfo?: BackupInfo | null;
+  user?: User | null;
   roleLevel?: number;
   statusPollTick?: number;
   onPollStatus?: () => void;
@@ -45,6 +46,7 @@ interface RunTabProps {
 export const RunTab = ({
   backupId,
   backupInfo: propBackupInfo,
+  user,
   roleLevel: propRoleLevel,
   statusPollTick = 0,
   onPollStatus,
@@ -78,6 +80,7 @@ export const RunTab = ({
   const backupInfo = propBackupInfo !== undefined ? propBackupInfo : localBackupInfo;
   const effectiveRoleLevel = propRoleLevel ?? backupInfo?.role_level ?? getRoleLevel(backupInfo?.effective_role);
   const canManageBackup = effectiveRoleLevel >= ROLE_LEVELS.server_admin;
+  const isInstanceAdmin = user?.is_instance_admin === true;
 
   useEffect(() => {
     activeBackupIdRef.current = backupId;
@@ -172,10 +175,12 @@ export const RunTab = ({
   };
 
   useEffect(() => {
-    if (canManageBackup) {
+    if (isInstanceAdmin) {
       fetchConfig();
+    } else {
+      setGlobalConfig(null);
     }
-  }, [canManageBackup, fetchConfig]);
+  }, [isInstanceAdmin, fetchConfig]);
 
   useEffect(() => {
     fetchBackupConfig();
