@@ -5015,7 +5015,7 @@ def _execute_python_test_suite_worker(
     python_exec: str,
     data_root: str,
 ) -> None:
-    """Runs `unittest discover` in an isolated temp root and records the result in `_TEST_RUN_STATE`."""
+    """Runs `test_db_*.py` and `test_security_*.py` slices in an isolated temp root."""
     final_state: Dict[str, Any] = {
         "status": "failed",
         "returncode": -1,
@@ -5032,57 +5032,68 @@ def _execute_python_test_suite_worker(
             env["SOCRATES_GLOBAL_AUDIT_DB_PATH"] = (Path(tmp_data_dir) / "out" / "global_audit.sqlite").as_posix()
             env["SOCRATES_SQLITE_TMP_CACHE"] = "0"
             env["SOCRATES_TEST_DATA_STAGE_DONE"] = "1"
-            try:
-                proc = subprocess.run(
-                    [python_exec, "-m", "unittest", "discover", "-s", "tests", "-v"],
-                    cwd=project_root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=400,
-                )
-            except subprocess.TimeoutExpired as te:
-                _release_db_locks()
-                partial_parts = []
-                for stream in (te.stdout, te.stderr):
-                    if isinstance(stream, bytes):
-                        text_part = stream.decode("utf-8", errors="replace").strip()
-                    elif isinstance(stream, str):
-                        text_part = stream.strip()
-                    else:
-                        text_part = ""
-                    if text_part:
-                        partial_parts.append(text_part)
-                cleaned_partial = t.clean("\n".join(partial_parts))
-                msg = "Python test suite timed out after 400 seconds."
-                t.global_log("error", f"API: {msg}")
-                _audit(
-                    action="admin.tests_run",
-                    target_type="admin",
-                    target_id="tests",
-                    actor=actor,
-                    actor_role="instance_admin",
-                    write_global=True,
-                    metadata={"timeout": 400},
-                    status="error",
-                )
-                final_state = {
-                    "status": "failed",
-                    "returncode": -1,
-                    "message": msg,
-                    "output": cleaned_partial,
-                    "finished_at": _utc_iso_now(),
-                }
-                return
+            env["PYTHONUNBUFFERED"] = "1"
+
+            slice_specs = (
+                ("DB Tests (test_db_*.py)", "test_db_*.py"),
+                ("Security Tests (test_security_*.py)", "test_security_*.py"),
+            )
+            output_parts: List[str] = []
+            final_rc = 0
+            for label, pattern in slice_specs:
+                output_parts.append(f"=== {label} ===")
+                try:
+                    proc = subprocess.run(
+                        [python_exec, "-m", "unittest", "discover", "-s", "tests", "-p", pattern, "-v"],
+                        cwd=project_root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=400,
+                    )
+                except subprocess.TimeoutExpired as te:
+                    _release_db_locks()
+                    for stream in (te.stdout, te.stderr):
+                        if isinstance(stream, bytes):
+                            text_part = stream.decode("utf-8", errors="replace").strip()
+                        elif isinstance(stream, str):
+                            text_part = stream.strip()
+                        else:
+                            text_part = ""
+                        if text_part:
+                            output_parts.append(text_part)
+                    cleaned_partial = t.clean("\n".join(output_parts))
+                    msg = f"Python test suite ({label}) timed out after 400 seconds."
+                    t.global_log("error", f"API: {msg}")
+                    _audit(
+                        action="admin.tests_run",
+                        target_type="admin",
+                        target_id="tests",
+                        actor=actor,
+                        actor_role="instance_admin",
+                        write_global=True,
+                        metadata={"timeout": 400, "slice": pattern},
+                        status="error",
+                    )
+                    final_state = {
+                        "status": "failed",
+                        "returncode": -1,
+                        "message": msg,
+                        "output": cleaned_partial,
+                        "finished_at": _utc_iso_now(),
+                    }
+                    return
+
+                if proc.stdout and proc.stdout.strip():
+                    output_parts.append(proc.stdout.strip())
+                if proc.stderr and proc.stderr.strip():
+                    output_parts.append(proc.stderr.strip())
+                if proc.returncode != 0 and final_rc == 0:
+                    final_rc = proc.returncode
             _release_db_locks()
 
-        output_parts = []
-        if proc.stdout and proc.stdout.strip():
-            output_parts.append(proc.stdout.strip())
-        if proc.stderr and proc.stderr.strip():
-            output_parts.append(proc.stderr.strip())
         cleaned_output = t.clean("\n".join(output_parts))
 
         _audit(
@@ -5092,22 +5103,22 @@ def _execute_python_test_suite_worker(
             actor=actor,
             actor_role="instance_admin",
             write_global=True,
-            metadata={"returncode": proc.returncode},
-            status="success" if proc.returncode == 0 else "error",
+            metadata={"returncode": final_rc, "slices": ["test_db_*.py", "test_security_*.py"]},
+            status="success" if final_rc == 0 else "error",
         )
 
-        if proc.returncode == 0:
-            msg = "Python test suite passed (exit code 0)."
+        if final_rc == 0:
+            msg = "Python smoke test suite passed (exit code 0)."
             t.global_log("base", f"API: {msg}")
             final_status = "success"
         else:
-            msg = f"Python test suite failed (exit code {proc.returncode})."
+            msg = f"Python smoke test suite failed (exit code {final_rc})."
             t.global_log("error", f"API: {msg}")
             final_status = "failed"
 
         final_state = {
             "status": final_status,
-            "returncode": proc.returncode,
+            "returncode": final_rc,
             "message": msg,
             "output": cleaned_output,
             "finished_at": _utc_iso_now(),
@@ -5134,7 +5145,7 @@ def run_python_tests(user = Depends(require_instance_admin)):
         raise HTTPException(status_code=409, detail="Test suite is already running")
 
     try:
-        t.global_log("info", "API: Running Python test suite (unittest discover tests)...")
+        t.global_log("info", "API: Running Python smoke test suite (test_db_*.py, test_security_*.py)...")
         _release_db_locks()
 
         python_exec = sys.executable

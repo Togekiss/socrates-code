@@ -179,7 +179,7 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
           <h2 className="section-header-title">Testing &amp; Verification</h2>
         </div>
         <p className="section-header-desc m-0">
-          Manage the reversible testing dataset (<code>Elysium-sql-tests</code>) and run the automated Python test suite.
+          Manage the reversible testing dataset (<code>Elysium-sql-tests</code>) and run the fast DB &amp; security smoke suites (<code>test_db_*.py</code>, <code>test_security_*.py</code>).
         </p>
 
         <div className="flex-row items-center gap-sm flex-wrap">
