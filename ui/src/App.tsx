@@ -18,8 +18,8 @@ import { AccessDeniedState } from '@/components/layout/AccessDeniedState';
 import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { AdminTab } from '@/features/admin/AdminTab';
-import { NewBackupTab } from '@/features/backup/NewBackupTab';
-import { RunTab } from '@/features/backup/RunTab';
+import { NewCodexTab } from '@/features/codex/NewCodexTab';
+import { RunTab } from '@/features/codex/RunTab';
 import { CharactersTab } from '@/features/characters/CharactersTab';
 import { FlaggedMessagesTab } from '@/features/flagged-messages/FlaggedMessagesTab';
 import { AuthCallback } from '@/features/landing/AuthCallback';
@@ -30,7 +30,7 @@ import { EventsTab } from '@/features/scenes/EventsTab';
 import { ScenesTab } from '@/features/scenes/ScenesTab';
 import { UsersTab } from '@/features/users/UsersTab';
 import { WritersTab } from '@/features/writers/WritersTab';
-import type { BackupInfo, CurationSummary, MyWriter, TabType, User } from '@/types';
+import type { CodexInfo, CurationSummary, MyWriter, TabType, User } from '@/types';
 import { getEffectiveRole, getEffectiveRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 function RequireBackup({
@@ -41,7 +41,7 @@ function RequireBackup({
   children,
 }: {
   backupId: string | null;
-  backups: BackupInfo[];
+  backups: CodexInfo[];
   isInstanceAdmin?: boolean;
   onSelectBackup: (id: string | null) => void;
   children: React.ReactNode;
@@ -95,12 +95,12 @@ function RequireBackup({
 function AppContent() {
   const navigate = useNavigate();
 
-  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [backups, setBackups] = useState<CodexInfo[]>([]);
   const [selectedBackupId, setSelectedBackupId] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(true);
   const [curationSummary, setCurationSummary] = useState<CurationSummary | null>(null);
-  const [backupInfo, setBackupInfo] = useState<BackupInfo | null>(null);
+  const [backupInfo, setBackupInfo] = useState<CodexInfo | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [isLoadingBackup, setIsLoadingBackup] = useState<boolean>(false);
   const [myWriter, setMyWriter] = useState<MyWriter | null>(null);
@@ -172,7 +172,7 @@ function AppContent() {
   }, [selectedBackupId]);
 
   const handleBackupInfoChange = useCallback(
-    (updatedInfo: BackupInfo) => {
+    (updatedInfo: CodexInfo) => {
       if (activeBackupIdRef.current === selectedBackupId) {
         setBackupInfo(updatedInfo);
         setBackupError(null);
@@ -355,7 +355,7 @@ function AppContent() {
       flagged_messages: '/curation/flagged',
       admin: '/system/admin',
       users: '/system/users',
-      new_backup: '/codices/new',
+      new_codex: '/codices/new',
     };
     navigate(pathToTab[tab] || '/');
   };
@@ -729,7 +729,7 @@ function AppContent() {
             path="/codices/new"
             element={
               isInstanceAdmin ? (
-                <NewBackupTab
+                <NewCodexTab
                   user={user}
                   existingBackups={backups}
                   onStart={async (newBackupId?: string) => {

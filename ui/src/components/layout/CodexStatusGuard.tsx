@@ -1,13 +1,13 @@
 import React from 'react';
 import { Loader2, PauseCircle, AlertTriangle } from 'lucide-react';
-import type { BackupStatusGuardState } from '@/hooks/useBackupStatusGuard';
+import type { CodexStatusGuardState } from '@/hooks/useCodexStatusGuard';
 
-interface BackupStatusGuardProps {
+interface CodexStatusGuardProps {
   title: string;
-  guard: BackupStatusGuardState;
+  guard: CodexStatusGuardState;
 }
 
-export const BackupStatusGuard: React.FC<BackupStatusGuardProps> = ({ title, guard }) => {
+export const CodexStatusGuard: React.FC<CodexStatusGuardProps> = ({ title, guard }) => {
   const {
     effectiveBackupInfo,
     effectiveBackupError,

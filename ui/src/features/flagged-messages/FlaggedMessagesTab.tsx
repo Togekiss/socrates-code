@@ -5,17 +5,17 @@ import { PromoteMessageModal } from '@/features/flagged-messages/PromoteMessageM
 import { AddFlaggedMessageModal } from '@/features/flagged-messages/AddFlaggedMessageModal';
 import { FlaggedMessageCard } from '@/features/flagged-messages/FlaggedMessageCard';
 import { FlaggedMessagesFilters } from '@/features/flagged-messages/FlaggedMessagesFilters';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { Button, Modal, Pagination } from '@/components/ui';
-import type { BackupInfo, Character, FlaggedMessage, FlaggedMessagesResponse, FlaggedResolution } from '@/types';
+import type { CodexInfo, Character, FlaggedMessage, FlaggedMessagesResponse, FlaggedResolution } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface FlaggedMessagesTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   roleLevel?: number;
@@ -67,7 +67,7 @@ export const FlaggedMessagesTab = ({
     scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -218,7 +218,7 @@ export const FlaggedMessagesTab = ({
   }
 
   if (!statusGuard.isReady) {
-    return <BackupStatusGuard title="Flagged Messages" guard={statusGuard} />;
+    return <CodexStatusGuard title="Flagged Messages" guard={statusGuard} />;
   }
 
   const filtersActive = Boolean(
@@ -245,7 +245,7 @@ export const FlaggedMessagesTab = ({
           Add Message
         </Button>
       }
-      banners={<BackupStatusGuard title="Flagged Messages" guard={statusGuard} />}
+      banners={<CodexStatusGuard title="Flagged Messages" guard={statusGuard} />}
       filterBar={
         <FlaggedMessagesFilters
           statusFilter={statusFilter}

@@ -6,17 +6,17 @@ import { EventCard } from '@/features/scenes/EventCard';
 import { EventEditModal } from '@/features/scenes/EventEditModal';
 import { Button, Pagination, PanelSurface, ResponsiveText } from '@/components/ui';
 import { UnlinkedWriterBanner } from '@/components/layout/UnlinkedWriterBanner';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { useArchiveRoster } from '@/hooks/useArchiveRoster';
-import type { BackupInfo, EventRecord, MyWriter } from '@/types';
+import type { CodexInfo, EventRecord, MyWriter } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface EventsTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   roleLevel?: number;
@@ -64,7 +64,7 @@ export const EventsTab = ({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -211,7 +211,7 @@ export const EventsTab = ({
   const canCurate = effectiveRoleLevel >= ROLE_LEVELS.curator;
 
   if (!isReady) {
-    return <BackupStatusGuard title="Events" guard={statusGuard} />;
+    return <CodexStatusGuard title="Events" guard={statusGuard} />;
   }
 
   const filtersActive = Boolean(
@@ -276,7 +276,7 @@ export const EventsTab = ({
       }
       banners={
         <>
-          <BackupStatusGuard title="Events" guard={statusGuard} />
+          <CodexStatusGuard title="Events" guard={statusGuard} />
           {byMe && !myWriter && (
             <UnlinkedWriterBanner onNavigateToWriters={onNavigateToWriters} />
           )}

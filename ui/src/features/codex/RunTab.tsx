@@ -21,9 +21,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { BackupForm } from '@/features/backup/BackupForm';
+import { CodexForm } from '@/features/codex/CodexForm';
 import { PanelSurface, Button, Badge, LogConsole, Modal } from '@/components/ui';
-import type { BackupConfig, BackupInfo, GlobalConfig, User } from '@/types';
+import type { CodexConfig, CodexInfo, GlobalConfig, User } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 import { calcCompletionPct } from '@/utils/formatters';
 
@@ -34,13 +34,13 @@ type MaintenanceActionType =
 
 interface RunTabProps {
   backupId: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   user?: User | null;
   roleLevel?: number;
   statusPollTick?: number;
   onPollStatus?: () => void;
   onRefreshSummary?: () => void;
-  onBackupInfoChange?: (info: BackupInfo) => void;
+  onBackupInfoChange?: (info: CodexInfo) => void;
 }
 
 export const RunTab = ({
@@ -54,8 +54,8 @@ export const RunTab = ({
   onBackupInfoChange,
 }: RunTabProps) => {
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
-  const [localBackupInfo, setLocalBackupInfo] = useState<BackupInfo | null>(null);
-  const [backupConfig, setBackupConfig] = useState<BackupConfig | null>(null);
+  const [localBackupInfo, setLocalBackupInfo] = useState<CodexInfo | null>(null);
+  const [backupConfig, setBackupConfig] = useState<CodexConfig | null>(null);
   const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
   const [showConfigLockedModal, setShowConfigLockedModal] = useState(false);
   const [showRescanConfirmModal, setShowRescanConfirmModal] = useState(false);
@@ -222,7 +222,7 @@ export const RunTab = ({
   const markOptimisticSyncing = useCallback(() => {
     wasRunningRef.current = true;
     if (!backupInfo) return;
-    const newInfo: BackupInfo = {
+    const newInfo: CodexInfo = {
       ...backupInfo,
       status: 'running',
       sync_status: 'syncing',
@@ -977,7 +977,7 @@ export const RunTab = ({
 
       {/* Configuration Modal */}
       {canManageBackup && isFormOpen && (
-        <BackupForm
+        <CodexForm
           backupId={backupId}
           initialConfig={backupConfig}
           globalConfig={globalConfig}

@@ -59,7 +59,7 @@ Authorization is implemented across [`src/rbac.py`](../src/rbac.py), [`src/serve
 
 ### 3.2 Guild & Per-Codex Resolution
 - **Live Guild & Bot Membership:** Non-`instance_admin` callers must belong to the Codex's `server_id` (`authorized_guilds`) **and** the bot must currently be in that guild (`live_bot_guilds`, otherwise `403`). `instance_admin` retains access to archived/disconnected Codices (`bot_in_guild: false`), and the UI displays an Archived Codex notice banner.
-- **Per-Codex `rbac` Config (`backup_rbac_entries` SQL table):** Managed by `server_admin+` via `GET/PUT /api/backups/{backup_id}/rbac` and the `System > Users` tab ([`ui/src/features/users/UsersTab.tsx`](../ui/src/features/users/UsersTab.tsx)):
+- **Per-Codex `rbac` Config (`backup_rbac_entries` SQL table):** Managed by `server_admin+` via `GET/PUT /api/codices/{backup_id}/rbac` and the `System > Users` tab ([`ui/src/features/users/UsersTab.tsx`](../ui/src/features/users/UsersTab.tsx)):
   - `adminRoleIds`, `curatorRoleIds`, `participantRoleIds`: Discord role IDs (`^\d{15,22}$`).
   - `restrictedUserIds`: Discord user IDs clamped to `viewer` (overrides `curator`/`participant` roles, but not `server_admin` or `instance_admin`).
   - `blockedUserIds`: Discord user IDs denied access (`403`) to the Codex.
@@ -67,13 +67,13 @@ Authorization is implemented across [`src/rbac.py`](../src/rbac.py), [`src/serve
 
 ### 3.3 Participant Self-Service & Privacy Controls
 - **Participant (`role_level == 2`):**
-  - `PUT /api/backups/{id}/writers/{writer_id}`: Enforces `assert_participant_writer_update()` (`writer.discord_user_id == caller_id`, cannot modify `discord_user_id`).
-  - `PUT /api/backups/{id}/characters/{char_id}`: Enforces `assert_participant_character_update()` (character must belong to caller's linked writer; `writer` reassignment rejected/forced `None`).
-  - `POST /api/backups/{id}/characters/nest` and `POST /api/backups/{id}/characters/{char_id}/unnest`: Enforce `assert_participant_characters_ownership()` across all affected character IDs.
+  - `PUT /api/codices/{id}/writers/{writer_id}`: Enforces `assert_participant_writer_update()` (`writer.discord_user_id == caller_id`, cannot modify `discord_user_id`).
+  - `PUT /api/codices/{id}/characters/{char_id}`: Enforces `assert_participant_character_update()` (character must belong to caller's linked writer; `writer` reassignment rejected/forced `None`).
+  - `POST /api/codices/{id}/characters/nest` and `POST /api/codices/{id}/characters/{char_id}/unnest`: Enforce `assert_participant_characters_ownership()` across all affected character IDs.
 - **Privacy Masking (`role_level < 3`):**
   - `_mask_writer_privacy()` in [`src/server.py`](../src/server.py) sets `is_self` and masks `discord_user_id` to `None` for all writers other than the caller's own linked writer.
-  - `GET /api/backups/{id}/curation/summary` returns zeroed counts below `curator`.
-  - `GET /api/backups/{id}/writers/link-suggestions`, `POST /writers/link-suggestions/accept-all`, `POST /writers/create-from-discord-users`, `GET /seen-discord-users`, `GET /flagged-messages/{msg_id}/full-content`, and all `/scene-issues*`, `/flagged-messages*`, `/message-overrides*` routes (including single unresolved manual `DELETE`s) require `curator` (`3+`); bulk `/maintenance/*` actions and `POST /archive` require `server_admin` (`4+`).
+  - `GET /api/codices/{id}/curation/summary` returns zeroed counts below `curator`.
+  - `GET /api/codices/{id}/writers/link-suggestions`, `POST /writers/link-suggestions/accept-all`, `POST /writers/create-from-discord-users`, `GET /seen-discord-users`, `GET /flagged-messages/{msg_id}/full-content`, and all `/scene-issues*`, `/flagged-messages*`, `/message-overrides*` routes (including single unresolved manual `DELETE`s) require `curator` (`3+`); bulk `/maintenance/*` actions and `POST /archive` require `server_admin` (`4+`).
 - **Frontend Gating & URL Safety ([`ui/src/utils/rbac.ts`](../ui/src/utils/rbac.ts)):**
   - `App.tsx` and `Sidebar.tsx` hide or block unauthorized navigation (`AccessDeniedState`) using `hasMinRole()`, `getEffectiveRole()`, and `getEffectiveRoleLevel()`.
   - `safeDiscordUrl()` restricts external message links to `https:` on `discord.com`, `ptb.discord.com`, `canary.discord.com`, and `discordapp.com`.
@@ -86,7 +86,7 @@ Authorization is implemented across [`src/rbac.py`](../src/rbac.py), [`src/serve
 Audit records are stored outside `backup.sqlite` in dedicated SQLite databases managed by [`src/db/audit_models.py`](../src/db/audit_models.py), [`src/db/audit_service.py`](../src/db/audit_service.py), and [`src/db/session.py`](../src/db/session.py):
 
 - **Stores:**
-  - **Per-Codex:** `<backup_dir>/audit.sqlite` (queried by `server_admin+` via `GET /api/backups/{backup_id}/audit-logs` in `System > Users`).
+  - **Per-Codex:** `<backup_dir>/audit.sqlite` (queried by `server_admin+` via `GET /api/codices/{backup_id}/audit-logs` in `System > Users`).
   - **Global & Auth:** `<DATA_ROOT>/out/global_audit.sqlite` (queried by `instance_admin` via `GET /api/admin/audit-logs` in `System > Admin & Logs`).
 - **Schema (`AuditLog` / `audit_logs`):** `id`, `created_at` (UTC `DateTime(timezone=True)`, serialized via `format_utc_iso()` with trailing `"Z"`), `actor_user_id`, `actor_username`, `actor_role`, `auth_method`, `backup_id`, `action`, `target_type`, `target_id`, `before_json`, `after_json`, `metadata_json`, `request_ip` (keyed HMAC-SHA256 pseudonym `ip:<16-hex>` via `hash_ip_address()` so raw client IPs are not persisted), `user_agent` (capped at 512 chars), and `status` (`"success"`, `"denied"`, `"error"`).
 - **Best-Effort & Size Caps:** `record_audit_event()` swallows internal exceptions (logging a warning) so audit failures never mask API responses or security denials. `serialize_capped_json()` caps `before_json`, `after_json`, and `metadata_json` at `MAX_AUDIT_JSON_BYTES = 16384` (16 KB) and truncates list samples above `MAX_AUDIT_LIST_SAMPLE = 50` with `_truncated` markers.
@@ -108,7 +108,7 @@ Audit records are stored outside `backup.sqlite` in dedicated SQLite databases m
 ### 5.2 Input, Path, Subprocess & Query Bounds
 - **Path & Identifier Safety ([`src/utils/path_safety.py`](../src/utils/path_safety.py)):** `validate_backup_id()` (`^[A-Za-z0-9_-]{1,64}$`), `validate_snowflake()` (`^\d{15,22}$`), `validate_channel_ids()` (`^\d{1,20}$`, max 100 IDs), `sanitize_backup_slug()`, `safe_join_within()`, `ensure_safe_backup_path()` (containment under `<data_root>/Backups`), `escape_like()` (`\`-escaped `%`/`_` for SQL `LIKE`), and `validate_search_query_safety()` (`MAX_SEARCH_QUERY_LEN = 500`).
 - **Strict Config Schemas ([`src/models/config_schemas.py`](../src/models/config_schemas.py)):** `GlobalConfigSchema`, `BackupConfigSchema`, `AdminConfigSchema`, `UserConfigSchema`, `StepConfigSchema`, and `RbacConfigSchema` all enforce `ConfigDict(extra="forbid")` and reject `_FORBIDDEN_NESTED_KEYS` (`script`, `args`, `command`, `shell`, `executable`, `discord_token`, `client_id`, `client_secret`, `redirect_uri`, `jwt_secret`).
-- **Subprocess Execution & Env Scrubbing:** `run_script_in_background()` uses `subprocess.Popen([...])` (`shell=False`), restricts `script_name` to `ALLOWED_STEPS` (`backup_server.py`, `index_scenes.py`) and allowed flags, resolves scripts via `safe_join_within()`, and strips `JWT_SECRET`, `DISCORD_CLIENT_SECRET`, and (for offline `index_scenes.py` runs) `DISCORD_TOKEN` via `scrub_sensitive_env()`. `POST /api/admin/tests/run` scrubs `DISCORD_TOKEN`, `DISCORD_CLIENT_SECRET`, `JWT_SECRET`, and `K_SERVICE` and enforces a `400s` subprocess timeout.
+- **Subprocess Execution & Env Scrubbing:** `run_script_in_background()` uses `subprocess.Popen([...])` (`shell=False`), restricts `script_name` to `ALLOWED_STEPS` (`sync_server.py`, `index_scenes.py`) and allowed flags, resolves scripts via `safe_join_within()`, and strips `JWT_SECRET`, `DISCORD_CLIENT_SECRET`, and (for offline `index_scenes.py` runs) `DISCORD_TOKEN` via `scrub_sensitive_env()`. `POST /api/admin/tests/run` scrubs `DISCORD_TOKEN`, `DISCORD_CLIENT_SECRET`, `JWT_SECRET`, and `K_SERVICE` and enforces a `400s` subprocess timeout.
 - **Pagination & Query Bounds:** `per_page` is capped at `200`, log `lines` at `2000`, and `search` at `500` chars.
 
 ### 5.3 Hosting, Container & Dependency Hygiene

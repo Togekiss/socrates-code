@@ -2,17 +2,17 @@ import React, { useState } from 'react';
 import { AlertTriangle, Archive } from 'lucide-react';
 import { Modal, Button } from '@/components/ui';
 import { api, getErrorMessage } from '@/api';
-import type { ArchiveBackupResponse } from '@/types';
+import type { ArchiveCodexResponse } from '@/types';
 
-export interface ArchiveBackupModalProps {
+export interface ArchiveCodexModalProps {
   backupId: string;
   backupName: string;
   currentMode: 'backupless' | 'full';
   onClose: () => void;
-  onArchived: (res: ArchiveBackupResponse) => void;
+  onArchived: (res: ArchiveCodexResponse) => void;
 }
 
-export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
+export const ArchiveCodexModal: React.FC<ArchiveCodexModalProps> = ({
   backupId,
   backupName,
   currentMode,

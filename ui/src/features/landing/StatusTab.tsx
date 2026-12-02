@@ -22,7 +22,7 @@ import {
   ExternalLink,
   X,
 } from 'lucide-react';
-import type { BackupCategory, BackupChannelSummary, BackupInfo, CurationSummary, IndexedKind } from '@/types';
+import type { CodexCategory, CodexChannelSummary, CodexInfo, CurationSummary, IndexedKind } from '@/types';
 import type { TabType } from '@/types';
 import { AiDisclosure } from '@/features/landing/AiDisclosure';
 import { PanelSurface, StatCard, DataCard, Badge, Button } from '@/components/ui';
@@ -33,7 +33,7 @@ interface StatusTabProps {
   backupId: string | null;
   setTab: (tab: TabType) => void;
   curationSummary?: CurationSummary | null;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   isLoading?: boolean;
   roleLevel?: number;
@@ -61,7 +61,7 @@ export const StatusTab = ({
 }: StatusTabProps) => {
   const navigate = useNavigate();
   const isParentManaged = parentInfo !== undefined || parentError !== undefined || parentLoading !== undefined;
-  const [info, setInfo] = useState<BackupInfo | null>(parentInfo ?? null);
+  const [info, setInfo] = useState<CodexInfo | null>(parentInfo ?? null);
   const [summary, setSummary] = useState<CurationSummary | null>(parentSummary ?? null);
   const [error, setError] = useState<string | null>(parentError ?? null);
   const [activeHierarchyView, setActiveHierarchyView] = useState<'categories' | 'channels' | 'threads' | null>(null);
@@ -165,7 +165,7 @@ export const StatusTab = ({
   const isPaused = syncStatus === 'paused';
   const isFailed = !isSyncing && !isPaused && (syncStatus === 'failed' || info.status === 'failed');
   const isSyncedReady = !isSyncing && !isPaused && !isFailed && (Boolean(info.last_synced_at) || info.status === 'success');
-  const categoryList: BackupCategory[] = Array.isArray(info.categories) ? info.categories : [];
+  const categoryList: CodexCategory[] = Array.isArray(info.categories) ? info.categories : [];
 
   const syncModeVerb =
     activeSyncMode === 'archive'
@@ -181,7 +181,7 @@ export const StatusTab = ({
     return null;
   };
 
-  const inferCategoryKind = (cat: BackupCategory): IndexedKind | null => {
+  const inferCategoryKind = (cat: CodexCategory): IndexedKind | null => {
     if (cat.indexed_kind) return cat.indexed_kind;
     if ((cat.number_of_events ?? 0) > 0) return 'event';
     if ((cat.number_of_sessions ?? 0) > 0) return 'session';
@@ -237,7 +237,7 @@ export const StatusTab = ({
   };
 
   const renderChannelEntry = (
-    entry: BackupChannelSummary,
+    entry: CodexChannelSummary,
     isThread: boolean = false,
     fallbackKind: IndexedKind | null = null
   ) => {

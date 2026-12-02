@@ -11,17 +11,17 @@ import { ActionConfirmationModal } from '@/features/scene-issues/ActionConfirmat
 import { ManualSplitModal } from '@/features/scene-issues/ManualSplitModal';
 import { SceneIssueCard } from '@/features/scene-issues/SceneIssueCard';
 import { SceneIssuesFilters } from '@/features/scene-issues/SceneIssuesFilters';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { Button, Modal, Pagination } from '@/components/ui';
-import type { BackupInfo, SceneIssue, SceneIssuesResponse } from '@/types';
+import type { CodexInfo, SceneIssue, SceneIssuesResponse } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface SceneIssuesTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   roleLevel?: number;
@@ -65,7 +65,7 @@ export const SceneIssuesTab = ({
   const [isManualSplitOpen, setIsManualSplitOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -210,7 +210,7 @@ export const SceneIssuesTab = ({
   }
 
   if (!statusGuard.isReady) {
-    return <BackupStatusGuard title="Scene Issues" guard={statusGuard} />;
+    return <CodexStatusGuard title="Scene Issues" guard={statusGuard} />;
   }
 
   const filtersActive = Boolean(
@@ -237,7 +237,7 @@ export const SceneIssuesTab = ({
           Manual Split
         </Button>
       }
-      banners={<BackupStatusGuard title="Scene Issues" guard={statusGuard} />}
+      banners={<CodexStatusGuard title="Scene Issues" guard={statusGuard} />}
       filterBar={
         <SceneIssuesFilters
           statusFilter={statusFilter}

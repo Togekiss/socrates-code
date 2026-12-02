@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import { api, getErrorMessage } from '@/api';
-import type { BackupInfo } from '@/types';
+import type { CodexInfo } from '@/types';
 
-interface UseBackupStatusGuardOptions {
+interface UseCodexStatusGuardOptions {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
 }
 
-export interface BackupStatusGuardState {
-  effectiveBackupInfo: BackupInfo | null;
+export interface CodexStatusGuardState {
+  effectiveBackupInfo: CodexInfo | null;
   effectiveBackupError: string | null;
   effectiveBackupLoading: boolean;
   isSchemaOutdated: boolean;
@@ -26,15 +26,15 @@ export interface BackupStatusGuardState {
   isReady: boolean;
 }
 
-export function useBackupStatusGuard({
+export function useCodexStatusGuard({
   backupId,
   backupStatus,
   backupInfo,
   backupError,
   backupLoading,
-}: UseBackupStatusGuardOptions): BackupStatusGuardState {
+}: UseCodexStatusGuardOptions): CodexStatusGuardState {
   const [fetchedStatus, setFetchedStatus] = useState<string | null>(backupInfo?.status ?? backupStatus ?? null);
-  const [localBackupInfo, setLocalBackupInfo] = useState<BackupInfo | null>(null);
+  const [localBackupInfo, setLocalBackupInfo] = useState<CodexInfo | null>(null);
   const [localBackupError, setLocalBackupError] = useState<string | null>(null);
   const [localBackupLoading, setLocalBackupLoading] = useState(false);
 

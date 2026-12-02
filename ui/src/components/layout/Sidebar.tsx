@@ -22,7 +22,7 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
-import type { BackupInfo, BackupRole, CurationSummary, User } from '@/types';
+import type { CodexInfo, CodexRole, CurationSummary, User } from '@/types';
 import { useResponsiveText } from '@/utils';
 import {
   formatRoleLabel,
@@ -33,12 +33,12 @@ import {
 
 export interface SidebarProps {
   user: User | null;
-  backups: BackupInfo[];
+  backups: CodexInfo[];
   selectedBackupId: string | null;
   onSelectBackup: (id: string | null) => void;
   curationSummary: CurationSummary | null;
-  backupInfo: BackupInfo | null;
-  effectiveRole?: BackupRole;
+  backupInfo: CodexInfo | null;
+  effectiveRole?: CodexRole;
   roleLevel?: number;
   onNewBackup?: () => void;
   onLogout: () => void;
@@ -128,7 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     Object.values(backupInfo?.steps || {}).some(s => s === 'running');
 
   const activeBackup = backups.find(b => (b.id || b.backup_id) === selectedBackupId) || null;
-  const resolvedRole: BackupRole = propEffectiveRole ?? getEffectiveRole(user, backupInfo, activeBackup);
+  const resolvedRole: CodexRole = propEffectiveRole ?? getEffectiveRole(user, backupInfo, activeBackup);
   const resolvedRoleLevel: number =
     typeof propRoleLevel === 'number'
       ? propRoleLevel

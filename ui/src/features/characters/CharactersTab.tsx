@@ -8,17 +8,17 @@ import { CharacterEditModal } from '@/features/characters/CharacterEditModal';
 import { GroupEditModal } from '@/features/characters/GroupEditModal';
 import { AssignWriterModal } from '@/features/characters/AssignWriterModal';
 import { UnlinkedWriterBanner } from '@/components/layout/UnlinkedWriterBanner';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { Button, PanelSurface, ResponsiveText } from '@/components/ui';
-import type { BackupInfo, Character, CharacterGroup, MyWriter, User, WriterDetailed } from '@/types';
+import type { CodexInfo, Character, CharacterGroup, MyWriter, User, WriterDetailed } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface CharactersTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   currentUser?: User | null;
@@ -80,7 +80,7 @@ export const CharactersTab = ({
   const [isCreatingGroup, setIsCreatingGroup] = useState(false);
   const [assigningChar, setAssigningChar] = useState<Character | null>(null);
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -315,7 +315,7 @@ export const CharactersTab = ({
   );
 
   if (!statusGuard.isReady) {
-    return <BackupStatusGuard title="Characters & Groups" guard={statusGuard} />;
+    return <CodexStatusGuard title="Characters & Groups" guard={statusGuard} />;
   }
 
   return (
@@ -355,7 +355,7 @@ export const CharactersTab = ({
       }
       banners={
         <>
-          <BackupStatusGuard title="Characters & Groups" guard={statusGuard} />
+          <CodexStatusGuard title="Characters & Groups" guard={statusGuard} />
           {byMe && !myWriter && (
             <UnlinkedWriterBanner onNavigateToWriters={onNavigateToWriters} />
           )}

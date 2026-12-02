@@ -143,7 +143,7 @@ class TestSubprocessAndCommandHardening(unittest.TestCase):
             server.run_script_in_background("../../evil.py", TEST_BACKUP_ID)
             mock_popen.assert_not_called()
 
-            server.run_script_in_background("backup_server.py", "../traversal")
+            server.run_script_in_background("sync_server.py", "../traversal")
             mock_popen.assert_not_called()
 
         mock_proc = MagicMock()
@@ -176,21 +176,21 @@ class TestSubprocessAndCommandHardening(unittest.TestCase):
                     self.assertNotIn("JWT_SECRET", env_non_discord)
 
                     # Pipeline fetch step keeps DISCORD_TOKEN, scrubs JWT_SECRET & DISCORD_CLIENT_SECRET
-                    server.run_script_in_background("backup_server.py", TEST_BACKUP_ID)
+                    server.run_script_in_background("sync_server.py", TEST_BACKUP_ID)
                     env_pipeline = mock_popen.call_args.kwargs["env"]
                     self.assertEqual(env_pipeline.get("DISCORD_TOKEN"), "bot-token")
                     self.assertNotIn("DISCORD_CLIENT_SECRET", env_pipeline)
                     self.assertNotIn("JWT_SECRET", env_pipeline)
 
-                    # Allowed backup_server.py Phase 4 flags succeed while unknown flags are blocked
+                    # Allowed sync_server.py Phase 4 flags succeed while unknown flags are blocked
                     for flag in ("--archive", "--human-friendly-paths", "--discover-all-threads", "--no-discover-all-threads"):
                         mock_popen.reset_mock()
-                        server.run_script_in_background("backup_server.py", TEST_BACKUP_ID, extra_flags=[flag])
+                        server.run_script_in_background("sync_server.py", TEST_BACKUP_ID, extra_flags=[flag])
                         mock_popen.assert_called_once()
                         self.assertIn(flag, mock_popen.call_args.args[0])
 
                     mock_popen.reset_mock()
-                    server.run_script_in_background("backup_server.py", TEST_BACKUP_ID, extra_flags=["--evil"])
+                    server.run_script_in_background("sync_server.py", TEST_BACKUP_ID, extra_flags=["--evil"])
                     mock_popen.assert_not_called()
 
 
@@ -456,7 +456,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
 
         # 1. Missing X-Requested-With -> 403 + csrf.denied audit
         r_no_hdr = self.raw_client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/config",
+            f"/api/codices/{TEST_BACKUP_ID}/config",
             json={"timezone": "UTC"},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": "good-csrf"},
@@ -465,7 +465,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
 
         # 2. Untrusted Origin -> 403
         r_bad_origin = self.ui_client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/config",
+            f"/api/codices/{TEST_BACKUP_ID}/config",
             json={"timezone": "UTC"},
             cookies=admin_cookies,
             headers={"Origin": "https://evil.attacker.example", "X-CSRF-Token": "good-csrf"},
@@ -474,14 +474,14 @@ class TestHttpSecurityHardening(unittest.TestCase):
 
         # 3. Missing / wrong X-CSRF-Token on cookie-authenticated mutation -> 403
         r_no_csrf = self.ui_client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/config",
+            f"/api/codices/{TEST_BACKUP_ID}/config",
             json={"timezone": "UTC"},
             cookies=admin_cookies,
         )
         self.assertEqual(r_no_csrf.status_code, 403)
 
         r_bad_csrf = self.ui_client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/config",
+            f"/api/codices/{TEST_BACKUP_ID}/config",
             json={"timezone": "UTC"},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": "wrong-csrf"},
@@ -495,7 +495,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
 
         # 4. Valid Origin + X-Requested-With + X-CSRF-Token -> 200
         r_ok = self.ui_client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/config",
+            f"/api/codices/{TEST_BACKUP_ID}/config",
             json={"timezone": "UTC"},
             cookies=admin_cookies,
             headers={"Origin": "http://localhost:5173", "X-CSRF-Token": "good-csrf"},
@@ -541,7 +541,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
         for payload in malicious_payloads:
             with self.subTest(payload=payload):
                 r_cfg = self.ui_client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/config",
+                    f"/api/codices/{TEST_BACKUP_ID}/config",
                     json=payload,
                     cookies=admin_cookies,
                     headers={"X-CSRF-Token": "adm-csrf"},
@@ -557,7 +557,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
                 self.assertEqual(r_global.status_code, 422)
 
                 r_create = self.ui_client.post(
-                    "/api/backups",
+                    "/api/codices",
                     json=payload,
                     cookies=inst_cookies,
                     headers={"X-CSRF-Token": "inst-csrf"},
@@ -566,7 +566,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
 
         # Valid step & admin config accepted
         r_valid = self.ui_client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/config",
+            f"/api/codices/{TEST_BACKUP_ID}/config",
             json={
                 "server_id": TEST_GUILD_ID,
                 "admin": {"serverId": TEST_GUILD_ID, "path": "Backups/Phase4Backup"},
@@ -582,16 +582,16 @@ class TestHttpSecurityHardening(unittest.TestCase):
 
         # Index entry with ../../outside_dir rejected with 400
         self.assertEqual(
-            self.ui_client.get("/api/backups/99887766/config", cookies=admin_cookies).status_code,
+            self.ui_client.get("/api/codices/99887766/config", cookies=admin_cookies).status_code,
             400,
         )
         self.assertEqual(
-            self.ui_client.get("/api/backups/99887766/logs", cookies=admin_cookies).status_code,
+            self.ui_client.get("/api/codices/99887766/logs", cookies=admin_cookies).status_code,
             400,
         )
         # Traversal characters in backup_id rejected
         self.assertEqual(
-            self.ui_client.get("/api/backups/bad..id/config", cookies=admin_cookies).status_code,
+            self.ui_client.get("/api/codices/bad..id/config", cookies=admin_cookies).status_code,
             400,
         )
         # Unauthorized server categories returns 403 and records rbac.denied
@@ -612,14 +612,14 @@ class TestHttpSecurityHardening(unittest.TestCase):
         inst_cookies = session_cookie(INSTANCE_ADMIN_DISCORD_ID, guilds=[], csrf="inst-csrf")
 
         for path in [
-            f"/api/backups/{TEST_BACKUP_ID}/scenes?per_page=9999",
-            f"/api/backups/{TEST_BACKUP_ID}/scenes?page=0",
-            f"/api/backups/{TEST_BACKUP_ID}/scenes?search={'a' * 501}",
-            f"/api/backups/{TEST_BACKUP_ID}/sessions?per_page=201",
-            f"/api/backups/{TEST_BACKUP_ID}/events?per_page=500",
-            f"/api/backups/{TEST_BACKUP_ID}/scene-issues?per_page=250",
-            f"/api/backups/{TEST_BACKUP_ID}/flagged-messages?per_page=300",
-            f"/api/backups/{TEST_BACKUP_ID}/logs?lines=5000",
+            f"/api/codices/{TEST_BACKUP_ID}/scenes?per_page=9999",
+            f"/api/codices/{TEST_BACKUP_ID}/scenes?page=0",
+            f"/api/codices/{TEST_BACKUP_ID}/scenes?search={'a' * 501}",
+            f"/api/codices/{TEST_BACKUP_ID}/sessions?per_page=201",
+            f"/api/codices/{TEST_BACKUP_ID}/events?per_page=500",
+            f"/api/codices/{TEST_BACKUP_ID}/scene-issues?per_page=250",
+            f"/api/codices/{TEST_BACKUP_ID}/flagged-messages?per_page=300",
+            f"/api/codices/{TEST_BACKUP_ID}/logs?lines=5000",
         ]:
             with self.subTest(path=path):
                 self.assertEqual(self.ui_client.get(path, cookies=admin_cookies).status_code, 422)
@@ -633,7 +633,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
         self.assertEqual(escape_like(r"100%_test\x"), r"100\%\_test\\x")
 
         r_pct_scene = self.ui_client.get(
-            f"/api/backups/{TEST_BACKUP_ID}/scenes",
+            f"/api/codices/{TEST_BACKUP_ID}/scenes",
             params={"search": "%"},
             cookies=admin_cookies,
         )
@@ -642,7 +642,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
         self.assertEqual(r_pct_scene.json()["scenes"][0]["custom_name"], "100% Real Scene")
 
         r_pct_event = self.ui_client.get(
-            f"/api/backups/{TEST_BACKUP_ID}/events",
+            f"/api/codices/{TEST_BACKUP_ID}/events",
             params={"search": "Ball 50%"},
             cookies=admin_cookies,
         )
@@ -667,7 +667,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
             side_effect=RuntimeError(r"SELECT * FROM C:\secret\backup.sqlite failed"),
         ):
             r_err = self.ui_client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/curation/summary", cookies=admin_cookies
+                f"/api/codices/{TEST_BACKUP_ID}/curation/summary", cookies=admin_cookies
             )
             self.assertEqual(r_err.status_code, 500)
             detail = r_err.json()["detail"]
@@ -682,7 +682,7 @@ class TestHttpSecurityHardening(unittest.TestCase):
             side_effect=OperationalError("SELECT * FROM scenes", {}, Exception("/var/data/secret.sqlite")),
         ):
             r_db_err = self.ui_client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/scenes", cookies=admin_cookies
+                f"/api/codices/{TEST_BACKUP_ID}/scenes", cookies=admin_cookies
             )
             self.assertEqual(r_db_err.status_code, 500)
             body = r_db_err.json()

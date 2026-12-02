@@ -41,7 +41,7 @@ from tests.test_pipeline_sync import ElysiumMockDiscordServer  # noqa: E402
 
 DATA_ROOT = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
 
-from backup_server import backup_server  # noqa: E402
+from sync_server import sync_server  # noqa: E402
 from db.config_service import load_backup_config_dict, save_backup_config_dict  # noqa: E402
 from db.models import (  # noqa: E402
     BackupModel,
@@ -115,7 +115,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
                     with use_socket_free_asyncio():
                         with BackupContext.activate(context=ctx):
                             with self.assertRaises(exc.InvalidBotTokenError):
-                                backup_server(
+                                sync_server(
                                     backup_id=bid,
                                     backup_path=bpath,
                                     token="UserToken.invalid",
@@ -143,7 +143,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
                 ctx.debug_files = False
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -305,7 +305,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
                 ctx = BackupContext.create(backup_id=bid, backup_path=bpath)
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        backup_server(
+                        sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -796,7 +796,7 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
             self.assertNotIn(un_path, requests_seen)
 
     @skip_in_production_or_missing_fixture()
-    def test_discover_all_threads_backup_server_e2e_and_standalone_cli(self):
+    def test_discover_all_threads_sync_server_e2e_and_standalone_cli(self):
         args_default = _parse_cli_args(["--guild-id", "857848490683269161"])
         self.assertFalse(args_default.human_friendly_paths)
         self.assertTrue(args_default.discover_all_threads)
@@ -852,7 +852,7 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=cfg, create_db_if_missing=True)
 
                 with use_socket_free_asyncio():
-                    res1 = backup_server(
+                    res1 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -868,7 +868,7 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 ]
 
                 with use_socket_free_asyncio():
-                    res2 = backup_server(
+                    res2 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",

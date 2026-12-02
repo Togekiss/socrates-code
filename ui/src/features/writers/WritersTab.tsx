@@ -15,17 +15,17 @@ import {
   type WriterSortBy,
   type WriterSortOrder,
 } from '@/features/writers/WritersFilter';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { PanelSurface, Button } from '@/components/ui';
-import type { BackupInfo, SeenDiscordUser, User, WriterDetailed, WriterLinkSuggestion } from '@/types';
+import type { CodexInfo, SeenDiscordUser, User, WriterDetailed, WriterLinkSuggestion } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface WritersTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   currentUser?: User | null;
@@ -68,7 +68,7 @@ export const WritersTab = ({
   const canCurate = effectiveRoleLevel >= ROLE_LEVELS.curator;
   const isParticipant = effectiveRoleLevel === ROLE_LEVELS.participant;
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -244,7 +244,7 @@ export const WritersTab = ({
   }, [writers, search, canCurate, linkFilter, effectiveCharMin, effectiveCharMax, sortBy, sortOrder]);
 
   if (!statusGuard.isReady) {
-    return <BackupStatusGuard title="Writers" guard={statusGuard} />;
+    return <CodexStatusGuard title="Writers" guard={statusGuard} />;
   }
 
   return (
@@ -266,7 +266,7 @@ export const WritersTab = ({
           </Button>
         ) : undefined
       }
-      banners={<BackupStatusGuard title="Writers" guard={statusGuard} />}
+      banners={<CodexStatusGuard title="Writers" guard={statusGuard} />}
       filterBar={
         <WritersFilter
           searchFilter={search}

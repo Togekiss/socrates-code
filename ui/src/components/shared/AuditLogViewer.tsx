@@ -344,7 +344,7 @@ export const AuditLogViewer = ({
                 <th>Actor</th>
                 <th>Action</th>
                 <th>Status</th>
-                {showBackupColumn && <th>Backup</th>}
+                {showBackupColumn && <th>Codex</th>}
                 <th>Target</th>
               </tr>
             </thead>

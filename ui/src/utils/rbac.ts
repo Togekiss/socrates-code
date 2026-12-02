@@ -1,6 +1,6 @@
-import type { BackupInfo, BackupRole, User } from '@/types';
+import type { CodexInfo, CodexRole, User } from '@/types';
 
-export const ROLE_LEVELS: Record<BackupRole, number> = {
+export const ROLE_LEVELS: Record<CodexRole, number> = {
   viewer: 1,
   participant: 2,
   curator: 3,
@@ -8,7 +8,7 @@ export const ROLE_LEVELS: Record<BackupRole, number> = {
   instance_admin: 5,
 };
 
-const ROLE_LABELS: Record<BackupRole, string> = {
+const ROLE_LABELS: Record<CodexRole, string> = {
   instance_admin: 'Instance Admin',
   server_admin: 'Server Admin',
   curator: 'Curator',
@@ -16,7 +16,7 @@ const ROLE_LABELS: Record<BackupRole, string> = {
   viewer: 'Viewer',
 };
 
-export function isBackupRole(value: unknown): value is BackupRole {
+export function isCodexRole(value: unknown): value is CodexRole {
   return (
     value === 'instance_admin' ||
     value === 'server_admin' ||
@@ -26,29 +26,29 @@ export function isBackupRole(value: unknown): value is BackupRole {
   );
 }
 
-export function getRoleLevel(role?: BackupRole | string | null): number {
-  if (role && isBackupRole(role)) {
+export function getRoleLevel(role?: CodexRole | string | null): number {
+  if (role && isCodexRole(role)) {
     return ROLE_LEVELS[role];
   }
   return ROLE_LEVELS.viewer;
 }
 
 export function hasMinRole(
-  role: BackupRole | string | null | undefined,
-  minRole: BackupRole
+  role: CodexRole | string | null | undefined,
+  minRole: CodexRole
 ): boolean {
   return getRoleLevel(role) >= ROLE_LEVELS[minRole];
 }
 
 export function getEffectiveRole(
   user?: User | null,
-  backupInfo?: BackupInfo | null,
-  selectedBackup?: BackupInfo | null
-): BackupRole {
-  if (isBackupRole(backupInfo?.effective_role)) {
+  backupInfo?: CodexInfo | null,
+  selectedBackup?: CodexInfo | null
+): CodexRole {
+  if (isCodexRole(backupInfo?.effective_role)) {
     return backupInfo.effective_role;
   }
-  if (isBackupRole(selectedBackup?.effective_role)) {
+  if (isCodexRole(selectedBackup?.effective_role)) {
     return selectedBackup.effective_role;
   }
   if (user?.is_instance_admin === true) {
@@ -59,8 +59,8 @@ export function getEffectiveRole(
 
 export function getEffectiveRoleLevel(
   user?: User | null,
-  backupInfo?: BackupInfo | null,
-  selectedBackup?: BackupInfo | null
+  backupInfo?: CodexInfo | null,
+  selectedBackup?: CodexInfo | null
 ): number {
   if (typeof backupInfo?.role_level === 'number') {
     return backupInfo.role_level;
@@ -71,7 +71,7 @@ export function getEffectiveRoleLevel(
   return getRoleLevel(getEffectiveRole(user, backupInfo, selectedBackup));
 }
 
-export function formatRoleLabel(role: BackupRole): string {
+export function formatRoleLabel(role: CodexRole): string {
   return ROLE_LABELS[role] || 'Viewer';
 }
 

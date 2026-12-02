@@ -1,16 +1,16 @@
 import React, { useState } from 'react';
 import { Menu } from 'lucide-react';
 import { Sidebar } from '@/components/layout/Sidebar';
-import type { BackupInfo, BackupRole, CurationSummary, User } from '@/types';
+import type { CodexInfo, CodexRole, CurationSummary, User } from '@/types';
 
 export interface AppShellProps {
   user: User | null;
-  backups: BackupInfo[];
+  backups: CodexInfo[];
   selectedBackupId: string | null;
   onSelectBackup: (id: string | null) => void;
   curationSummary: CurationSummary | null;
-  backupInfo: BackupInfo | null;
-  effectiveRole?: BackupRole;
+  backupInfo: CodexInfo | null;
+  effectiveRole?: CodexRole;
   roleLevel?: number;
   onLogout: () => void;
   onNewBackup?: () => void;

@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
-import type { BackupCategory } from '@/types';
+import type { CodexCategory } from '@/types';
 import {
   buildKnownCategories,
   matchesCategoryOption,
@@ -8,7 +8,7 @@ import {
   type CategoryOption,
 } from '@/utils/categories';
 
-interface BackupCategorySelectorProps {
+interface CodexCategorySelectorProps {
   backupId: string;
   isOffline?: boolean;
   isKeepMode: boolean;
@@ -23,7 +23,7 @@ interface BackupCategorySelectorProps {
   addEventCategory?: (cat: string) => void;
   removeEventCategory?: (cat: string) => void;
   serverCategories: { id: string; name: string }[] | null;
-  backupCategories?: BackupCategory[];
+  backupCategories?: CodexCategory[];
   loadingCategories: boolean;
   categoriesError: string | null;
 }
@@ -44,7 +44,7 @@ const dangerChipStyle: React.CSSProperties = {
   color: 'var(--danger-text)',
 };
 
-export const BackupCategorySelector: React.FC<BackupCategorySelectorProps> = ({
+export const CodexCategorySelector: React.FC<CodexCategorySelectorProps> = ({
   backupId,
   isOffline = false,
   isKeepMode,

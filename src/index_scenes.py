@@ -71,16 +71,16 @@ def load_status(backup_id: Optional[str] = None, backup_path: Optional[str] = No
         backup = ServerBackup.load(scope="base", backup_id=backup_id, backup_path=backup_path)
         resolved_path = backup_path or backup.path or getattr(c, "BACKUP_BASE", None)
 
-        from backup_server import is_sync_lock_held
+        from sync_server import is_sync_lock_held
         if is_sync_lock_held(resolved_path):
             raise exc.AlreadyRunningError("The export is still running in another process. Exiting...")
 
         if not backup.can_index_scenes():
             raise exc.DataNotReadyError("The data may be corrupted or incomplete. Ensure the backup downloaded successfully and try again.")
 
-        t.log("debug", f"  The current status of the backup is '{backup.status}'\n")
+        t.log("debug", f"  The current status of the Codex is '{backup.status}'\n")
         backup.start_index_scenes()
-        t.log("debug", "  Backup is ready.\n")
+        t.log("debug", "  Codex is ready.\n")
 
     except (exc.DataNotReadyError, exc.AlreadyRunningError):
         raise

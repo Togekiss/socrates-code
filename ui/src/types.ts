@@ -1,4 +1,4 @@
-export type BackupRole =
+export type CodexRole =
   | 'instance_admin'
   | 'server_admin'
   | 'curator'
@@ -36,11 +36,11 @@ export type SyncStatus = 'idle' | 'syncing' | 'paused' | 'failed';
 export type ActiveSyncMode = 'incremental' | 'refresh_discord' | 'archive';
 export type IndexedKind = 'scene' | 'session' | 'event';
 
-export interface BackupStepStatus {
+export interface CodexStepStatus {
   [stepName: string]: StepStatus;
 }
 
-export interface BackupChannelSummary {
+export interface CodexChannelSummary {
   id: string;
   name: string;
   position?: number;
@@ -53,10 +53,10 @@ export interface BackupChannelSummary {
   number_of_sessions?: number;
   number_of_events?: number;
   number_of_threads?: number;
-  threads?: BackupChannelSummary[];
+  threads?: CodexChannelSummary[];
 }
 
-export interface BackupCategory {
+export interface CodexCategory {
   id: string;
   name: string;
   position?: number;
@@ -68,16 +68,16 @@ export interface BackupCategory {
   number_of_events?: number;
   number_of_channels?: number;
   number_of_threads?: number;
-  channels?: BackupChannelSummary[];
+  channels?: CodexChannelSummary[];
 }
 
-export interface BackupInfo {
+export interface CodexInfo {
   id: string;
   name?: string;
   server_name?: string;
   server_id?: string;
   status: 'pending' | 'running' | 'success' | 'failed';
-  steps?: BackupStepStatus;
+  steps?: CodexStepStatus;
   storage_mode?: StorageMode;
   active_sync_mode?: ActiveSyncMode | null;
   has_pending_role_changes?: boolean;
@@ -87,7 +87,7 @@ export interface BackupInfo {
   sync_error?: string | null;
   channels_total?: number;
   channels_done?: number;
-  categories?: number | BackupCategory[];
+  categories?: number | CodexCategory[];
   channels?: number | unknown[];
   threads?: number | unknown[];
   scenes?: number | unknown[];
@@ -112,7 +112,7 @@ export interface BackupInfo {
   is_schema_outdated?: boolean;
   has_data_files?: boolean;
   bot_in_guild?: boolean;
-  effective_role?: BackupRole;
+  effective_role?: CodexRole;
   role_level?: number;
 }
 
@@ -140,12 +140,12 @@ export interface ImportOptions {
   import_rbac: boolean;
 }
 
-export interface ArchiveBackupOptions {
+export interface ArchiveCodexOptions {
   download_jsons?: boolean;
   final_sync?: boolean;
 }
 
-export interface ArchiveBackupResponse {
+export interface ArchiveCodexResponse {
   status: string;
   backup_id: string;
   storage_mode: StorageMode;
@@ -188,7 +188,7 @@ export interface DeleteManualFlaggedMessageResponse {
   channel_pk?: number | null;
 }
 
-export interface BackupConfig {
+export interface CodexConfig {
   server_id?: string;
   server_name?: string;
   format?: string;
@@ -617,8 +617,8 @@ export interface AuditLogsResponse {
   total_pages: number;
 }
 
-export type BackupAuditLogEntry = AuditLogEntry;
-export type BackupAuditLogsResponse = AuditLogsResponse;
+export type CodexAuditLogEntry = AuditLogEntry;
+export type CodexAuditLogsResponse = AuditLogsResponse;
 
 export type TabType =
   | 'status'
@@ -632,6 +632,6 @@ export type TabType =
   | 'flagged_messages'
   | 'admin'
   | 'users'
-  | 'new_backup';
+  | 'new_codex';
 
 

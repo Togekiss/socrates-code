@@ -346,7 +346,7 @@ def _ensure_backup_bootstrap(
     if not b_path and b_id:
         b_path = t.get_backup_path(b_id)
     if not b_path:
-        raise exc.BackupError("Cannot run backup_server without backup_path or backup_id.")
+        raise exc.BackupError("Cannot run sync_server without backup_path or backup_id.")
 
     b_dir = Path(b_path)
     info_dir = b_dir / "Info"
@@ -1357,7 +1357,7 @@ async def _run_sync_async(
                     t.log("info", "  Resuming Full History Refresh (restored active_sync_mode='refresh_discord').")
                 elif stored_active_mode == "archive":
                     archive = True
-                    t.log("info", "  Resuming Archive Backup (restored active_sync_mode='archive').")
+                    t.log("info", "  Resuming Archive Codex (restored active_sync_mode='archive').")
         elif was_paused:
             is_resume = (stored_active_mode == requested_mode)
         else:
@@ -2166,7 +2166,7 @@ async def _run_sync_async(
         _release_sync_lock(backup_path)
 
 
-def backup_server(
+def sync_server(
     *,
     backup_id: Optional[str] = None,
     backup_path: Optional[str] = None,
@@ -2186,7 +2186,7 @@ def backup_server(
     """
     start_time = time.time()
     b_id, b_path = _ensure_backup_bootstrap(backup_id, backup_path)
-    t.log("base", f"\n# Syncing server backup '{b_id}'... #\n")
+    t.log("base", f"\n# Syncing Codex '{b_id}'... #\n")
 
     local_stop = stop_event or threading.Event()
     prev_sigint = None
@@ -2245,7 +2245,7 @@ def backup_server(
 
 
 def _parse_cli_args(argv: List[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Socrates unified Discord backup sync orchestrator")
+    parser = argparse.ArgumentParser(description="Socrates unified Discord sync orchestrator")
     parser.add_argument("--backup-id", type=str, default=None, help="Backup ID to sync")
     parser.add_argument("--resume", action="store_true", help="Resume an interrupted/paused sync")
     parser.add_argument(
@@ -2292,7 +2292,7 @@ if __name__ == "__main__":
         if args.backup_id:
             from models.backup_context import BackupContext
             with BackupContext.activate(backup_id=args.backup_id):
-                res = backup_server(
+                res = sync_server(
                     backup_id=args.backup_id,
                     resume=args.resume,
                     rescan_discord=args.rescan_discord,
@@ -2301,7 +2301,7 @@ if __name__ == "__main__":
                     archive=args.archive,
                 )
         else:
-            res = backup_server(
+            res = sync_server(
                 resume=args.resume,
                 rescan_discord=args.rescan_discord,
                 human_friendly_paths=args.human_friendly_paths,

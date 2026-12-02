@@ -14,16 +14,16 @@ This document specifies how Socrates synchronizes Discord servers, stores messag
 | **Re-indexing Source** | `skeletons.sqlite` | `skeletons.sqlite` (or `Data/*.json` with `--rescan-json`) | `skeletons.sqlite` (or `Data/*.json` with `--rescan-json`) |
 | **Archive Conversion** | One-way to `offline` via `POST /archive` (`--archive`, downloads missing `Data/`) | One-way to `offline` via `POST /archive` (final local snapshot, no Discord calls) | Terminal archival state (`PUT /config` blocks `storageMode` edits) |
 
-- **Storage-Mode Immutability:** `storageMode` is chosen at Codex creation (`GlobalConfigSchema` / `BackupModel.storage_mode`). `PUT /api/backups/{id}/config` rejects `storageMode` changes (`400`); transitioning into `"offline"` is exclusively a one-way action via `POST /api/backups/{id}/archive`.
+- **Storage-Mode Immutability:** `storageMode` is chosen at Codex creation (`GlobalConfigSchema` / `BackupModel.storage_mode`). `PUT /api/codices/{id}/config` rejects `storageMode` changes (`400`); transitioning into `"offline"` is exclusively a one-way action via `POST /api/codices/{id}/archive`.
 - **Default Flat Paths & Legacy Preservation:** In `"full"` and `"offline"` modes, new channels export to `Data/<channel_discord_id>.json` unless `--human-friendly-paths` is passed, while any channel file already present on disk keeps its recorded `ChannelModel.path`.
 
 ---
 
-## 2. Native Discord Extraction & Resumable Sync (`discord_extractor.py` + `backup_server.py`)
+## 2. Native Discord Extraction & Resumable Sync (`discord_extractor.py` + `sync_server.py`)
 
 ```mermaid
 flowchart LR
-    API["Discord REST API v10"] -->|DiscordExtractor| Sync["Per-Channel Orchestrator<br/>(backup_server.py)"]
+    API["Discord REST API v10"] -->|DiscordExtractor| Sync["Per-Channel Orchestrator<br/>(sync_server.py)"]
     Sync -->|In-Memory IDs & Flags| Skel[("skeletons.sqlite<br/>(WITHOUT ROWID)")]
     Sync -.->|full & --archive| JSON["Data/<discord_id>.json"]
     Skel --> Overlay["In-Memory Override Overlay<br/>(fix_bad_messages.py)"]
@@ -33,7 +33,7 @@ flowchart LR
 
 ### 2.1 Authentication, Locks & Telemetry
 - **Fail-Fast Token & Intent Validation:** [`DiscordExtractor`](../src/discord_extractor.py) requires a valid Bot token (user tokens are rejected) and verifies `ApplicationFlags.GATEWAY_MESSAGE_CONTENT` (or `GATEWAY_MESSAGE_CONTENT_LIMITED`) before extracting messages. Guild member sync (`seen_discord_users`) uses `GUILD_MEMBERS` when granted and falls back gracefully on `HTTP 403` by harvesting authors from observed messages.
-- **Cross-Process `.sync.lock` & Mode-Enforced Resume:** [`backup_server.py`](../src/backup_server.py) acquires an OS-checked `.sync.lock` PID lockfile (`is_sync_lock_held()`) and records `BackupModel.active_sync_mode` (`"incremental"`, `"refresh_discord"`, or `"archive"`). Interrupting a run (`POST /api/backups/{id}/cancel` or `SIGINT`) triggers `_watch_stop` + `stop_event`, cancelling active fetch tasks without partial channel commits and leaving `sync_status = "paused"` with completed channels persisted. Resuming (`--resume`) validates and replays under the recorded `active_sync_mode`.
+- **Cross-Process `.sync.lock` & Mode-Enforced Resume:** [`sync_server.py`](../src/sync_server.py) acquires an OS-checked `.sync.lock` PID lockfile (`is_sync_lock_held()`) and records `BackupModel.active_sync_mode` (`"incremental"`, `"refresh_discord"`, or `"archive"`). Interrupting a run (`POST /api/codices/{id}/cancel` or `SIGINT`) triggers `_watch_stop` + `stop_event`, cancelling active fetch tasks without partial channel commits and leaving `sync_status = "paused"` with completed channels persisted. Resuming (`--resume`) validates and replays under the recorded `active_sync_mode`.
 - **Rate-Limit Buckets & Telemetry:** `AsyncTokenBucket` coordinates global and per-route rate limits with bounded `Retry-After` waits and `429`/5xx retries, emitting cooldown-throttled `[Throttle notice]` warnings and an `API wait summary:` log block on completion, pause, or failure.
 
 ### 2.2 Topology Sync, 24h Lookback & Deletion vs. Exclusion
@@ -52,13 +52,13 @@ flowchart LR
 - **Tupperbox Resolution (`assign_ids.py`):** `assign_ids_in_memory()` identifies webhook posts sent by Tupperbox characters during sync, assigns compact sequential integer `char_id` values (`< 10000`), registers new characters and aliases in `backup.sqlite`, and aggregates human posters into `seen_discord_users`.
 - **Non-Destructive Skeleton Overlay (`fix_bad_messages.py` + `scene_service.py`):** During indexing and count recomputation, `prepare_channel_skeletons()` overlays resolved `FlaggedMessageModel` rows (`override`, `ignored`, `kept`, with precomputed 14-bit `override_flags`) in memory via `resolve_effective_skeleton()`. Neither `skeletons.sqlite` nor `"full"` mode `Data/*.json` files are mutated by curator overrides.
 - **Auto-Flagging Scope:** Non-tupper dialogue and OOC boundary anomalies (`failed_tupper`, `ooc_boundary`, `ooc_message`) are auto-flagged only in standard RP channels; channels under `chatroomCategories` and `eventCategories` skip auto-flagging.
-- **Excerpt Truncation & Role-Hydrated On-Demand Fetch:** Message previews and `flagged_messages.content` store up to 250 characters (`is_excerpt_truncated` tracks longer posts). In `"backupless"` mode, opening Promote (`GET /api/backups/{id}/flagged-messages/{msg_id}/full-content`) or creating manual splits/flags hydrates the full message via `DiscordExtractor.fetch_message()`, resolving Discord `@role` mentions with a `300s`-cached `fetch_guild_roles()` lookup (or reads local JSON when `backup_allows_local_json()` is true).
+- **Excerpt Truncation & Role-Hydrated On-Demand Fetch:** Message previews and `flagged_messages.content` store up to 250 characters (`is_excerpt_truncated` tracks longer posts). In `"backupless"` mode, opening Promote (`GET /api/codices/{id}/flagged-messages/{msg_id}/full-content`) or creating manual splits/flags hydrates the full message via `DiscordExtractor.fetch_message()`, resolving Discord `@role` mentions with a `300s`-cached `fetch_guild_roles()` lookup (or reads local JSON when `backup_allows_local_json()` is true).
 
 ---
 
 ## 4. Segmentation Engines
 
-All three engines operate over normalized `MessageSkeletonModel` streams from [`skeletons.sqlite`](database.md#34-companion-skeletonssqlite-schema) overlaid with curator overrides, enabling sub-second offline re-indexing via `POST /api/backups/{id}/reindex` (with optional `rescan_json=True` in `"full"`/`"offline"` modes to rebuild skeletons from `Data/*.json`).
+All three engines operate over normalized `MessageSkeletonModel` streams from [`skeletons.sqlite`](database.md#34-companion-skeletonssqlite-schema) overlaid with curator overrides, enabling sub-second offline re-indexing via `POST /api/codices/{id}/reindex` (with optional `rescan_json=True` in `"full"`/`"offline"` modes to rebuild skeletons from `Data/*.json`).
 
 ### 4.1 Narrative RP Scenes (`index_scenes.py`)
 Evaluated in $O(M)$ linear time over non-chatroom, non-event channels:
@@ -93,7 +93,7 @@ Channels in `admin.eventCategories` use a 3-stage cross-channel engine:
 
 ## 5. Selective Cross-Codex Import & Link Heuristics
 
-- **Selective Same-Server Import (`import_service.py`):** `POST /api/backups` accepts `import_options` (`source_backup_id`, `import_writers`, `import_characters`, `import_curation`, `import_rbac`) validated by `ImportOptionsSchema` (`import_curation` requires `import_characters`). Writers, characters/groups, and RBAC copy pre-sync; scene/event curation is staged in `.pending_curation_import.json` (rolled back if sync launch fails), filtered by `prune_incompatible_pending_curation_imports()` against actual post-sync `ChannelModel.indexed_kind`, and applied by `finalize_curation_import_post_sync()`.
+- **Selective Same-Server Import (`import_service.py`):** `POST /api/codices` accepts `import_options` (`source_backup_id`, `import_writers`, `import_characters`, `import_curation`, `import_rbac`) validated by `ImportOptionsSchema` (`import_curation` requires `import_characters`). Writers, characters/groups, and RBAC copy pre-sync; scene/event curation is staged in `.pending_curation_import.json` (rolled back if sync launch fails), filtered by `prune_incompatible_pending_curation_imports()` against actual post-sync `ChannelModel.indexed_kind`, and applied by `finalize_curation_import_post_sync()`.
 - **Writer Link Suggestions (`find_writer_links.py`):** Matches `SeenDiscordUserModel` entries and non-tupper `FlaggedMessageModel.author` metadata against writer names/aliases using numeric float confidence tiers (`0.95` exact match, `0.90` token match, `0.85` token overlap, `0.75` word-bounded substring), pairing cleanly with batch acceptance (`POST /writers/link-suggestions/accept-all`) and batch writer creation (`POST /writers/create-from-discord-users`).
 
 ---
@@ -102,7 +102,7 @@ Channels in `admin.eventCategories` use a 3-stage cross-channel engine:
 
 - **Catastrophic Regex Backtracking:** Scene/session end-tag regexes (`END_PAT1`, `END_PAT2`) run over long, multi-paragraph RP messages with rich Markdown; they must remain strictly linear-time without nested quantifiers (`.*\n*.*`). `START_HEADER_PAT` normalizes `content[:300]` via `unicodedata.normalize("NFKD", ...)` first so mathematical bold/italic Unicode headers match ASCII patterns.
 - **No Role-Ping or Time-Gap Splits in RP Scenes:** RP scenes deliberately **never** split on elapsed time gaps (scenes routinely span weeks of hiatus) or standalone `@role` pings (`MENTION_ONLY_PAT`).
-- **Category Prefix Normalization (`^\d+#\s*`):** Legacy folder names/configs include numeric prefixes (`"7# Group Chats"`), whereas Discord API topology and `BackupForm` store unprefixed names (`"Group Chats"`). Always match categories via [`src/utils/path_safety.py`](../src/utils/path_safety.py) (`strip_category_prefix`, `expand_category_names`, `category_name_matches`).
+- **Category Prefix Normalization (`^\d+#\s*`):** Legacy folder names/configs include numeric prefixes (`"7# Group Chats"`), whereas Discord API topology and `CodexForm` store unprefixed names (`"Group Chats"`). Always match categories via [`src/utils/path_safety.py`](../src/utils/path_safety.py) (`strip_category_prefix`, `expand_category_names`, `category_name_matches`).
 - **Never Delete or Rename `Data/`:** Renaming or deleting `Data/` fails on GCS FUSE and Windows NTFS (`WinError 5`) and breaks archive guarantees. Use `extend_channel_json_atomic(..., overwrite=False)` and SQL deletion flags (`is_deleted`, `SkeletonFlags.IS_DELETED`).
 - **1-Scene-Per-Channel Event Contiguity & Silence Suppression:** Merging events sharing a channel requires strict contiguity pre-validation (no intervening DB scene or RP message). Re-indexing checks `resolved_decisions` so user-approved merges suppress both auto-splits and 36-hour event silence cuts cleanly.
-- **Pre-Marked `sync_status='syncing'` vs. `.sync.lock`:** `server.py` sets `sync_status = "syncing"` before spawning `backup_server.py` so UI polling updates immediately; `backup_server.py` and `is_backup_syncing()` rely on the OS-checked `.sync.lock` / active process table so they don't self-collide, while `synthesize_legacy_steps()` keeps `canRead` available once committed channels exist.
+- **Pre-Marked `sync_status='syncing'` vs. `.sync.lock`:** `server.py` sets `sync_status = "syncing"` before spawning `sync_server.py` so UI polling updates immediately; `sync_server.py` and `is_backup_syncing()` rely on the OS-checked `.sync.lock` / active process table so they don't self-collide, while `synthesize_legacy_steps()` keeps `canRead` available once committed channels exist.

@@ -77,7 +77,7 @@ from fix_bad_messages import fix_bad_messages
 # pyrefly: ignore [missing-import]
 from index_scenes import index_scenes
 # pyrefly: ignore [missing-import]
-from backup_server import backup_server
+from sync_server import sync_server
 from discord_extractor import DISCORD_EPOCH_MS  # noqa: E402
 from tests.reset_test_backup import reset_test_backup
 # pyrefly: ignore [missing-import]
@@ -578,9 +578,9 @@ class TestPipelineIntegration(unittest.TestCase):
 
         t.log("console", "SceneManager successfully filtered character scenes from SQLite.")
 
-    def test_06_update_with_backup_server(self):
+    def test_06_update_with_sync_server(self):
         """Phase 6: Test full update pipeline in 'full' mode using offline MockTransport Discord API."""
-        t.log("console", "Testing full update with native DiscordExtractor backup_server()...")
+        t.log("console", "Testing full update with native DiscordExtractor sync_server()...")
 
         # Ensure database is seeded
         db_file = get_sqlite_path(self.backup_path)
@@ -610,7 +610,7 @@ class TestPipelineIntegration(unittest.TestCase):
 
         with use_socket_free_asyncio():
             with BackupContext.activate(context=ctx):
-                backup_server(
+                sync_server(
                     backup_id=self.backup_id,
                     backup_path=self.backup_path,
                     token="test-bot-token",
@@ -712,7 +712,7 @@ class TestPipelineIntegration(unittest.TestCase):
         self.assertFalse(Path(f"{ctx.data_folder}_Old").exists(), "Data_Old folder should be cleaned up")
         self.assertFalse(Path(ctx.merge_folder).exists(), "Merge folder should be cleaned up")
 
-        t.log("console", "Full update with backup_server executed and verified successfully.")
+        t.log("console", "Full update with sync_server executed and verified successfully.")
 
 
 @skip_in_production_or_missing_fixture()
@@ -755,7 +755,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 ctx.debug_files = False
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -809,7 +809,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 ctx.debug_files = False
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res1 = backup_server(
+                        res1 = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -834,7 +834,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 mock_discord.fetched_channel_history_ids.clear()
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res2 = backup_server(
+                        res2 = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -959,7 +959,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 ctx.debug_files = False
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        backup_server(
+                        sync_server(
                             backup_id="777000103",
                             backup_path=bdir.as_posix(),
                             token="test-bot-token",
@@ -980,7 +980,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
 
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        backup_server(
+                        sync_server(
                             backup_id="777000103",
                             backup_path=bdir.as_posix(),
                             token="test-bot-token",
@@ -1035,7 +1035,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
 
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -1091,7 +1091,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
                         with self.assertRaises(exc.InvalidBotTokenError):
-                            backup_server(
+                            sync_server(
                                 backup_id=bid,
                                 backup_path=bpath,
                                 token="bad-token",
@@ -1104,7 +1104,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 # 2. Successful Full History Refresh preserves archived deleted messages & orphan JSONs
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -1128,7 +1128,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
         """Ensure _ensure_backup_bootstrap and reset_test_backup_dir never invoke chmod/copymode/copystat."""
         import shutil
         from unittest.mock import patch
-        from backup_server import _ensure_backup_bootstrap
+        from sync_server import _ensure_backup_bootstrap
         from db.test_backup_service import reset_test_backup_dir
         from res import constants as c
 
@@ -1288,7 +1288,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
 
     def test_snowflake_id_category_configs_and_legacy_name_promotion(self):
         """
-        Verifies Snowflake ID category matching in topology filtering, backup_server(), and index_scenes(),
+        Verifies Snowflake ID category matching in topology filtering, sync_server(), and index_scenes(),
         strict keepMode filtering (chatroom/event tags do not bypass keepMode), and automatic promotion
         of legacy category names in backup_category_configs to live Discord Snowflake IDs.
         """
@@ -1341,7 +1341,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 ctx = BackupContext.create(backup_id=bid, backup_path=bpath)
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -1362,7 +1362,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                     self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), 121)
                     self.assertGreaterEqual(session.query(EventModel).filter_by(backup_id=bid).count(), 4)
 
-                # 3. Legacy category names in config are auto-promoted to Snowflake IDs during backup_server()
+                # 3. Legacy category names in config are auto-promoted to Snowflake IDs during sync_server()
                 bid2, bpath2 = self._create_isolated_backup(tmp_dir, storage_mode="backupless", backup_id="777000110")
                 cfg2_path = Path(bpath2) / "backup_config.json"
                 cfg2 = json.loads(cfg2_path.read_text(encoding="utf-8"))
@@ -1382,7 +1382,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 ctx2 = BackupContext.create(backup_id=bid2, backup_path=bpath2)
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx2):
-                        res2 = backup_server(
+                        res2 = sync_server(
                             backup_id=bid2,
                             backup_path=bpath2,
                             token="test-bot-token",
@@ -1457,7 +1457,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
 
                 # 1. Initial full sync of all 4 categories
                 with use_socket_free_asyncio():
-                    res1 = backup_server(
+                    res1 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1487,7 +1487,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 # 3. Incremental sync (rescan_discord=False) must skip & preserve unselected categories
                 mock_discord.fetched_channel_history_ids.clear()
                 with use_socket_free_asyncio():
-                    res2 = backup_server(
+                    res2 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1533,7 +1533,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                     ch for ch in mock_discord.channels if str(ch.get("id")) != "1019771317303644261"
                 ]
                 with use_socket_free_asyncio():
-                    res2b = backup_server(
+                    res2b = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1555,7 +1555,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 #    and preserves unselected RP scenes & events without fetching unselected histories
                 mock_discord.fetched_channel_history_ids.clear()
                 with use_socket_free_asyncio():
-                    res3 = backup_server(
+                    res3 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1594,7 +1594,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=no_events_cfg)
 
                 with use_socket_free_asyncio():
-                    res4 = backup_server(
+                    res4 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1612,7 +1612,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 cleared_ev_cfg["admin"]["eventCategories"] = []
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=cleared_ev_cfg)
                 with use_socket_free_asyncio():
-                    res5 = backup_server(
+                    res5 = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1682,7 +1682,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
         }
 
     def test_cli_flags_archive_stub_and_resume_restores_active_sync_mode(self):
-        from backup_server import _parse_cli_args, backup_server
+        from sync_server import _parse_cli_args, sync_server
         from db import status_service
         from db.config_service import save_backup_config_dict
         import utils.exceptions as exc
@@ -1733,7 +1733,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 status_service.update_backup_storage_mode(bid, bpath, "offline")
                 with use_socket_free_asyncio():
                     with self.assertRaises(exc.BackupError):
-                        backup_server(
+                        sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -1745,7 +1745,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 # 2. Pause rescan_discord=True after 1st channel commits
                 stop_ev = threading.Event()
                 with use_socket_free_asyncio():
-                    res_pause = backup_server(
+                    res_pause = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1760,7 +1760,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 # 3. Resume WITHOUT rescan_discord=True must restore refresh_discord mode seamlessly
                 srv.after_calls_by_channel.clear()
                 with use_socket_free_asyncio():
-                    res_resumed = backup_server(
+                    res_resumed = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -1783,7 +1783,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 close_all_engines()
 
     def test_archive_safe_refresh_preserves_deleted_msgs_and_idempotent_seen_counts(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import save_backup_config_dict
 
         srv = MockDiscordGuild()
@@ -1830,7 +1830,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 )
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 # Inject an archived message AND delete previously-synced m2 on Discord
                 chan_json = Path(bpath) / "Data" / f"{self.CH1}.json"
@@ -1852,7 +1852,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 # while SeenDiscordUserModel.message_count stays exact & idempotent (2, NOT 4 or 6)
                 for _ in range(2):
                     with use_socket_free_asyncio():
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -1882,7 +1882,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 close_all_engines()
 
     def test_excluded_move_unselected_live_updates_and_legacy_events_migration(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import load_backup_config_dict, save_backup_config_dict
 
         srv = MockDiscordGuild()
@@ -1934,7 +1934,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 )
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 # Unselect CAT2 and CAT3; move CH1 into NeverSyncedCat (CAT4); rename/reorder CH2 and CH3
                 cfg = load_backup_config_dict(backup_id=bid, backup_path=bpath)
@@ -1953,7 +1953,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
 
                 srv.fetched_history_ids.clear()
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 self.assertNotIn(self.CH1, srv.fetched_history_ids)
                 with db_session(backup_id=bid, backup_path=bpath) as session:
@@ -1975,7 +1975,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                     if ch["id"] == self.CH1:
                         ch["parent_id"] = self.CAT2
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     cat_extra = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CAT2).one()
                     c1 = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CH1).one()
@@ -2005,7 +2005,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                         {"category_pk": legacy_cat.pk}, synchronize_session="fetch"
                     )
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     self.assertIsNone(
                         session.query(ChannelModel).filter_by(backup_id=bid, discord_id="events_category").first(),
@@ -2020,7 +2020,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 close_all_engines()
 
     def test_deleted_event_preservation_across_sync_refresh_and_offline_reindex(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import save_backup_config_dict
         from index_scenes import index_scenes
 
@@ -2063,7 +2063,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 )
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 # Delete channel CH4 on Discord
                 srv.channels = [c for c in srv.channels if c["id"] != self.CH4]
@@ -2071,10 +2071,10 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 for op_name in ("sync_updates", "refresh_discord", "offline_reindex"):
                     if op_name == "sync_updates":
                         with use_socket_free_asyncio():
-                            backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport(), rescan_discord=False)
+                            sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport(), rescan_discord=False)
                     elif op_name == "refresh_discord":
                         with use_socket_free_asyncio():
-                            backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport(), rescan_discord=True)
+                            sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport(), rescan_discord=True)
                     else:
                         ctx = BackupContext.create(backup_id=bid, backup_path=bpath)
                         with BackupContext.activate(context=ctx):
@@ -2090,7 +2090,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 close_all_engines()
 
     def test_role_transitions_quiet_unselected_full_autoflag_and_backupless_note(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import load_backup_config_dict, save_backup_config_dict
         from db.models import FlaggedKind, IssueKind, IssueReason, IssueResolution
 
@@ -2148,7 +2148,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 # --- Case A: Full mode role transitions + quiet channel re-index + C1/C2/C4 ---
                 srv_f, bpath_f, _m0, m1, m2, _m3 = _setup_role_guild("full", "777000305", tmp_dir)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
+                    sync_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
 
                 with db_session(backup_id="777000305", backup_path=bpath_f) as session:
                     ch1 = session.query(ChannelModel).filter_by(backup_id="777000305", discord_id=self.CH1).one()
@@ -2210,7 +2210,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
 
                 srv_f.fetched_history_ids.clear()
                 with use_socket_free_asyncio():
-                    backup_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
+                    sync_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
 
                 self.assertNotIn(self.CH1, srv_f.fetched_history_ids)
                 with db_session(backup_id="777000305", backup_path=bpath_f) as session:
@@ -2230,7 +2230,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 cfg_f["admin"]["chatroomCategories"] = [self.CAT1]
                 save_backup_config_dict(backup_id="777000305", backup_path=bpath_f, config_data=cfg_f)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
+                    sync_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
                 with db_session(backup_id="777000305", backup_path=bpath_f) as session:
                     ch2 = session.query(ChannelModel).filter_by(backup_id="777000305", discord_id=self.CH2).one()
                     self.assertEqual(ch2.indexed_kind, SceneKind.SCENE.value)
@@ -2241,7 +2241,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 cfg_f["admin"]["eventCategories"] = [self.CAT2]
                 save_backup_config_dict(backup_id="777000305", backup_path=bpath_f, config_data=cfg_f)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
+                    sync_server(backup_id="777000305", backup_path=bpath_f, token="test-bot-token", transport=srv_f.make_transport())
                 with db_session(backup_id="777000305", backup_path=bpath_f) as session:
                     ch2 = session.query(ChannelModel).filter_by(backup_id="777000305", discord_id=self.CH2).one()
                     self.assertEqual(ch2.indexed_kind, SceneKind.EVENT.value)
@@ -2254,7 +2254,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
 
                 srv_b, bpath_b, _bm0, _bm1, _bm2, _bm3 = _setup_role_guild("backupless", "777000306", tmp_dir)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id="777000306", backup_path=bpath_b, token="test-bot-token", transport=srv_b.make_transport())
+                    sync_server(backup_id="777000306", backup_path=bpath_b, token="test-bot-token", transport=srv_b.make_transport())
                 cfg_b = load_backup_config_dict(backup_id="777000306", backup_path=bpath_b)
                 cfg_b["admin"]["chatroomCategories"] = []
                 save_backup_config_dict(backup_id="777000306", backup_path=bpath_b, config_data=cfg_b)
@@ -2268,7 +2268,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
 
                 with patch.object(t_mod, "log", side_effect=_capture_log):
                     with use_socket_free_asyncio():
-                        backup_server(backup_id="777000306", backup_path=bpath_b, token="test-bot-token", transport=srv_b.make_transport())
+                        sync_server(backup_id="777000306", backup_path=bpath_b, token="test-bot-token", transport=srv_b.make_transport())
                 self.assertTrue(
                     any("run Full History Refresh" in msg for _lvl, msg in logged_msgs),
                     f"Expected backupless Full History Refresh recommendation log, got: {logged_msgs}",
@@ -2277,7 +2277,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 close_all_engines()
 
     def test_event_to_rp_and_chatroom_and_unselected_event_slot_collision(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import load_backup_config_dict, save_backup_config_dict
 
         srv = MockDiscordGuild()
@@ -2324,7 +2324,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 )
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     c1 = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CH1).one()
@@ -2345,7 +2345,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                         ch["parent_id"] = self.CAT1
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     c1 = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CH1).one()
@@ -2364,7 +2364,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
 
                 srv.fetched_history_ids.clear()
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 # Quiet CAT2 (CH2) skipped Discord fetch yet switched cleanly event -> chatroom!
                 self.assertNotIn(self.CH2, srv.fetched_history_ids)
@@ -2384,7 +2384,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 close_all_engines()
 
     def test_channel_access_403_during_role_changes_keeps_local_reindexing_consistent(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import load_backup_config_dict, save_backup_config_dict
 
         srv = MockDiscordGuild()
@@ -2424,7 +2424,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 )
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 # Simulate new Discord activity + 403 error on CH1 so fetch fails during every subsequent transition
                 for ch in srv.channels:
@@ -2440,7 +2440,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 cfg["admin"]["eventCategories"] = [self.CAT1]
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=cfg)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     c1 = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CH1).one()
                     self.assertEqual(c1.sync_status, "error")
@@ -2452,7 +2452,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 cfg["admin"]["eventCategories"] = []
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=cfg)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     c1 = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CH1).one()
                     self.assertEqual(c1.indexed_kind, SceneKind.SCENE.value)
@@ -2463,7 +2463,7 @@ class TestSyncRefreshRolesAndEvents(unittest.TestCase):
                 cfg["admin"]["chatroomCategories"] = [self.CAT1]
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=cfg)
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
                 with db_session(backup_id=bid, backup_path=bpath) as session:
                     c1 = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=self.CH1).one()
                     self.assertEqual(c1.indexed_kind, SceneKind.SESSION.value)
@@ -2507,7 +2507,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
         }
 
     def test_archive_backupless_downloads_all_live_selected_and_unselected_and_supports_pause_resume_and_403(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db import status_service
         from db.config_service import load_backup_config_dict, save_backup_config_dict
         from db.models import StorageMode
@@ -2564,7 +2564,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
 
                 # Initial backupless sync across both categories
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
                 self.assertFalse((Path(bpath) / "Data").exists())
 
                 # Unselect CAT2 in keepMode and delete CH_DEL on Discord
@@ -2576,7 +2576,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 # Archive attempt 1: CH2 returns 403 -> must fail cleanly, keep storage_mode="backupless", active_sync_mode="archive"
                 srv.forbidden_channel_ids = {self.CH2}
                 with use_socket_free_asyncio():
-                    res_err = backup_server(
+                    res_err = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -2598,7 +2598,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 stop_ev = threading.Event()
                 # Reset CH2/CH_UNSEL pending via pause on fresh archive
                 with use_socket_free_asyncio():
-                    res_pause = backup_server(
+                    res_pause = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -2616,7 +2616,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 # Resume without passing archive=True -> restores active_sync_mode="archive" & finishes!
                 srv.after_calls_by_channel.clear()
                 with use_socket_free_asyncio():
-                    res_done = backup_server(
+                    res_done = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -2640,7 +2640,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 srv.fetched_history_ids.clear()
                 with use_socket_free_asyncio():
                     with self.assertRaises(exc.BackupError):
-                        backup_server(
+                        sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -2651,7 +2651,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 close_all_engines()
 
     def test_archive_full_final_sync_commits_offline_only_on_clean_completion(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db import status_service
         from db.config_service import save_backup_config_dict
 
@@ -2692,7 +2692,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 )
 
                 with use_socket_free_asyncio():
-                    backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                    sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                 # Add a new Discord message, simulate 403 first -> stays "full"
                 srv.channels[1]["last_message_id"] = m2
@@ -2701,7 +2701,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 )
                 srv.forbidden_channel_ids = {self.CH1}
                 with use_socket_free_asyncio():
-                    res_fail = backup_server(
+                    res_fail = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -2715,7 +2715,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 # Fix 403 and resume -> downloads m2 and commits "offline"
                 srv.forbidden_channel_ids.clear()
                 with use_socket_free_asyncio():
-                    res_ok = backup_server(
+                    res_ok = sync_server(
                         backup_id=bid,
                         backup_path=bpath,
                         token="test-bot-token",
@@ -2731,7 +2731,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 close_all_engines()
 
     def test_archive_full_403_404_on_probe_stays_full_and_marks_error(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db import status_service
         from db.config_service import save_backup_config_dict
 
@@ -2771,7 +2771,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                         create_db_if_missing=True,
                     )
                     with use_socket_free_asyncio():
-                        backup_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
+                        sync_server(backup_id=bid, backup_path=bpath, token="test-bot-token", transport=srv.make_transport())
 
                     # New message arrives and ?limit=1 probe itself returns 403/404 during full --archive
                     srv.channels[1]["last_message_id"] = m2
@@ -2781,7 +2781,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                     srv.probe_status_by_channel_id = {self.CH1: probe_code}
 
                     with use_socket_free_asyncio():
-                        res = backup_server(
+                        res = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -2883,7 +2883,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 close_all_engines()
 
     def test_paused_incremental_sync_does_not_skip_synced_channels_on_direct_archive_or_rescan(self):
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db import status_service
         from db.config_service import save_backup_config_dict
 
@@ -2928,7 +2928,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                     # Pause mid-incremental sync after 1st channel commits
                     stop_ev = threading.Event()
                     with use_socket_free_asyncio():
-                        res_pause = backup_server(
+                        res_pause = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -2946,7 +2946,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
 
                     srv.after_calls_by_channel.clear()
                     with use_socket_free_asyncio():
-                        res_next = backup_server(
+                        res_next = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -2974,7 +2974,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
         import threading
         import time
         import httpx
-        from backup_server import backup_server
+        from sync_server import sync_server
         from db.config_service import save_backup_config_dict
         from db.models import BackupModel, ChannelModel
         from db.session import close_all_engines, db_session
@@ -3139,7 +3139,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
 
                 def _run():
                     with use_socket_free_asyncio():
-                        result_box["res"] = backup_server(
+                        result_box["res"] = sync_server(
                             backup_id=bid,
                             backup_path=bpath,
                             token="test-bot-token",
@@ -3156,7 +3156,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                 stop_ev.set()
                 th.join(timeout=5.0)
                 elapsed = time.monotonic() - t0
-                self.assertFalse(th.is_alive(), "backup_server must pause immediately instead of waiting on slow channel pages")
+                self.assertFalse(th.is_alive(), "sync_server must pause immediately instead of waiting on slow channel pages")
                 self.assertLess(elapsed, 2.5)
                 self.assertEqual(result_box["res"]["status"], "paused")
 

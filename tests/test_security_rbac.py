@@ -154,7 +154,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             self.assertEqual(r_me.status_code, 200)
             self.assertIsNone(r_me.json()["user"])
 
-            r_backups = client.get("/api/backups", cookies={"__session": preauth_token})
+            r_backups = client.get("/api/codices", cookies={"__session": preauth_token})
             self.assertEqual(r_backups.status_code, 401)
 
     def test_auth_discord_validates_state_pkce_redirect_and_issues_hardened_session(self):
@@ -297,7 +297,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
                 self.assertEqual(logout_res.status_code, 200)
 
                 r_after_logout = client.get(
-                    "/api/backups", cookies={"__session": session_tok}
+                    "/api/codices", cookies={"__session": session_tok}
                 )
                 self.assertEqual(r_after_logout.status_code, 401)
                 r_me_after_logout = client.get(
@@ -341,11 +341,11 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
             wrong_iss = make_jwt({"sub": UID_VIEWER, "iss": "other-app", "typ": "session"})
             wrong_typ = make_jwt({"sub": UID_VIEWER, "iss": "socrates", "typ": "oauth_preauth"})
             self.assertEqual(
-                main_client.get("/api/backups", cookies={"__session": wrong_iss}).status_code,
+                main_client.get("/api/codices", cookies={"__session": wrong_iss}).status_code,
                 401,
             )
             self.assertEqual(
-                main_client.get("/api/backups", cookies={"__session": wrong_typ}).status_code,
+                main_client.get("/api/codices", cookies={"__session": wrong_typ}).status_code,
                 401,
             )
 
@@ -612,8 +612,8 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                             jti="jti-curator",
                         )
 
-                        # GET /api/backups includes effective_role & role_level
-                        r_list = client.get("/api/backups", cookies=curator_cookies)
+                        # GET /api/codices includes effective_role & role_level
+                        r_list = client.get("/api/codices", cookies=curator_cookies)
                         self.assertEqual(r_list.status_code, 200)
                         self.assertEqual(len(r_list.json()), 1)
                         self.assertEqual(r_list.json()[0]["effective_role"], "curator")
@@ -622,14 +622,14 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                         # Curator denied on /discord-roles and /rbac
                         self.assertEqual(
                             client.get(
-                                f"/api/backups/{TEST_BACKUP_ID}/discord-roles",
+                                f"/api/codices/{TEST_BACKUP_ID}/discord-roles",
                                 cookies=curator_cookies,
                             ).status_code,
                             403,
                         )
                         self.assertEqual(
                             client.get(
-                                f"/api/backups/{TEST_BACKUP_ID}/rbac",
+                                f"/api/codices/{TEST_BACKUP_ID}/rbac",
                                 cookies=curator_cookies,
                             ).status_code,
                             403,
@@ -637,7 +637,7 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
 
                         # ServerAdmin can list discord roles (@everyone excluded)
                         r_roles = client.get(
-                            f"/api/backups/{TEST_BACKUP_ID}/discord-roles",
+                            f"/api/codices/{TEST_BACKUP_ID}/discord-roles",
                             cookies=admin_cookies,
                         )
                         self.assertEqual(r_roles.status_code, 200)
@@ -647,7 +647,7 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
 
                         # Validation rejects non-snowflake IDs and extra fields
                         r_bad = client.put(
-                            f"/api/backups/{TEST_BACKUP_ID}/rbac",
+                            f"/api/codices/{TEST_BACKUP_ID}/rbac",
                             json={
                                 "adminRoleIds": ["not-a-snowflake"],
                                 "curatorRoleIds": [],
@@ -660,7 +660,7 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                         self.assertEqual(r_bad.status_code, 422)
 
                         r_extra = client.put(
-                            f"/api/backups/{TEST_BACKUP_ID}/rbac",
+                            f"/api/codices/{TEST_BACKUP_ID}/rbac",
                             json={"unknownField": []},
                             cookies=admin_cookies,
                         )
@@ -668,7 +668,7 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
 
                         # Put UID_CURATOR into restrictedUserIds -> invalidates member role cache -> downgraded to viewer
                         r_put = client.put(
-                            f"/api/backups/{TEST_BACKUP_ID}/rbac",
+                            f"/api/codices/{TEST_BACKUP_ID}/rbac",
                             json={
                                 "adminRoleIds": [ROLE_ADMIN_ID],
                                 "curatorRoleIds": [ROLE_CURATOR_ID],
@@ -680,13 +680,13 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                         )
                         self.assertEqual(r_put.status_code, 200)
 
-                        r_list_after = client.get("/api/backups", cookies=curator_cookies)
+                        r_list_after = client.get("/api/codices", cookies=curator_cookies)
                         self.assertEqual(r_list_after.json()[0]["effective_role"], "viewer")
                         self.assertEqual(r_list_after.json()[0]["role_level"], 1)
 
                         # Block UID_CURATOR -> 403 on backup access
                         client.put(
-                            f"/api/backups/{TEST_BACKUP_ID}/rbac",
+                            f"/api/codices/{TEST_BACKUP_ID}/rbac",
                             json={
                                 "adminRoleIds": [ROLE_ADMIN_ID],
                                 "curatorRoleIds": [ROLE_CURATOR_ID],
@@ -697,7 +697,7 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                             cookies=admin_cookies,
                         )
                         r_blocked = client.get(
-                            f"/api/backups/{TEST_BACKUP_ID}/curation/summary",
+                            f"/api/codices/{TEST_BACKUP_ID}/curation/summary",
                             cookies=curator_cookies,
                         )
                         self.assertEqual(r_blocked.status_code, 403)
@@ -705,19 +705,19 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                             r_blocked.json()["detail"],
                             "Your access to this Codex is blocked",
                         )
-                        # Blocked user is also excluded from /api/backups and /api/backups-paths
+                        # Blocked user is also excluded from /api/codices and /api/codices-paths
                         self.assertEqual(
-                            client.get("/api/backups", cookies=curator_cookies).json(),
+                            client.get("/api/codices", cookies=curator_cookies).json(),
                             [],
                         )
                         self.assertEqual(
-                            client.get("/api/backups-paths", cookies=curator_cookies).json(),
+                            client.get("/api/codices-paths", cookies=curator_cookies).json(),
                             [],
                         )
 
                         # PUT /config preserves rbac section
                         r_cfg_put = client.put(
-                            f"/api/backups/{TEST_BACKUP_ID}/config",
+                            f"/api/codices/{TEST_BACKUP_ID}/config",
                             json={
                                 "server_id": TEST_GUILD_ID,
                                 "categories": ["12345"],
@@ -950,14 +950,14 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
 
         def _checks():
             # Backup info includes effective_role & role_level
-            r_info = self.client.get(f"/api/backups/{TEST_BACKUP_ID}", cookies=viewer_cookies)
+            r_info = self.client.get(f"/api/codices/{TEST_BACKUP_ID}", cookies=viewer_cookies)
             self.assertEqual(r_info.status_code, 200)
             self.assertEqual(r_info.json()["effective_role"], "viewer")
             self.assertEqual(r_info.json()["role_level"], 1)
 
             # Privacy masking on writers/detailed and characters?format=normalized|db
             r_wd = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/writers/detailed", cookies=viewer_cookies
+                f"/api/codices/{TEST_BACKUP_ID}/writers/detailed", cookies=viewer_cookies
             )
             self.assertEqual(r_wd.status_code, 200)
             for w in r_wd.json():
@@ -966,7 +966,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
 
             for fmt in ("normalized", "db"):
                 r_chars = self.client.get(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters",
                     params={"format": fmt},
                     cookies=viewer_cookies,
                 )
@@ -977,7 +977,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
 
             # Sanitized curation/summary
             r_sum = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/curation/summary", cookies=viewer_cookies
+                f"/api/codices/{TEST_BACKUP_ID}/curation/summary", cookies=viewer_cookies
             )
             self.assertEqual(r_sum.status_code, 200)
             self.assertEqual(
@@ -993,9 +993,9 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
 
             # Curation lockout (403)
             for path in [
-                f"/api/backups/{TEST_BACKUP_ID}/writers/link-suggestions",
-                f"/api/backups/{TEST_BACKUP_ID}/scene-issues",
-                f"/api/backups/{TEST_BACKUP_ID}/flagged-messages",
+                f"/api/codices/{TEST_BACKUP_ID}/writers/link-suggestions",
+                f"/api/codices/{TEST_BACKUP_ID}/scene-issues",
+                f"/api/codices/{TEST_BACKUP_ID}/flagged-messages",
             ]:
                 with self.subTest(path=path):
                     self.assertEqual(
@@ -1005,7 +1005,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Denied on participant mutations
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/writers/{self.w1_pk}",
+                    f"/api/codices/{TEST_BACKUP_ID}/writers/{self.w1_pk}",
                     json={"display_name": "Hacked"},
                     cookies=viewer_cookies,
                 ).status_code,
@@ -1013,7 +1013,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             )
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/101",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/101",
                     json={"names": ["HackedChar"]},
                     cookies=viewer_cookies,
                 ).status_code,
@@ -1032,7 +1032,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
         def _checks():
             # Privacy masking shows own discord_user_id + is_self=True, masks others
             r_wd = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/writers/detailed", cookies=p_cookies
+                f"/api/codices/{TEST_BACKUP_ID}/writers/detailed", cookies=p_cookies
             )
             self.assertEqual(r_wd.status_code, 200)
             by_pk = {w["id"]: w for w in r_wd.json()}
@@ -1042,7 +1042,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             self.assertIsNone(by_pk[self.w2_pk]["discord_user_id"])
 
             r_chars_norm = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/characters",
+                f"/api/codices/{TEST_BACKUP_ID}/characters",
                 params={"format": "normalized"},
                 cookies=p_cookies,
             )
@@ -1055,7 +1055,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
 
             # Default legacy /characters payload must also include writer_id so Participant UI shows Edit
             r_chars_legacy = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/characters",
+                f"/api/codices/{TEST_BACKUP_ID}/characters",
                 cookies=p_cookies,
             )
             self.assertEqual(r_chars_legacy.status_code, 200)
@@ -1068,14 +1068,14 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Curation lockout still applies to participant
             self.assertEqual(
                 self.client.get(
-                    f"/api/backups/{TEST_BACKUP_ID}/flagged-messages", cookies=p_cookies
+                    f"/api/codices/{TEST_BACKUP_ID}/flagged-messages", cookies=p_cookies
                 ).status_code,
                 403,
             )
 
             # Self-service PUT /writers/{own} allowed without changing discord_user_id
             r_w_ok = self.client.put(
-                f"/api/backups/{TEST_BACKUP_ID}/writers/{self.w1_pk}",
+                f"/api/codices/{TEST_BACKUP_ID}/writers/{self.w1_pk}",
                 json={"display_name": "ParticipantUpdated", "discord_user_id": UID_PARTICIPANT},
                 cookies=p_cookies,
             )
@@ -1084,7 +1084,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Changing own writer's discord_user_id or updating other writer -> 403
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/writers/{self.w1_pk}",
+                    f"/api/codices/{TEST_BACKUP_ID}/writers/{self.w1_pk}",
                     json={"discord_user_id": "999999999999999999"},
                     cookies=p_cookies,
                 ).status_code,
@@ -1092,7 +1092,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             )
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/writers/{self.w2_pk}",
+                    f"/api/codices/{TEST_BACKUP_ID}/writers/{self.w2_pk}",
                     json={"display_name": "Hijacked"},
                     cookies=p_cookies,
                 ).status_code,
@@ -1102,7 +1102,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Self-service PUT /characters/{own} allowed; writer reassignment -> 403
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/101",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/101",
                     json={"tags": ["oc", "active"]},
                     cookies=p_cookies,
                 ).status_code,
@@ -1110,7 +1110,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             )
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/101",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/101",
                     json={"writer": ["OtherWriter"]},
                     cookies=p_cookies,
                 ).status_code,
@@ -1119,7 +1119,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Other user's character and unassigned character -> 403
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/201",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/201",
                     json={"tags": ["oc", "inactive"]},
                     cookies=p_cookies,
                 ).status_code,
@@ -1127,7 +1127,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             )
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/301",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/301",
                     json={"tags": ["oc", "inactive"]},
                     cookies=p_cookies,
                 ).status_code,
@@ -1137,14 +1137,14 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Nest / unnest own characters -> 200; involving other's character -> 403
             self.assertEqual(
                 self.client.post(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/nest",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/nest",
                     json={"child_id": 102, "parent_id": 101, "version_type": "alter_ego"},
                     cookies=p_cookies,
                 ).status_code,
                 200,
             )
             r_nested = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/characters",
+                f"/api/codices/{TEST_BACKUP_ID}/characters",
                 cookies=p_cookies,
             )
             self.assertEqual(r_nested.status_code, 200)
@@ -1152,14 +1152,14 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             self.assertEqual(nested_parent["other_versions"][0]["writer_id"], self.w1_pk)
             self.assertEqual(
                 self.client.post(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/102/unnest",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/102/unnest",
                     cookies=p_cookies,
                 ).status_code,
                 200,
             )
             self.assertEqual(
                 self.client.post(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/nest",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/nest",
                     json={"child_id": 201, "parent_id": 101, "version_type": "alter_ego"},
                     cookies=p_cookies,
                 ).status_code,
@@ -1169,7 +1169,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Curator+ routes denied (403)
             self.assertEqual(
                 self.client.post(
-                    f"/api/backups/{TEST_BACKUP_ID}/writers",
+                    f"/api/codices/{TEST_BACKUP_ID}/writers",
                     json={"display_name": "NewW"},
                     cookies=p_cookies,
                 ).status_code,
@@ -1177,7 +1177,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             )
             self.assertEqual(
                 self.client.get(
-                    f"/api/backups/{TEST_BACKUP_ID}/config", cookies=p_cookies
+                    f"/api/codices/{TEST_BACKUP_ID}/config", cookies=p_cookies
                 ).status_code,
                 403,
             )
@@ -1204,17 +1204,17 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
         def _checks():
             # Curator sees unmasked discord_user_ids and curation routes
             r_wd = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/writers/detailed", cookies=curator_cookies
+                f"/api/codices/{TEST_BACKUP_ID}/writers/detailed", cookies=curator_cookies
             )
             self.assertEqual(r_wd.status_code, 200)
             by_pk = {w["id"]: w for w in r_wd.json()}
             self.assertEqual(by_pk[self.w2_pk]["discord_user_id"], UID_OTHER_WRITER)
 
             for path in [
-                f"/api/backups/{TEST_BACKUP_ID}/curation/summary",
-                f"/api/backups/{TEST_BACKUP_ID}/writers/link-suggestions",
-                f"/api/backups/{TEST_BACKUP_ID}/scene-issues",
-                f"/api/backups/{TEST_BACKUP_ID}/flagged-messages",
+                f"/api/codices/{TEST_BACKUP_ID}/curation/summary",
+                f"/api/codices/{TEST_BACKUP_ID}/writers/link-suggestions",
+                f"/api/codices/{TEST_BACKUP_ID}/scene-issues",
+                f"/api/codices/{TEST_BACKUP_ID}/flagged-messages",
             ]:
                 with self.subTest(curator_path=path):
                     self.assertEqual(
@@ -1224,17 +1224,17 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # Curator can assign character writer, but cannot access ServerAdmin routes
             self.assertEqual(
                 self.client.put(
-                    f"/api/backups/{TEST_BACKUP_ID}/characters/301/assign-writer",
+                    f"/api/codices/{TEST_BACKUP_ID}/characters/301/assign-writer",
                     json={"writer_id": self.w2_pk},
                     cookies=curator_cookies,
                 ).status_code,
                 200,
             )
             for method, path in [
-                ("GET", f"/api/backups/{TEST_BACKUP_ID}/config"),
-                ("GET", f"/api/backups/{TEST_BACKUP_ID}/logs"),
-                ("GET", f"/api/backups/{TEST_BACKUP_ID}/discord-roles"),
-                ("GET", f"/api/backups/{TEST_BACKUP_ID}/rbac"),
+                ("GET", f"/api/codices/{TEST_BACKUP_ID}/config"),
+                ("GET", f"/api/codices/{TEST_BACKUP_ID}/logs"),
+                ("GET", f"/api/codices/{TEST_BACKUP_ID}/discord-roles"),
+                ("GET", f"/api/codices/{TEST_BACKUP_ID}/rbac"),
             ]:
                 self.assertEqual(
                     self.client.request(method, path, cookies=curator_cookies).status_code,
@@ -1244,13 +1244,13 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             # ServerAdmin accesses config/logs/rbac, denied on InstanceAdmin & archived backups
             self.assertEqual(
                 self.client.get(
-                    f"/api/backups/{TEST_BACKUP_ID}/config", cookies=server_admin_cookies
+                    f"/api/codices/{TEST_BACKUP_ID}/config", cookies=server_admin_cookies
                 ).status_code,
                 200,
             )
             self.assertEqual(
                 self.client.get(
-                    f"/api/backups/{TEST_BACKUP_ID}/logs", cookies=server_admin_cookies
+                    f"/api/codices/{TEST_BACKUP_ID}/logs", cookies=server_admin_cookies
                 ).status_code,
                 200,
             )
@@ -1259,7 +1259,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                 403,
             )
             r_archived_denied = self.client.get(
-                f"/api/backups/{ARCHIVED_BACKUP_ID}", cookies=server_admin_cookies
+                f"/api/codices/{ARCHIVED_BACKUP_ID}", cookies=server_admin_cookies
             )
             self.assertEqual(r_archived_denied.status_code, 403)
             self.assertEqual(r_archived_denied.json()["detail"], "Access denied for this Codex")
@@ -1270,7 +1270,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                 jti="jti-sa-arch",
             )
             r_bot_gone = self.client.get(
-                f"/api/backups/{ARCHIVED_BACKUP_ID}", cookies=archived_member_cookies
+                f"/api/codices/{ARCHIVED_BACKUP_ID}", cookies=archived_member_cookies
             )
             self.assertEqual(r_bot_gone.status_code, 403)
             self.assertEqual(
@@ -1285,7 +1285,7 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             )
             self.assertEqual(
                 self.client.get(
-                    f"/api/backups/{ARCHIVED_BACKUP_ID}", cookies=inst_admin_cookies
+                    f"/api/codices/{ARCHIVED_BACKUP_ID}", cookies=inst_admin_cookies
                 ).status_code,
                 200,
             )
@@ -1317,9 +1317,9 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                 ("viewer", viewer_cookies),
             ):
                 for path, payload in (
-                    (f"/api/backups/{TEST_BACKUP_ID}/sync", {"mode": "incremental"}),
-                    (f"/api/backups/{TEST_BACKUP_ID}/reindex", {"rescan_json": False}),
-                    (f"/api/backups/{TEST_BACKUP_ID}/cancel", None),
+                    (f"/api/codices/{TEST_BACKUP_ID}/sync", {"mode": "incremental"}),
+                    (f"/api/codices/{TEST_BACKUP_ID}/reindex", {"rescan_json": False}),
+                    (f"/api/codices/{TEST_BACKUP_ID}/cancel", None),
                 ):
                     with self.subTest(role=role_name, path=path):
                         kwargs = {"cookies": cookies}
@@ -1335,13 +1335,13 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
             ):
                 with self.subTest(role=role_name, route="merge-neighbors"):
                     resp = self.client.get(
-                        f"/api/backups/{TEST_BACKUP_ID}/scenes/{self.scene_pk}/merge-neighbors",
+                        f"/api/codices/{TEST_BACKUP_ID}/scenes/{self.scene_pk}/merge-neighbors",
                         cookies=cookies,
                     )
                     self.assertEqual(resp.status_code, 403)
 
             r_cur = self.client.get(
-                f"/api/backups/{TEST_BACKUP_ID}/scenes/{self.scene_pk}/merge-neighbors",
+                f"/api/codices/{TEST_BACKUP_ID}/scenes/{self.scene_pk}/merge-neighbors",
                 cookies=curator_cookies,
             )
             self.assertEqual(r_cur.status_code, 200)

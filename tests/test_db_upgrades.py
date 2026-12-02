@@ -94,7 +94,7 @@ class TestUpgradeAndSchemaEndpoints(unittest.TestCase):
         self.assertEqual(info["is_schema_outdated"], info["schema_version"] < CURRENT_SCHEMA_VERSION)
 
     def test_upgrade_backup_database_endpoint(self):
-        """Test POST /api/backups/{backup_id}/upgrade."""
+        """Test POST /api/codices/{backup_id}/upgrade."""
         res = upgrade_backup_database(self.TEST_BACKUP_ID)
         self.assertEqual(res["status"], "success")
         self.assertIn("Database upgraded successfully", res["message"])

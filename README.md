@@ -32,7 +32,7 @@ Supported workflows include:
 - Dedicated engines for narrative RP scenes, chatroom sessions, and multi-channel events, plus non-destructive curator overrides and same-server selective imports.
 - Discord OAuth2 PKCE authentication, 5-tier per-Codex RBAC, and dedicated audit logging.
 
-> **Terminology Note:** In the Socrates UI, each workspace is called a **Codex** (plural: **Codices**, route `/codices/new`). Backend code, SQLite files (`backup.sqlite`), storage folders (`Backups/`), and API paths (`/api/backups/...`) retain **`backup`** identifiers (mirroring Discord's **Server** vs. **`guild`** convention), and `src/backup_server.py` uses `backup` as a verb (*to back up a Discord server*).
+> **Terminology Note:** In the Socrates UI, REST API (`/api/codices/...`), and frontend feature modules (`ui/src/features/codex/`, `useCodexStatusGuard`), each workspace is called a **Codex** (plural: **Codices**, route `/codices/new`). Backend domain models (`BackupContext`, `ServerBackup`), SQLite files (`backup.sqlite`), and storage folders (`Backups/`) retain **`backup`** identifiers (mirroring Discord's **Server** vs. **`guild`** convention).
 
 ---
 
@@ -60,7 +60,7 @@ Comprehensive technical documentation lives in [`docs/`](docs/README.md):
 - [**Database Architecture (`docs/database.md`)**](docs/database.md): Schema v8 + `skeletons.sqlite` tables, ERD, WAL config, `/tmp` GCS cache, and schema upgrades.
 - [**Pipeline & Indexing (`docs/pipeline_and_indexing.md`)**](docs/pipeline_and_indexing.md): Storage modes, native Discord sync/lookback/archiving, Scene/Session/Event algorithms, and selective import.
 - [**Backend & API (`docs/backend.md`)**](docs/backend.md): Layer boundaries, `src/` modules, REST endpoint groups, logging, and error conventions.
-- [**Frontend Architecture (`docs/frontend.md`)**](docs/frontend.md): React/TS layout, `api.ts` CSRF/polling, `useBackupStatusGuard`, styling, and UI quirks.
+- [**Frontend Architecture (`docs/frontend.md`)**](docs/frontend.md): React/TS layout, `api.ts` CSRF/polling, `useCodexStatusGuard`, styling, and UI quirks.
 - [**Security Architecture (`docs/security.md`)**](docs/security.md): OAuth2 PKCE + `__session` JWT, `dev-login` quarantine, 5-tier RBAC, audit DBs, and hardening.
 - [**Testing & Validation (`docs/testing.md`)**](docs/testing.md): Backend/frontend checks, `Elysium-sql-tests` reset/seeding, isolation, and `MockTransport`.
 - [**Deployment & Operations (`docs/deployment_and_ops.md`)**](docs/deployment_and_ops.md): Full env variable reference, Discord Bot setup, local dev, Cloud Run/Firebase, and repo mirroring.
@@ -108,7 +108,7 @@ socrates/
 To run pipeline operations manually from the terminal (or trigger them directly from the Web UI's **Run** tab):
 ```cmd
 :: 1. Run resumable backup sync (incremental updates, --rescan-discord, --archive, --resume)
-.venv\Scripts\python.exe src/backup_server.py --backup-id <id>
+.venv\Scripts\python.exe src/sync_server.py --backup-id <id>
 
 :: 2. Offline re-index scenes, sessions & events from skeletons.sqlite (or --rescan-json in full/offline)
 .venv\Scripts\python.exe src/index_scenes.py --backup-id <id>

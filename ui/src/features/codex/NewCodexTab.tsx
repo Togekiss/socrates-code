@@ -1,22 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { api } from '@/api';
-import { BackupForm } from '@/features/backup/BackupForm';
-import type { BackupInfo, GlobalConfig, User } from '@/types';
+import { CodexForm } from '@/features/codex/CodexForm';
+import type { CodexInfo, GlobalConfig, User } from '@/types';
 
-interface NewBackupTabProps {
+interface NewCodexTabProps {
   user: User;
-  existingBackups: BackupInfo[];
+  existingBackups: CodexInfo[];
   onStart: (newBackupId?: string) => void;
   onCancel: () => void;
 }
 
-export function NewBackupTab({
+export function NewCodexTab({
   user,
   existingBackups,
   onStart,
   onCancel,
-}: NewBackupTabProps) {
+}: NewCodexTabProps) {
   const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
   const [selectedServer, setSelectedServer] = useState<string>('');
 
@@ -101,9 +101,9 @@ export function NewBackupTab({
 
         {selectedServer && (
           <div style={{ marginTop: '1rem' }}>
-            <BackupForm
+            <CodexForm
               key={selectedServer}
-              backupId="New Backup"
+              backupId="New Codex"
               initialConfig={initialConfigForServer}
               globalConfig={globalConfig}
               sameServerBackups={sameServerBackups}

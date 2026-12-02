@@ -477,7 +477,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         # 1. Curator updates writer -> writer.update with before/after in audit.sqlite
         client.cookies.update(session_cookie(UID_CURATOR, guilds=[{"id": TEST_GUILD_ID}], jti="j-cur", csrf="c-cur"))
         res_writer = client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/writers/1",
+            f"/api/codices/{TEST_BACKUP_ID}/writers/1",
             json={"display_name": "AliceRenamed", "aliases": ["Alice", "Ali"]},
             headers={"X-CSRF-Token": "c-cur"},
         )
@@ -485,7 +485,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
 
         # 2. Curator updates character -> character.update with before/after in audit.sqlite
         res_char = client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/characters/101",
+            f"/api/codices/{TEST_BACKUP_ID}/characters/101",
             json={"names": ["LyraRenamed"], "tags": ["canon"]},
             headers={"X-CSRF-Token": "c-cur"},
         )
@@ -495,7 +495,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         client.cookies.clear()
         client.cookies.update(session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-adm", csrf="c-adm"))
         res_rbac = client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/rbac",
+            f"/api/codices/{TEST_BACKUP_ID}/rbac",
             json={
                 "adminRoleIds": [ROLE_ADMIN_ID],
                 "curatorRoleIds": [ROLE_CURATOR_ID],
@@ -511,7 +511,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         client.cookies.clear()
         client.cookies.update(session_cookie(UID_VIEWER, guilds=[{"id": TEST_GUILD_ID}], jti="j-view", csrf="c-view"))
         res_denied = client.put(
-            f"/api/backups/{TEST_BACKUP_ID}/rbac",
+            f"/api/codices/{TEST_BACKUP_ID}/rbac",
             json={"adminRoleIds": []},
             headers={"X-CSRF-Token": "c-view"},
         )
@@ -520,20 +520,20 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         # 5. Cross-guild stranger BOLA -> 403 in global_audit.sqlite ONLY (not in victim's audit.sqlite)
         client.cookies.clear()
         client.cookies.update(session_cookie(UID_STRANGER, guilds=[{"id": OTHER_GUILD_ID}], jti="j-str", csrf="c-str"))
-        res_bola = client.get(f"/api/backups/{TEST_BACKUP_ID}/characters")
+        res_bola = client.get(f"/api/codices/{TEST_BACKUP_ID}/characters")
         self.assertEqual(res_bola.status_code, 403)
 
-        # 6. Curator/Participant/Viewer get 403 on GET /api/backups/{id}/audit-logs
+        # 6. Curator/Participant/Viewer get 403 on GET /api/codices/{id}/audit-logs
         for role_uid, jti in ((UID_CURATOR, "jc"), (UID_PARTICIPANT, "jp"), (UID_VIEWER, "jv")):
             client.cookies.clear()
             client.cookies.update(session_cookie(role_uid, guilds=[{"id": TEST_GUILD_ID}], jti=jti))
-            r_no = client.get(f"/api/backups/{TEST_BACKUP_ID}/audit-logs")
+            r_no = client.get(f"/api/codices/{TEST_BACKUP_ID}/audit-logs")
             self.assertEqual(r_no.status_code, 403)
 
         # 7. ServerAdmin reads backup audit-logs (pagination + filters)
         client.cookies.clear()
         client.cookies.update(session_cookie(UID_ADMIN, guilds=[{"id": TEST_GUILD_ID}], jti="j-adm2"))
-        r_all = client.get(f"/api/backups/{TEST_BACKUP_ID}/audit-logs?per_page=2&page=1")
+        r_all = client.get(f"/api/codices/{TEST_BACKUP_ID}/audit-logs?per_page=2&page=1")
         self.assertEqual(r_all.status_code, 200)
         data = r_all.json()
         self.assertEqual(data["page"], 1)
@@ -543,7 +543,7 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
         self.assertGreaterEqual(data["total_pages"], 2)
 
         # Filter action=writer.update -> verify before/after snapshots
-        r_writer = client.get(f"/api/backups/{TEST_BACKUP_ID}/audit-logs?action=writer.update")
+        r_writer = client.get(f"/api/codices/{TEST_BACKUP_ID}/audit-logs?action=writer.update")
         self.assertEqual(r_writer.status_code, 200)
         w_items = r_writer.json()["items"]
         self.assertEqual(len(w_items), 1)
@@ -553,13 +553,13 @@ class TestAuditEndpointsAndRecording(unittest.TestCase):
 
         # Verify stranger BOLA was NOT written into backup's audit.sqlite
         r_stranger_in_backup = client.get(
-            f"/api/backups/{TEST_BACKUP_ID}/audit-logs?actor_user_id={UID_STRANGER}"
+            f"/api/codices/{TEST_BACKUP_ID}/audit-logs?actor_user_id={UID_STRANGER}"
         )
         self.assertEqual(r_stranger_in_backup.status_code, 200)
         self.assertEqual(r_stranger_in_backup.json()["total"], 0)
 
         # Invalid from_ts returns 400
-        r_bad_ts = client.get(f"/api/backups/{TEST_BACKUP_ID}/audit-logs?from_ts=not-a-timestamp")
+        r_bad_ts = client.get(f"/api/codices/{TEST_BACKUP_ID}/audit-logs?from_ts=not-a-timestamp")
         self.assertEqual(r_bad_ts.status_code, 400)
 
         # 8. InstanceAdmin executes POST /api/admin/tests/run (mocked subprocess) -> admin.tests_run in global_audit.sqlite

@@ -165,7 +165,7 @@ cd ui && npm run lint
 
 ## 5. Offline `httpx.MockTransport` Testing for `DiscordExtractor` & Sync Pipelines
 
-All live Discord API calls in `DiscordExtractor` and `backup_server.py` accept an injectable `httpx.AsyncBaseTransport` (`transport=MockTransport(...)`) alongside offline token/guild mocks. In [`tests/test_pipeline_sync.py`](../tests/test_pipeline_sync.py) and [`tests/test_pipeline_extractor.py`](../tests/test_pipeline_extractor.py), `httpx.MockTransport` and `virtual_discord_clock()` (`tests/test_env.py`) drive end-to-end sync tests with zero network access or real wall-clock rate-limit sleeps:
+All live Discord API calls in `DiscordExtractor` and `sync_server.py` accept an injectable `httpx.AsyncBaseTransport` (`transport=MockTransport(...)`) alongside offline token/guild mocks. In [`tests/test_pipeline_sync.py`](../tests/test_pipeline_sync.py) and [`tests/test_pipeline_extractor.py`](../tests/test_pipeline_extractor.py), `httpx.MockTransport` and `virtual_discord_clock()` (`tests/test_env.py`) drive end-to-end sync tests with zero network access or real wall-clock rate-limit sleeps:
 - Bot token & `GATEWAY_MESSAGE_CONTENT` intent validation (and fail-fast rejection of user tokens).
 - `GUILD_MEMBERS` `403` graceful fallback to channel-harvested `seen_discord_users`.
 - Incremental 24-hour lookback, quiet-channel skipping, and `SkeletonFlags.IS_DELETED` tagging when messages disappear.

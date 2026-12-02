@@ -2819,11 +2819,11 @@ class TestFlaggedMessageHydration(unittest.TestCase):
         ):
             client = make_test_client(server_mod.app)
             client.cookies.set("__session", viewer_tok)
-            r_denied = client.get(f"/api/backups/{self.TEST_BACKUP_ID}/flagged-messages/{fm_pk}/full-content")
+            r_denied = client.get(f"/api/codices/{self.TEST_BACKUP_ID}/flagged-messages/{fm_pk}/full-content")
             self.assertIn(r_denied.status_code, (403, 404))
 
             client.cookies.set("__session", admin_tok)
-            r_ok = client.get(f"/api/backups/{self.TEST_BACKUP_ID}/flagged-messages/{fm_pk}/full-content")
+            r_ok = client.get(f"/api/codices/{self.TEST_BACKUP_ID}/flagged-messages/{fm_pk}/full-content")
             self.assertEqual(r_ok.status_code, 200)
             self.assertEqual(r_ok.json()["source"], "deleted_fallback")
 
@@ -3443,13 +3443,13 @@ class TestCurationMutationsHTTP(unittest.TestCase):
 
         # 1. Viewer (403) and Participant (403) denied on all curator-only mutations
         curator_only_requests = [
-            ("POST", f"/api/backups/{self.BACKUP_ID}/characters/merge", {"source_id": 102, "target_id": 101}),
-            ("PUT", f"/api/backups/{self.BACKUP_ID}/scenes/{self.s1_pk}", {"custom_name": "Denied"}),
-            ("POST", f"/api/backups/{self.BACKUP_ID}/scenes/{self.s1_pk}/merge", {"direction": "next"}),
-            ("PUT", f"/api/backups/{self.BACKUP_ID}/events/{self.ev1_pk}", {"name": "Denied"}),
-            ("POST", f"/api/backups/{self.BACKUP_ID}/events/merge", {"event_pks": [self.ev1_pk, self.ev2_pk]}),
-            ("POST", f"/api/backups/{self.BACKUP_ID}/events/{self.ev1_pk}/split", {"scene_ids": [self.s_ev1_pk]}),
-            ("PUT", f"/api/backups/{self.BACKUP_ID}/flagged-messages/{self.fm_mid}/resolve", {"resolution": "kept"}),
+            ("POST", f"/api/codices/{self.BACKUP_ID}/characters/merge", {"source_id": 102, "target_id": 101}),
+            ("PUT", f"/api/codices/{self.BACKUP_ID}/scenes/{self.s1_pk}", {"custom_name": "Denied"}),
+            ("POST", f"/api/codices/{self.BACKUP_ID}/scenes/{self.s1_pk}/merge", {"direction": "next"}),
+            ("PUT", f"/api/codices/{self.BACKUP_ID}/events/{self.ev1_pk}", {"name": "Denied"}),
+            ("POST", f"/api/codices/{self.BACKUP_ID}/events/merge", {"event_pks": [self.ev1_pk, self.ev2_pk]}),
+            ("POST", f"/api/codices/{self.BACKUP_ID}/events/{self.ev1_pk}/split", {"scene_ids": [self.s_ev1_pk]}),
+            ("PUT", f"/api/codices/{self.BACKUP_ID}/flagged-messages/{self.fm_mid}/resolve", {"resolution": "kept"}),
         ]
         for role_name, cookies in (("viewer", self.view_cookies), ("participant", self.part_cookies)):
             for method, path, payload in curator_only_requests:
@@ -3462,7 +3462,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         # Viewer denied (403) on PUT /writers/{id}; Participant denied (403) on other writer or reassigning discord_user_id
         self.assertEqual(
             self.client.put(
-                f"/api/backups/{self.BACKUP_ID}/writers/{self.w1_pk}",
+                f"/api/codices/{self.BACKUP_ID}/writers/{self.w1_pk}",
                 json={"display_name": "ViewerHack"},
                 cookies=self.view_cookies,
                 headers=self.csrf_headers,
@@ -3471,7 +3471,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         )
         self.assertEqual(
             self.client.put(
-                f"/api/backups/{self.BACKUP_ID}/writers/{self.w2_pk}",
+                f"/api/codices/{self.BACKUP_ID}/writers/{self.w2_pk}",
                 json={"display_name": "OtherWriterHack"},
                 cookies=self.part_cookies,
                 headers=self.csrf_headers,
@@ -3480,7 +3480,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         )
         self.assertEqual(
             self.client.put(
-                f"/api/backups/{self.BACKUP_ID}/writers/{self.w1_pk}",
+                f"/api/codices/{self.BACKUP_ID}/writers/{self.w1_pk}",
                 json={"discord_user_id": "999999999999999999"},
                 cookies=self.part_cookies,
                 headers=self.csrf_headers,
@@ -3489,7 +3489,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         )
         # Participant sending discord_user_id=None on own writer cannot clear discord_user_id
         r_part_null = self.client.put(
-            f"/api/backups/{self.BACKUP_ID}/writers/{self.w1_pk}",
+            f"/api/codices/{self.BACKUP_ID}/writers/{self.w1_pk}",
             json={"discord_user_id": None},
             cookies=self.part_cookies,
             headers=self.csrf_headers,
@@ -3499,7 +3499,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
 
         # 2. Curator executes all 8 mutations -> 200
         r_char_merge = self.client.post(
-            f"/api/backups/{self.BACKUP_ID}/characters/merge",
+            f"/api/codices/{self.BACKUP_ID}/characters/merge",
             json={"source_id": 102, "target_id": 101},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3508,7 +3508,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         self.assertEqual(r_char_merge.json()["status"], "success")
 
         r_sc_upd = self.client.put(
-            f"/api/backups/{self.BACKUP_ID}/scenes/{self.s1_pk}",
+            f"/api/codices/{self.BACKUP_ID}/scenes/{self.s1_pk}",
             json={"custom_name": "Renamed HTTP Scene"},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3517,7 +3517,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         self.assertEqual(r_sc_upd.json()["custom_name"], "Renamed HTTP Scene")
 
         r_sc_merge = self.client.post(
-            f"/api/backups/{self.BACKUP_ID}/scenes/{self.s1_pk}/merge",
+            f"/api/codices/{self.BACKUP_ID}/scenes/{self.s1_pk}/merge",
             json={"direction": "next", "force": True},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3526,7 +3526,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         self.assertEqual(r_sc_merge.json()["status"], "success")
 
         r_ev_upd = self.client.put(
-            f"/api/backups/{self.BACKUP_ID}/events/{self.ev1_pk}",
+            f"/api/codices/{self.BACKUP_ID}/events/{self.ev1_pk}",
             json={"name": "Curated Event One"},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3535,7 +3535,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         self.assertEqual(r_ev_upd.json()["name"], "Curated Event One")
 
         r_ev_merge = self.client.post(
-            f"/api/backups/{self.BACKUP_ID}/events/merge",
+            f"/api/codices/{self.BACKUP_ID}/events/merge",
             json={"event_pks": [self.ev1_pk, self.ev2_pk], "name": "Merged HTTP Event"},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3545,7 +3545,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         self.assertEqual(r_ev_merge.json()["name"], "Merged HTTP Event")
 
         r_ev_split = self.client.post(
-            f"/api/backups/{self.BACKUP_ID}/events/{self.ev1_pk}/split",
+            f"/api/codices/{self.BACKUP_ID}/events/{self.ev1_pk}/split",
             json={"scene_ids": [self.s_ev2_pk], "new_name": "Split HTTP Event"},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3555,7 +3555,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
         self.assertEqual(r_ev_split.json()["new_event"]["name"], "Split HTTP Event")
 
         r_wr_unlink = self.client.put(
-            f"/api/backups/{self.BACKUP_ID}/writers/{self.w1_pk}",
+            f"/api/codices/{self.BACKUP_ID}/writers/{self.w1_pk}",
             json={"display_name": "WriterAlphaUpdated", "discord_user_id": None},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,
@@ -3568,7 +3568,7 @@ class TestCurationMutationsHTTP(unittest.TestCase):
             self.assertIsNone(w_row.discord_user_id)
 
         r_fm_res = self.client.put(
-            f"/api/backups/{self.BACKUP_ID}/flagged-messages/{self.fm_mid}/resolve",
+            f"/api/codices/{self.BACKUP_ID}/flagged-messages/{self.fm_mid}/resolve",
             json={"resolution": "kept", "note": "Verified over HTTP"},
             cookies=self.cur_cookies,
             headers=self.csrf_headers,

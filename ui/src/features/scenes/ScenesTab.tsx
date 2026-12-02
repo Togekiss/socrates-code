@@ -6,17 +6,17 @@ import { SceneCard } from '@/features/scenes/SceneCard';
 import { SceneEditModal } from '@/features/scenes/SceneEditModal';
 import { Button, Pagination, PanelSurface, ResponsiveText } from '@/components/ui';
 import { UnlinkedWriterBanner } from '@/components/layout/UnlinkedWriterBanner';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { useArchiveRoster } from '@/hooks/useArchiveRoster';
-import type { BackupInfo, MyWriter, Scene } from '@/types';
+import type { CodexInfo, MyWriter, Scene } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface ScenesTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   roleLevel?: number;
@@ -63,7 +63,7 @@ export const ScenesTab = ({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -213,7 +213,7 @@ export const ScenesTab = ({
   const canCurate = effectiveRoleLevel >= ROLE_LEVELS.curator;
 
   if (!isReady) {
-    return <BackupStatusGuard title="Scenes" guard={statusGuard} />;
+    return <CodexStatusGuard title="Scenes" guard={statusGuard} />;
   }
 
   const filtersActive = Boolean(
@@ -280,7 +280,7 @@ export const ScenesTab = ({
       }
       banners={
         <>
-          <BackupStatusGuard title="Scenes" guard={statusGuard} />
+          <CodexStatusGuard title="Scenes" guard={statusGuard} />
           {byMe && !myWriter && (
             <UnlinkedWriterBanner onNavigateToWriters={onNavigateToWriters} />
           )}

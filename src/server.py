@@ -1661,7 +1661,7 @@ def _filter_non_admin_backups(actor: Dict[str, Any], all_backups: List[Dict[str,
     return result
 
 
-@app.get("/api/backups")
+@app.get("/api/codices")
 def get_backups(user = Depends(get_current_user)):
     actor = _resolve_direct_call_user(user)
     all_backups = t.get_backups_index()
@@ -1680,7 +1680,7 @@ def get_backups(user = Depends(get_current_user)):
     return _filter_non_admin_backups(actor, all_backups)
 
 
-@app.get("/api/backups-paths")
+@app.get("/api/codices-paths")
 def get_all_backup_paths(user = Depends(get_current_user)):
     actor = _resolve_direct_call_user(user)
     all_backups = t.get_backups_index()
@@ -1689,7 +1689,7 @@ def get_all_backup_paths(user = Depends(get_current_user)):
     return [b.get("path") for b in _filter_non_admin_backups(actor, all_backups) if "path" in b]
 
 
-@app.get("/api/backups/{backup_id}")
+@app.get("/api/codices/{backup_id}")
 def get_backup_info(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, role_level, entry = resolve_authorized_backup(backup_id, user, min_role="viewer")
 
@@ -1777,7 +1777,7 @@ def get_backup_info(backup_id: str, user = Depends(get_current_user)):
     return data
 
 
-@app.get("/api/backups/{backup_id}/discord-roles")
+@app.get("/api/codices/{backup_id}/discord-roles")
 def get_backup_discord_roles(backup_id: str, user = Depends(get_current_user)):
     _, _, _, _, entry = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     guild_id = str(entry.get("server_id") or "").strip()
@@ -1785,13 +1785,13 @@ def get_backup_discord_roles(backup_id: str, user = Depends(get_current_user)):
     return {"roles": roles, "bot_available": bot_available}
 
 
-@app.get("/api/backups/{backup_id}/rbac")
+@app.get("/api/codices/{backup_id}/rbac")
 def get_backup_rbac(backup_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="server_admin")
     return rbac.load_backup_rbac_config(base_path, backup_id=backup_id)
 
 
-@app.put("/api/backups/{backup_id}/rbac")
+@app.put("/api/codices/{backup_id}/rbac")
 def update_backup_rbac(backup_id: str, req: rbac.RbacConfigSchema, user = Depends(get_current_user)):
     base_path, actor, role_name, _, entry = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     guild_id = str(entry.get("server_id") or "").strip() or None
@@ -1812,7 +1812,7 @@ def update_backup_rbac(backup_id: str, req: rbac.RbacConfigSchema, user = Depend
     return {"status": "success", "rbac": saved}
 
 
-@app.get("/api/backups/{backup_id}/audit-logs")
+@app.get("/api/codices/{backup_id}/audit-logs")
 def get_backup_audit_logs(
     backup_id: str,
     page: int = Query(1, ge=1),
@@ -1853,7 +1853,7 @@ def get_backup_audit_logs(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.get("/api/backups/{backup_id}/config")
+@app.get("/api/codices/{backup_id}/config")
 def get_backup_config(backup_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="server_admin")
     try:
@@ -1937,7 +1937,7 @@ def _assert_storage_mode_unchanged(
         )
 
 
-@app.put("/api/backups/{backup_id}/config")
+@app.put("/api/codices/{backup_id}/config")
 def update_backup_config(backup_id: str, config: BackupConfigSchema, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     try:
@@ -2000,7 +2000,7 @@ def update_backup_config(backup_id: str, config: BackupConfigSchema, user = Depe
 
 
 ALLOWED_STEPS: Dict[str, Dict[str, Any]] = {
-    "backup_server.py": {
+    "sync_server.py": {
         "keep_discord_token": True,
         "allowed_flags": frozenset({
             "--resume",
@@ -2163,10 +2163,10 @@ def _validate_full_mode_json_files(backup_id: str, base_path: str) -> None:
         )
 
 
-@app.post("/api/backups/{backup_id}/cancel")
+@app.post("/api/codices/{backup_id}/cancel")
 def cancel_backup_action(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
-    t.global_log("info", f"API: Received cancel request for backup {backup_id}")
+    t.global_log("info", f"API: Received cancel request for Codex {backup_id}")
 
     with active_processes_lock:
         process = active_processes.get(backup_id)
@@ -2178,7 +2178,7 @@ def cancel_backup_action(backup_id: str, user = Depends(get_current_user)):
         else:
             process.send_signal(signal.SIGINT)
             
-        t.global_log("info", f"API: Canceled ongoing process for backup {backup_id}")
+        t.global_log("info", f"API: Canceled ongoing process for Codex {backup_id}")
         _audit(
             action="pipeline.cancel",
             target_type="backup",
@@ -2208,7 +2208,7 @@ def cancel_backup_action(backup_id: str, user = Depends(get_current_user)):
     return {"status": "canceled"}
 
 
-@app.post("/api/backups/{backup_id}/sync")
+@app.post("/api/codices/{backup_id}/sync")
 def sync_backup(
     backup_id: str,
     req: Optional[SyncBackupRequest] = Body(default=None),
@@ -2256,7 +2256,7 @@ def sync_backup(
         status_service.update_step_status(
             backup_id, base_path, Step.INDEX_SCENES.value, Status.RUNNING.value, write_snapshot=False
         )
-        t.global_log("info", f"API: Starting local JSON rescan for backup {backup_id}...")
+        t.global_log("info", f"API: Starting local JSON rescan for Codex {backup_id}...")
         if background_tasks:
             background_tasks.add_task(
                 run_script_in_background,
@@ -2280,11 +2280,11 @@ def sync_backup(
         status_service.update_step_status(
             backup_id, base_path, Step.UPDATE.value, Status.RUNNING.value, write_snapshot=False
         )
-        t.global_log("info", f"API: Starting sync ({mode}) for backup {backup_id}...")
+        t.global_log("info", f"API: Starting sync ({mode}) for Codex {backup_id}...")
         if background_tasks:
             background_tasks.add_task(
                 run_script_in_background,
-                "backup_server.py",
+                "sync_server.py",
                 backup_id,
                 None,
                 extra_flags,
@@ -2303,7 +2303,7 @@ def sync_backup(
     return {"status": "started", "mode": mode}
 
 
-@app.post("/api/backups/{backup_id}/archive")
+@app.post("/api/codices/{backup_id}/archive")
 def archive_backup(
     backup_id: str,
     req: Optional[ArchiveBackupRequest] = Body(default=None),
@@ -2377,11 +2377,11 @@ def archive_backup(
     status_service.update_step_status(
         backup_id, base_path, Step.UPDATE.value, Status.RUNNING.value, write_snapshot=False
     )
-    t.global_log("info", f"API: Starting archive sync for backup {backup_id} (mode={effective_mode})...")
+    t.global_log("info", f"API: Starting archive sync for Codex {backup_id} (mode={effective_mode})...")
     if background_tasks is not None:
         background_tasks.add_task(
             run_script_in_background,
-            "backup_server.py",
+            "sync_server.py",
             backup_id,
             None,
             ["--archive"],
@@ -2413,7 +2413,7 @@ def archive_backup(
     }
 
 
-@app.post("/api/backups/{backup_id}/reindex")
+@app.post("/api/codices/{backup_id}/reindex")
 def reindex_backup(
     backup_id: str,
     req: Optional[ReindexBackupRequest] = Body(default=None),
@@ -2436,7 +2436,7 @@ def reindex_backup(
     status_service.update_step_status(
         backup_id, base_path, Step.INDEX_SCENES.value, Status.RUNNING.value, write_snapshot=False
     )
-    t.global_log("info", f"API: Starting {'JSON rescan + ' if rescan_json else 'offline '}reindex for backup {backup_id}...")
+    t.global_log("info", f"API: Starting {'JSON rescan + ' if rescan_json else 'offline '}reindex for Codex {backup_id}...")
     extra_flags = ["--rescan-json"] if rescan_json else []
     if background_tasks:
         background_tasks.add_task(
@@ -2477,7 +2477,7 @@ def _rollback_created_backup(backup_id: str, abs_path: str, remove_dir: bool) ->
     t.invalidate_backups_index_cache()
 
 
-@app.post("/api/backups")
+@app.post("/api/codices")
 def create_new_backup(
     config: BackupConfigSchema,
     background_tasks: BackgroundTasks = None,
@@ -2656,11 +2656,11 @@ def create_new_backup(
         _rollback_created_backup(backup_id, abs_path, created_target_dir)
         raise _internal_error("create_new_backup initialize_sql", e)
 
-    t.global_log("info", f"API: Created new backup '{backup_id}' at {rel_path}; launching initial sync...")
+    t.global_log("info", f"API: Created new Codex '{backup_id}' at {rel_path}; launching initial sync...")
     if background_tasks is not None:
-        background_tasks.add_task(run_script_in_background, "backup_server.py", backup_id)
+        background_tasks.add_task(run_script_in_background, "sync_server.py", backup_id)
     else:
-        run_script_in_background("backup_server.py", backup_id)
+        run_script_in_background("sync_server.py", backup_id)
 
     audit_after = dict(safe_payload)
     audit_metadata: Optional[Dict[str, Any]] = None
@@ -2708,7 +2708,7 @@ def _mask_writer_privacy(writers: List[Dict[str, Any]], actor: Dict[str, Any], r
     return writers
 
 
-@app.get("/api/backups/{backup_id}/characters")
+@app.get("/api/codices/{backup_id}/characters")
 def get_characters(
     backup_id: str,
     format: str = Query("legacy"),
@@ -2756,7 +2756,7 @@ def get_characters(
         raise HTTPException(status_code=404, detail=f"Failed to load characters: {e}")
 
 
-@app.post("/api/backups/{backup_id}/characters/merge")
+@app.post("/api/codices/{backup_id}/characters/merge")
 def merge_characters(backup_id: str, req: MergeCharactersRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_source = _snapshot_backup_record(backup_id, base_path, "character", req.source_id)
@@ -2791,7 +2791,7 @@ def merge_characters(backup_id: str, req: MergeCharactersRequest, user = Depends
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/backups/{backup_id}/characters/nest")
+@app.post("/api/codices/{backup_id}/characters/nest")
 def nest_character(backup_id: str, req: NestCharacterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="participant")
     if role_level == rbac.ROLE_LEVELS["participant"]:
@@ -2845,7 +2845,7 @@ def nest_character(backup_id: str, req: NestCharacterRequest, user = Depends(get
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/backups/{backup_id}/characters/{char_id}/unnest")
+@app.post("/api/codices/{backup_id}/characters/{char_id}/unnest")
 def unnest_character(backup_id: str, char_id: int, user = Depends(get_current_user)):
     base_path, actor, role_name, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="participant")
     if role_level == rbac.ROLE_LEVELS["participant"]:
@@ -2898,7 +2898,7 @@ def unnest_character(backup_id: str, char_id: int, user = Depends(get_current_us
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.put("/api/backups/{backup_id}/characters/{char_id}")
+@app.put("/api/codices/{backup_id}/characters/{char_id}")
 def update_character(backup_id: str, char_id: int, req: UpdateCharacterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="participant")
     eff_writer = req.writer
@@ -2977,7 +2977,7 @@ def update_character(backup_id: str, char_id: int, req: UpdateCharacterRequest, 
 # --- SCENE ENDPOINTS ---
 
 
-@app.get("/api/backups/{backup_id}/scenes")
+@app.get("/api/codices/{backup_id}/scenes")
 def get_scenes(
     backup_id: str,
     page: int = Query(1, ge=1),
@@ -3077,7 +3077,7 @@ def get_scenes(
     )
 
 
-@app.put("/api/backups/{backup_id}/scenes/{scene_id}")
+@app.put("/api/codices/{backup_id}/scenes/{scene_id}")
 def update_scene(backup_id: str, scene_id: str, req: UpdateSceneMetadataRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_scene = _snapshot_backup_record(backup_id, base_path, "scene", scene_id)
@@ -3122,7 +3122,7 @@ def update_scene(backup_id: str, scene_id: str, req: UpdateSceneMetadataRequest,
         raise _internal_error("endpoint error", e)
 
 
-@app.get("/api/backups/{backup_id}/scenes/{scene_id}/merge-neighbors")
+@app.get("/api/codices/{backup_id}/scenes/{scene_id}/merge-neighbors")
 def get_scene_merge_neighbors(backup_id: str, scene_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
     try:
@@ -3141,7 +3141,7 @@ def get_scene_merge_neighbors(backup_id: str, scene_id: str, user = Depends(get_
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/scenes/{scene_id}/merge")
+@app.post("/api/codices/{backup_id}/scenes/{scene_id}/merge")
 def merge_scene(backup_id: str, scene_id: str, req: MergeSceneRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_scene = _snapshot_backup_record(backup_id, base_path, "scene", scene_id)
@@ -3189,7 +3189,7 @@ def merge_scene(backup_id: str, scene_id: str, req: MergeSceneRequest, user = De
         raise _internal_error("endpoint error", e)
 
 
-@app.get("/api/backups/{backup_id}/sessions")
+@app.get("/api/codices/{backup_id}/sessions")
 def get_sessions(
     backup_id: str,
     page: int = Query(1, ge=1),
@@ -3288,7 +3288,7 @@ def get_sessions(
 # --- EVENTS ENDPOINTS ---
 
 
-@app.get("/api/backups/{backup_id}/events")
+@app.get("/api/codices/{backup_id}/events")
 def get_events(
     backup_id: str,
     page: int = Query(1, ge=1),
@@ -3395,7 +3395,7 @@ def get_events(
     )
 
 
-@app.put("/api/backups/{backup_id}/events/{event_pk}")
+@app.put("/api/codices/{backup_id}/events/{event_pk}")
 def update_event(backup_id: str, event_pk: int, req: UpdateEventMetadataRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_ev = _snapshot_backup_record(backup_id, base_path, "event", event_pk)
@@ -3440,7 +3440,7 @@ def update_event(backup_id: str, event_pk: int, req: UpdateEventMetadataRequest,
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/events/merge")
+@app.post("/api/codices/{backup_id}/events/merge")
 def merge_events(backup_id: str, req: MergeEventsRequest, user = Depends(get_current_user)):
     eff_pks = list(req.event_pks or [])
     if not eff_pks and req.target_event_pk is not None and req.source_event_pk is not None:
@@ -3487,7 +3487,7 @@ def merge_events(backup_id: str, req: MergeEventsRequest, user = Depends(get_cur
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/events/{event_pk}/split")
+@app.post("/api/codices/{backup_id}/events/{event_pk}/split")
 def split_event(backup_id: str, event_pk: int, req: SplitEventRequest, user = Depends(get_current_user)):
     raw_ids = req.scene_ids or req.scene_pks or req.channel_ids or []
     ids_to_extract = [str(x) for x in raw_ids]
@@ -3537,7 +3537,7 @@ def split_event(backup_id: str, event_pk: int, req: SplitEventRequest, user = De
 # --- CHARACTER GROUPS ENDPOINTS ---
 
 
-@app.get("/api/backups/{backup_id}/groups")
+@app.get("/api/codices/{backup_id}/groups")
 def get_groups(backup_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user)
     try:
@@ -3548,7 +3548,7 @@ def get_groups(backup_id: str, user = Depends(get_current_user)):
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/groups")
+@app.post("/api/codices/{backup_id}/groups")
 def create_group(backup_id: str, req: CreateGroupRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
@@ -3579,7 +3579,7 @@ def create_group(backup_id: str, req: CreateGroupRequest, user = Depends(get_cur
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.put("/api/backups/{backup_id}/groups/{group_id}")
+@app.put("/api/codices/{backup_id}/groups/{group_id}")
 def update_group(backup_id: str, group_id: int, req: UpdateGroupRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_group = _snapshot_backup_record(backup_id, base_path, "group", group_id)
@@ -3615,7 +3615,7 @@ def update_group(backup_id: str, group_id: int, req: UpdateGroupRequest, user = 
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.delete("/api/backups/{backup_id}/groups/{group_id}")
+@app.delete("/api/codices/{backup_id}/groups/{group_id}")
 def delete_group(backup_id: str, group_id: int, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_group = _snapshot_backup_record(backup_id, base_path, "group", group_id)
@@ -3652,7 +3652,7 @@ def delete_group(backup_id: str, group_id: int, user = Depends(get_current_user)
 # --- CURATION & WRITERS MANAGEMENT ENDPOINTS ---
 
 
-@app.get("/api/backups/{backup_id}/writers/detailed")
+@app.get("/api/codices/{backup_id}/writers/detailed")
 def get_writers_detailed(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, _, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="viewer")
     try:
@@ -3664,7 +3664,7 @@ def get_writers_detailed(backup_id: str, user = Depends(get_current_user)):
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/writers")
+@app.post("/api/codices/{backup_id}/writers")
 def create_writer(backup_id: str, req: CreateWriterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
@@ -3702,7 +3702,7 @@ def create_writer(backup_id: str, req: CreateWriterRequest, user = Depends(get_c
         raise _internal_error("endpoint error", e)
 
 
-@app.put("/api/backups/{backup_id}/writers/{writer_id}")
+@app.put("/api/codices/{backup_id}/writers/{writer_id}")
 def update_writer(backup_id: str, writer_id: int, req: UpdateWriterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="participant")
     fields_set = getattr(req, "model_fields_set", set())
@@ -3771,7 +3771,7 @@ def update_writer(backup_id: str, writer_id: int, req: UpdateWriterRequest, user
         raise _internal_error("endpoint error", e)
 
 
-@app.delete("/api/backups/{backup_id}/writers/{writer_id}")
+@app.delete("/api/codices/{backup_id}/writers/{writer_id}")
 def delete_writer(backup_id: str, writer_id: int, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_writer = _snapshot_backup_record(backup_id, base_path, "writer", writer_id)
@@ -3805,7 +3805,7 @@ def delete_writer(backup_id: str, writer_id: int, user = Depends(get_current_use
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.get("/api/backups/{backup_id}/writers/link-suggestions")
+@app.get("/api/codices/{backup_id}/writers/link-suggestions")
 def get_writer_link_suggestions(backup_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
     try:
@@ -3816,7 +3816,7 @@ def get_writer_link_suggestions(backup_id: str, user = Depends(get_current_user)
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/writers/link-suggestions/accept-all")
+@app.post("/api/codices/{backup_id}/writers/link-suggestions/accept-all")
 def accept_all_writer_link_suggestions(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
@@ -3849,7 +3849,7 @@ def accept_all_writer_link_suggestions(backup_id: str, user = Depends(get_curren
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/writers/create-from-discord-users")
+@app.post("/api/codices/{backup_id}/writers/create-from-discord-users")
 def create_writers_from_discord_users(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
@@ -3882,7 +3882,7 @@ def create_writers_from_discord_users(backup_id: str, user = Depends(get_current
         raise _internal_error("endpoint error", e)
 
 
-@app.get("/api/backups/{backup_id}/seen-discord-users")
+@app.get("/api/codices/{backup_id}/seen-discord-users")
 def get_seen_discord_users(backup_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="curator")
     try:
@@ -3893,7 +3893,7 @@ def get_seen_discord_users(backup_id: str, user = Depends(get_current_user)):
         raise _internal_error("endpoint error", e)
 
 
-@app.get("/api/backups/{backup_id}/curation/summary")
+@app.get("/api/codices/{backup_id}/curation/summary")
 def get_curation_summary(backup_id: str, user = Depends(get_current_user)):
     base_path, _, _, role_level, _ = resolve_authorized_backup(backup_id, user, min_role="viewer")
     try:
@@ -3917,7 +3917,7 @@ def get_curation_summary(backup_id: str, user = Depends(get_current_user)):
 # --- REVIEW QUEUES & OVERRIDES ENDPOINTS ---
 
 
-@app.put("/api/backups/{backup_id}/characters/{char_id}/assign-writer")
+@app.put("/api/codices/{backup_id}/characters/{char_id}/assign-writer")
 def assign_character_writer(backup_id: str, char_id: int, req: AssignCharacterWriterRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_char = _snapshot_backup_record(backup_id, base_path, "character", char_id)
@@ -3954,7 +3954,7 @@ def assign_character_writer(backup_id: str, char_id: int, req: AssignCharacterWr
         raise _internal_error("endpoint error", e)
 
 
-@app.get("/api/backups/{backup_id}/scene-issues")
+@app.get("/api/codices/{backup_id}/scene-issues")
 def get_scene_issues(
     backup_id: str,
     kind: Optional[str] = Query(None),
@@ -4029,7 +4029,7 @@ def _run_guarded_mutation(
         raise _internal_error("endpoint error", e)
 
 
-@app.put("/api/backups/{backup_id}/scene-issues/{issue_id}/resolve")
+@app.put("/api/codices/{backup_id}/scene-issues/{issue_id}/resolve")
 def resolve_scene_issue(backup_id: str, issue_id: int, req: ResolveIssueRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_issue = _snapshot_backup_record(backup_id, base_path, "scene_issue", issue_id)
@@ -4070,7 +4070,7 @@ def resolve_scene_issue(backup_id: str, issue_id: int, req: ResolveIssueRequest,
         raise _internal_error("endpoint error", e)
 
 
-@app.put("/api/backups/{backup_id}/scene-issues/{issue_id}/reopen")
+@app.put("/api/codices/{backup_id}/scene-issues/{issue_id}/reopen")
 def reopen_scene_issue(backup_id: str, issue_id: int, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_issue = _snapshot_backup_record(backup_id, base_path, "scene_issue", issue_id)
@@ -4109,7 +4109,7 @@ def reopen_scene_issue(backup_id: str, issue_id: int, user = Depends(get_current
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/scene-issues/manual-split")
+@app.post("/api/codices/{backup_id}/scene-issues/manual-split")
 def create_manual_scene_split(backup_id: str, req: ManualSplitRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
@@ -4147,7 +4147,7 @@ def create_manual_scene_split(backup_id: str, req: ManualSplitRequest, user = De
         raise _internal_error("endpoint error", e)
 
 
-@app.delete("/api/backups/{backup_id}/scene-issues/{issue_id}")
+@app.delete("/api/codices/{backup_id}/scene-issues/{issue_id}")
 def delete_manual_scene_issue(backup_id: str, issue_id: int, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_issue = _snapshot_backup_record(backup_id, base_path, "scene_issue", issue_id)
@@ -4176,7 +4176,7 @@ def delete_manual_scene_issue(backup_id: str, issue_id: int, user = Depends(get_
     return res
 
 
-@app.get("/api/backups/{backup_id}/flagged-messages")
+@app.get("/api/codices/{backup_id}/flagged-messages")
 def get_flagged_messages(
     backup_id: str,
     status: Optional[str] = Query("unresolved"),
@@ -4301,7 +4301,7 @@ def _is_skeleton_deleted(backup_id: str, base_path: str, channel_discord_id: str
     return False
 
 
-@app.get("/api/backups/{backup_id}/flagged-messages/{message_id}/full-content")
+@app.get("/api/codices/{backup_id}/flagged-messages/{message_id}/full-content")
 def get_flagged_message_full_content(backup_id: str, message_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
 
@@ -4481,7 +4481,7 @@ def get_flagged_message_full_content(backup_id: str, message_id: str, user = Dep
     return result
 
 
-@app.post("/api/backups/{backup_id}/flagged-messages/manual")
+@app.post("/api/codices/{backup_id}/flagged-messages/manual")
 def add_manual_flagged_message(backup_id: str, req: ManualFlaggedMessageRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     try:
@@ -4517,7 +4517,7 @@ def add_manual_flagged_message(backup_id: str, req: ManualFlaggedMessageRequest,
         raise _internal_error("endpoint error", e)
 
 
-@app.put("/api/backups/{backup_id}/flagged-messages/{message_id}/resolve")
+@app.put("/api/codices/{backup_id}/flagged-messages/{message_id}/resolve")
 def resolve_flagged_message(backup_id: str, message_id: str, req: ResolveFlaggedMessageRequest, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id)
@@ -4562,7 +4562,7 @@ def resolve_flagged_message(backup_id: str, message_id: str, req: ResolveFlagged
         raise _internal_error("endpoint error", e)
 
 
-@app.put("/api/backups/{backup_id}/flagged-messages/{message_id}/reopen")
+@app.put("/api/codices/{backup_id}/flagged-messages/{message_id}/reopen")
 def reopen_flagged_message(backup_id: str, message_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id)
@@ -4599,7 +4599,7 @@ def reopen_flagged_message(backup_id: str, message_id: str, user = Depends(get_c
         raise _internal_error("endpoint error", e)
 
 
-@app.delete("/api/backups/{backup_id}/flagged-messages/{message_id}")
+@app.delete("/api/codices/{backup_id}/flagged-messages/{message_id}")
 def delete_manual_flagged_message(backup_id: str, message_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="curator")
     before_fm = _snapshot_backup_record(backup_id, base_path, "flagged_message", message_id)
@@ -4631,7 +4631,7 @@ def delete_manual_flagged_message(backup_id: str, message_id: str, user = Depend
 # --- MAINTENANCE CLEANUP ENDPOINTS ---
 
 
-@app.post("/api/backups/{backup_id}/maintenance/prune-unused-characters")
+@app.post("/api/codices/{backup_id}/maintenance/prune-unused-characters")
 def prune_unused_characters(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     res = _run_guarded_mutation(
@@ -4661,7 +4661,7 @@ def prune_unused_characters(backup_id: str, user = Depends(get_current_user)):
     return res
 
 
-@app.post("/api/backups/{backup_id}/maintenance/clear-unresolved-manual-issues")
+@app.post("/api/codices/{backup_id}/maintenance/clear-unresolved-manual-issues")
 def clear_unresolved_manual_issues(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     res = _run_guarded_mutation(
@@ -4687,7 +4687,7 @@ def clear_unresolved_manual_issues(backup_id: str, user = Depends(get_current_us
     return res
 
 
-@app.post("/api/backups/{backup_id}/maintenance/clear-unresolved-manual-flagged")
+@app.post("/api/codices/{backup_id}/maintenance/clear-unresolved-manual-flagged")
 def clear_unresolved_manual_flagged(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     res = _run_guarded_mutation(
@@ -4716,7 +4716,7 @@ def clear_unresolved_manual_flagged(backup_id: str, user = Depends(get_current_u
 # --- USER PROFILE & LOGS ENDPOINTS ---
 
 
-@app.get("/api/backups/{backup_id}/me/writer")
+@app.get("/api/codices/{backup_id}/me/writer")
 def get_my_writer(backup_id: str, user = Depends(get_current_user)):
     actor = _resolve_direct_call_user(user)
     base_path = get_authorized_backup_path(backup_id, actor)
@@ -4731,7 +4731,7 @@ def get_my_writer(backup_id: str, user = Depends(get_current_user)):
         raise _internal_error("endpoint error", e)
 
 
-@app.get("/api/backups/{backup_id}/logs")
+@app.get("/api/codices/{backup_id}/logs")
 def get_backup_logs(backup_id: str, lines: int = Query(100, ge=1, le=2000), user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="server_admin")
     if not isinstance(lines, int) or lines < 1:
@@ -4749,7 +4749,7 @@ def get_backup_logs(backup_id: str, lines: int = Query(100, ge=1, le=2000), user
         raise _internal_error(f"get_backup_logs({backup_id})", e, backup_id=backup_id)
 
 
-@app.get("/api/backups/{backup_id}/logs/raw")
+@app.get("/api/codices/{backup_id}/logs/raw")
 def get_raw_log(backup_id: str, user = Depends(get_current_user)):
     base_path = get_authorized_backup_path(backup_id, user, min_role="server_admin")
     log_file = safe_join_within(base_path, "log.txt").as_posix()
@@ -4759,7 +4759,7 @@ def get_raw_log(backup_id: str, user = Depends(get_current_user)):
     return FileResponse(log_file, media_type="text/plain")
 
 
-@app.delete("/api/backups/{backup_id}/logs")
+@app.delete("/api/codices/{backup_id}/logs")
 def clear_backup_logs(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     log_file = safe_join_within(base_path, "log.txt").as_posix()
@@ -4917,14 +4917,14 @@ def seed_testing_backup(user = Depends(require_instance_admin)):
         raise _internal_error("endpoint error", e)
 
 
-@app.post("/api/backups/{backup_id}/upgrade")
+@app.post("/api/codices/{backup_id}/upgrade")
 def upgrade_backup_database(backup_id: str, user = Depends(get_current_user)):
     base_path, actor, role_name, _, _ = resolve_authorized_backup(backup_id, user, min_role="server_admin")
     try:
         check_not_syncing(backup_id, base_path)
     except exc.ConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    t.global_log("info", f"API: Upgrading database for backup {backup_id}...")
+    t.global_log("info", f"API: Upgrading database for Codex {backup_id}...")
     _release_db_locks()
     try:
         index = t.get_backups_index()
@@ -4940,7 +4940,7 @@ def upgrade_backup_database(backup_id: str, user = Depends(get_current_user)):
         report = upgrade_single_backup(backup, dry_run=False, reindex_scenes=False)
         clear_runtime_step_overrides(str(backup_id))
         _release_db_locks()
-        msg = f"Database upgraded successfully for backup {backup_id}."
+        msg = f"Database upgraded successfully for Codex {backup_id}."
         t.global_log("base", f"API: {msg}")
         _audit(
             action="backup.upgrade",
@@ -4958,7 +4958,7 @@ def upgrade_backup_database(backup_id: str, user = Depends(get_current_user)):
         raise
     except Exception as e:
         _release_db_locks()
-        t.global_log("error", f"API: Error upgrading database for backup {backup_id}: {e}")
+        t.global_log("error", f"API: Error upgrading database for Codex {backup_id}: {e}")
         raise _internal_error("endpoint error", e)
 
 

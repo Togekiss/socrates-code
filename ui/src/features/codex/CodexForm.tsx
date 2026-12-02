@@ -1,14 +1,14 @@
 import { useState, useEffect, useMemo } from 'react';
 import { api, getErrorMessage } from '@/api';
 import { ChevronDown, ChevronRight, Info, Loader2 } from 'lucide-react';
-import { BackupCategorySelector } from '@/features/backup/BackupCategorySelector';
-import { BackupFormModal, BackupStorageModeModalSection } from '@/features/backup/BackupFormModal';
-import { ArchiveBackupModal } from '@/features/backup/ArchiveBackupModal';
+import { CodexCategorySelector } from '@/features/codex/CodexCategorySelector';
+import { CodexFormModal, CodexStorageModeModalSection } from '@/features/codex/CodexFormModal';
+import { ArchiveCodexModal } from '@/features/codex/ArchiveCodexModal';
 import type {
-  ArchiveBackupResponse,
-  BackupCategory,
-  BackupConfig,
-  BackupInfo,
+  ArchiveCodexResponse,
+  CodexCategory,
+  CodexConfig,
+  CodexInfo,
   GlobalConfig,
   ImportOptions,
   StorageMode,
@@ -17,7 +17,7 @@ import type {
 import { buildKnownCategories, isCategoryRefInList } from '@/utils/categories';
 import { ROLE_LEVELS } from '@/utils/rbac';
 
-export const BackupForm = ({
+export const CodexForm = ({
   backupId,
   initialConfig,
   globalConfig,
@@ -32,21 +32,21 @@ export const BackupForm = ({
   isModal = false,
 }: {
   backupId: string;
-  initialConfig: BackupConfig | null;
+  initialConfig: CodexConfig | null;
   globalConfig: GlobalConfig | null;
-  backupCategories?: BackupCategory[];
-  sameServerBackups?: BackupInfo[];
+  backupCategories?: CodexCategory[];
+  sameServerBackups?: CodexInfo[];
   syncStatus?: SyncStatus;
   roleLevel?: number;
   onStart?: (backupId?: string) => void;
   onCancel: () => void;
-  onSave?: (savedConfig: BackupConfig) => void;
-  onArchived?: (res: ArchiveBackupResponse) => void;
+  onSave?: (savedConfig: CodexConfig) => void;
+  onArchived?: (res: ArchiveCodexResponse) => void;
   isModal?: boolean;
 }) => {
-  const isNew = backupId === 'New Backup';
+  const isNew = backupId === 'New Codex';
 
-  const [config, setConfig] = useState<BackupConfig | null>(() => {
+  const [config, setConfig] = useState<CodexConfig | null>(() => {
     const cfg = initialConfig || globalConfig;
     if (cfg && cfg.admin) {
       const normalizedMode: StorageMode =
@@ -75,7 +75,7 @@ export const BackupForm = ({
   const [allPaths, setAllPaths] = useState<string[]>([]);
   const [pathConflict, setPathConflict] = useState(false);
 
-  // Selective Import state (New Backup only)
+  // Selective Import state (New Codex only)
   const [importSourceId, setImportSourceId] = useState<string>('');
   const [importCharacters, setImportCharacters] = useState<boolean>(false);
   const [importWriters, setImportWriters] = useState<boolean>(false);
@@ -84,7 +84,7 @@ export const BackupForm = ({
 
   useEffect(() => {
     if (initialConfig) {
-      const cfg: BackupConfig = { ...initialConfig };
+      const cfg: CodexConfig = { ...initialConfig };
       if (cfg.admin) {
         const normalizedMode: StorageMode =
           isNew && cfg.admin.storageMode === 'offline'
@@ -121,13 +121,13 @@ export const BackupForm = ({
     if (matchBackupName) {
       const safe = 'Backups/' + (admin.backupName || admin.serverName || 'Unnamed').replace(/[^a-zA-Z0-9_-]/g, '_');
       if (admin.path !== safe) {
-        setConfig((prev: BackupConfig | null) => ({ ...(prev || {}), admin: { ...(prev?.admin || {}), path: safe } }));
+        setConfig((prev: CodexConfig | null) => ({ ...(prev || {}), admin: { ...(prev?.admin || {}), path: safe } }));
       }
     }
   }, [matchBackupName, admin.backupName, admin.serverName, admin.path]);
 
   useEffect(() => {
-    setPathConflict(backupId === 'New Backup' && allPaths.some(p => p.toLowerCase() === currentPath.toLowerCase()));
+    setPathConflict(backupId === 'New Codex' && allPaths.some(p => p.toLowerCase() === currentPath.toLowerCase()));
   }, [currentPath, allPaths, backupId]);
 
   useEffect(() => {
@@ -468,7 +468,7 @@ export const BackupForm = ({
       </div>
 
       {!isNew ? (
-        <BackupStorageModeModalSection
+        <CodexStorageModeModalSection
           currentMode={currentStorageMode}
           canArchive={canArchive}
           isSyncLocked={isSyncLocked}
@@ -670,7 +670,7 @@ export const BackupForm = ({
         </div>
       )}
 
-      <BackupCategorySelector
+      <CodexCategorySelector
         backupId={backupId}
         isOffline={isOffline}
         isKeepMode={isKeepMode}
@@ -733,7 +733,7 @@ export const BackupForm = ({
   if (isModal) {
     if (showArchiveModal && (currentStorageMode === 'full' || currentStorageMode === 'backupless')) {
       return (
-        <ArchiveBackupModal
+        <ArchiveCodexModal
           backupId={backupId}
           backupName={(admin.backupName as string) || (admin.serverName as string) || backupId}
           currentMode={currentStorageMode}
@@ -753,7 +753,7 @@ export const BackupForm = ({
     }
 
     return (
-      <BackupFormModal
+      <CodexFormModal
         backupId={backupId}
         admin={admin}
         isSaving={isSaving}
@@ -765,7 +765,7 @@ export const BackupForm = ({
         handleSaveAndReindex={handleSaveAndReindex}
       >
         {formFields}
-      </BackupFormModal>
+      </CodexFormModal>
     );
   }
 

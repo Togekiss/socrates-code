@@ -571,9 +571,9 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
 
     def test_unauthenticated_requests_return_401(self):
         endpoints = [
-            ("GET", "/api/backups"),
-            ("GET", "/api/backups-paths"),
-            ("POST", "/api/backups"),
+            ("GET", "/api/codices"),
+            ("GET", "/api/codices-paths"),
+            ("POST", "/api/codices"),
             ("GET", f"/api/servers/{GUILD_ELYSIUM}/categories"),
             ("GET", "/api/config/global"),
             ("PUT", "/api/config/global"),
@@ -584,23 +584,23 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("POST", "/api/admin/upgrade-all"),
             ("POST", "/api/admin/tests/run"),
             ("GET", "/api/admin/tests/status"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/config"),
-            ("PUT", f"/api/backups/{BACKUP_ELYSIUM}/config"),
-            ("POST", f"/api/backups/{BACKUP_ELYSIUM}/cancel"),
-            ("POST", f"/api/backups/{BACKUP_ELYSIUM}/upgrade"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/characters"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/scenes"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/sessions"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/events"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/groups"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/curation/summary"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/scene-issues"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/flagged-messages"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/me/writer"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/logs"),
-            ("GET", f"/api/backups/{BACKUP_ELYSIUM}/logs/raw"),
-            ("DELETE", f"/api/backups/{BACKUP_ELYSIUM}/logs"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/config"),
+            ("PUT", f"/api/codices/{BACKUP_ELYSIUM}/config"),
+            ("POST", f"/api/codices/{BACKUP_ELYSIUM}/cancel"),
+            ("POST", f"/api/codices/{BACKUP_ELYSIUM}/upgrade"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/characters"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/scenes"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/sessions"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/events"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/groups"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/curation/summary"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/scene-issues"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/flagged-messages"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/me/writer"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/logs"),
+            ("GET", f"/api/codices/{BACKUP_ELYSIUM}/logs/raw"),
+            ("DELETE", f"/api/codices/{BACKUP_ELYSIUM}/logs"),
         ]
         for method, path in endpoints:
             with self.subTest(method=method, path=path):
@@ -620,7 +620,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
         with patch.object(server, "get_live_bot_guilds", return_value={GUILD_ELYSIUM}):
             # Regular user has both guilds in JWT, but bot is only in GUILD_ELYSIUM
             reg_cookies = self._cookies_for_regular_user([GUILD_ELYSIUM, GUILD_OTHER])
-            resp_reg = self.client.get("/api/backups", cookies=reg_cookies)
+            resp_reg = self.client.get("/api/codices", cookies=reg_cookies)
             self.assertEqual(resp_reg.status_code, 200)
             reg_items = resp_reg.json()
             self.assertTrue(len(reg_items) > 0)
@@ -629,7 +629,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
 
             # InstanceAdmin sees ALL backups including GUILD_OTHER with accurate bot_in_guild flag
             admin_cookies = self._cookies_for_instance_admin()
-            resp_admin = self.client.get("/api/backups", cookies=admin_cookies)
+            resp_admin = self.client.get("/api/codices", cookies=admin_cookies)
             self.assertEqual(resp_admin.status_code, 200)
             admin_items = resp_admin.json()
             by_id = {str(b["backup_id"]): b for b in admin_items}
@@ -654,19 +654,19 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             reg_cookies = {"__session": reg_admin_tok}
 
             # Allowed on own guild backup
-            r_own = self.client.get(f"/api/backups/{BACKUP_ELYSIUM}/config", cookies=reg_cookies)
+            r_own = self.client.get(f"/api/codices/{BACKUP_ELYSIUM}/config", cookies=reg_cookies)
             self.assertEqual(r_own.status_code, 200)
 
             # Denied (403) on other guild backup across endpoints
             for method, path in [
-                ("GET", f"/api/backups/{BACKUP_OTHER}"),
-                ("GET", f"/api/backups/{BACKUP_OTHER}/config"),
-                ("GET", f"/api/backups/{BACKUP_OTHER}/logs"),
-                ("GET", f"/api/backups/{BACKUP_OTHER}/scenes"),
-                ("GET", f"/api/backups/{BACKUP_OTHER}/events"),
-                ("GET", f"/api/backups/{BACKUP_OTHER}/curation/summary"),
-                ("POST", f"/api/backups/{BACKUP_OTHER}/upgrade"),
-                ("POST", f"/api/backups/{BACKUP_OTHER}/cancel"),
+                ("GET", f"/api/codices/{BACKUP_OTHER}"),
+                ("GET", f"/api/codices/{BACKUP_OTHER}/config"),
+                ("GET", f"/api/codices/{BACKUP_OTHER}/logs"),
+                ("GET", f"/api/codices/{BACKUP_OTHER}/scenes"),
+                ("GET", f"/api/codices/{BACKUP_OTHER}/events"),
+                ("GET", f"/api/codices/{BACKUP_OTHER}/curation/summary"),
+                ("POST", f"/api/codices/{BACKUP_OTHER}/upgrade"),
+                ("POST", f"/api/codices/{BACKUP_OTHER}/cancel"),
             ]:
                 with self.subTest(method=method, path=path):
                     r = self.client.request(
@@ -678,17 +678,17 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                     self.assertEqual(r.status_code, 403)
 
             # Nonexistent backup returns 404
-            r_missing = self.client.get("/api/backups/999999999/config", cookies=reg_cookies)
+            r_missing = self.client.get("/api/codices/999999999/config", cookies=reg_cookies)
             self.assertEqual(r_missing.status_code, 404)
 
         # Now bot leaves GUILD_OTHER (archived backup)
         with patch.object(server, "get_live_bot_guilds", return_value={GUILD_ELYSIUM}):
             reg_both = self._cookies_for_regular_user([GUILD_ELYSIUM, GUILD_OTHER])
-            r_reg_archived = self.client.get(f"/api/backups/{BACKUP_OTHER}/config", cookies=reg_both)
+            r_reg_archived = self.client.get(f"/api/codices/{BACKUP_OTHER}/config", cookies=reg_both)
             self.assertEqual(r_reg_archived.status_code, 403)
 
             admin_cookies = self._cookies_for_instance_admin()
-            r_admin_archived = self.client.get(f"/api/backups/{BACKUP_OTHER}/config", cookies=admin_cookies)
+            r_admin_archived = self.client.get(f"/api/codices/{BACKUP_OTHER}/config", cookies=admin_cookies)
             self.assertEqual(r_admin_archived.status_code, 200)
 
     def test_instance_admin_endpoints_reject_non_admin_and_scrub_test_runner_env(self):
@@ -698,7 +698,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             ("PUT", "/api/config/global", {"admin": {}}),
             ("GET", "/api/logs/global", None),
             ("DELETE", "/api/logs/global", None),
-            ("POST", "/api/backups", {"admin": {"serverId": GUILD_ELYSIUM, "serverName": "Elysium", "backupName": "Test"}}),
+            ("POST", "/api/codices", {"admin": {"serverId": GUILD_ELYSIUM, "serverName": "Elysium", "backupName": "Test"}}),
             ("POST", "/api/admin/test-backup/reset", None),
             ("POST", "/api/admin/test-backup/seed", None),
             ("POST", "/api/admin/upgrade-all", None),

@@ -24,7 +24,7 @@ from tests.test_env import (  # noqa: E402
     make_test_client,
     use_socket_free_asyncio,
 )
-from backup_server import backup_server  # noqa: E402
+from sync_server import sync_server  # noqa: E402
 from db import import_service  # noqa: E402
 from db.config_service import save_backup_config_dict  # noqa: E402
 from db.models import (  # noqa: E402
@@ -700,7 +700,7 @@ class TestSelectiveImportService(unittest.TestCase):
             self.assertTrue((Path(tgt_path) / "Info" / ".pending_curation_import.json").is_file())
 
             with use_socket_free_asyncio():
-                sync_res = backup_server(
+                sync_res = sync_server(
                     backup_id=tgt_bid,
                     backup_path=tgt_path,
                     token="test-bot-token",
@@ -917,7 +917,7 @@ class TestSelectiveImportService(unittest.TestCase):
             # Pause after 1st channel commits -> .pending_curation_import.json MUST remain!
             stop_ev = threading.Event()
             with use_socket_free_asyncio():
-                pause_res = backup_server(
+                pause_res = sync_server(
                     backup_id=tgt_bid,
                     backup_path=tgt_path,
                     token="test-bot-token",
@@ -930,7 +930,7 @@ class TestSelectiveImportService(unittest.TestCase):
 
             # Resume -> completes remaining channel and runs finalize_curation_import_post_sync!
             with use_socket_free_asyncio():
-                done_res = backup_server(
+                done_res = sync_server(
                     backup_id=tgt_bid,
                     backup_path=tgt_path,
                     token="test-bot-token",
@@ -1069,7 +1069,7 @@ class TestSelectiveImportService(unittest.TestCase):
             )
 
             with use_socket_free_asyncio():
-                res = backup_server(
+                res = sync_server(
                     backup_id=tgt_bid,
                     backup_path=tgt_path,
                     token="test-bot-token",
@@ -1296,7 +1296,7 @@ class TestSelectiveImportService(unittest.TestCase):
             )
 
             with use_socket_free_asyncio():
-                res = backup_server(
+                res = sync_server(
                     backup_id=tgt_bid,
                     backup_path=tgt_path,
                     token="test-bot-token",
@@ -1354,7 +1354,7 @@ class TestSelectiveImportService(unittest.TestCase):
 
 
 class TestSelectiveImportEndpoints(unittest.TestCase):
-    """Tests POST /api/backups selective import guards, RBAC, rollback, and audit logging."""
+    """Tests POST /api/codices selective import guards, RBAC, rollback, and audit logging."""
 
     GUILD_A = "857848490683269161"
     GUILD_B = "957848490683269999"
@@ -1504,7 +1504,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
                         # 1. import_curation=True without import_characters=True -> 422,
                         #    and path-traversal source_backup_id -> 422
                         r_422 = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {
@@ -1519,7 +1519,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
                         self.assertEqual(r_422.status_code, 422)
 
                         r_trav = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {
@@ -1534,7 +1534,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 2. storageMode="offline" rejected for new Discord backup -> 400
                         r_offline_mode = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={"admin": {"serverId": self.GUILD_A, "backupName": "Off", "storageMode": "offline"}},
                             cookies={"__session": inst_tok},
                             headers=hdr_inst,
@@ -1543,7 +1543,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 3. Non-instance-admin rejected -> 403
                         r_non_admin = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {"source_backup_id": src_ok, "import_characters": True},
@@ -1574,7 +1574,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
                             )
                             try:
                                 r_src_rbac = client.post(
-                                    "/api/backups",
+                                    "/api/codices",
                                     json={
                                         **base_payload,
                                         "import_options": {"source_backup_id": src_ok, "import_characters": True},
@@ -1588,7 +1588,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 5. Missing source -> 404
                         r_404 = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {"source_backup_id": "999999999", "import_characters": True},
@@ -1600,7 +1600,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 6. server_id mismatch -> 400
                         r_mismatch = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {"source_backup_id": src_other_guild, "import_characters": True},
@@ -1612,7 +1612,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 7. Source syncing -> 409
                         r_syncing = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {"source_backup_id": src_syncing, "import_characters": True},
@@ -1624,7 +1624,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 8. Outdated source schema (< 8) -> 400
                         r_outdated = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 **base_payload,
                                 "import_options": {"source_backup_id": src_outdated, "import_characters": True},
@@ -1648,7 +1648,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
                             side_effect=RuntimeError("Simulated import failure"),
                         ):
                             r_fail = client.post(
-                                "/api/backups",
+                                "/api/codices",
                                 json={
                                     **base_payload,
                                     "import_options": {"source_backup_id": src_ok, "import_characters": True},
@@ -1663,7 +1663,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
 
                         # 10. Successful import from OFFLINE source -> pre-sync DB + .pending_curation_import.json + audit log
                         r_ok = client.post(
-                            "/api/backups",
+                            "/api/codices",
                             json={
                                 "admin": {
                                     **base_payload["admin"],
@@ -1694,7 +1694,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
                         info_cfg_json = json.loads((new_dir / "Info" / "backup_config.json").read_text(encoding="utf-8"))
                         self.assertNotIn("import_options", info_cfg_json)
                         self.assertNotIn("import_options", info_cfg_json.get("admin", {}))
-                        mock_bg.assert_called_once_with("backup_server.py", new_bid)
+                        mock_bg.assert_called_once_with("sync_server.py", new_bid)
 
                         with db_session(backup_id=new_bid, backup_path=new_dir.as_posix()) as session:
                             b_persisted = session.query(BackupModel).filter_by(backup_id=new_bid).one()
@@ -1718,7 +1718,7 @@ class TestSelectiveImportEndpoints(unittest.TestCase):
                         with db_session(backup_id=new_bid, backup_path=new_dir.as_posix()) as session:
                             session.query(BackupModel).filter_by(backup_id=new_bid).one().sync_status = "idle"
                         r_cfg = client.put(
-                            f"/api/backups/{new_bid}/config",
+                            f"/api/codices/{new_bid}/config",
                             json={
                                 "admin": {"backupName": "Updated After Import"},
                                 "import_options": {"source_backup_id": src_ok, "import_characters": True},

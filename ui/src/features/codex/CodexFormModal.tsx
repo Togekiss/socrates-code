@@ -3,14 +3,14 @@ import { Archive, Database, HardDrive } from 'lucide-react';
 import { Modal, Button, Badge } from '@/components/ui';
 import type { StorageMode } from '@/types';
 
-export interface BackupStorageModeModalSectionProps {
+export interface CodexStorageModeModalSectionProps {
   currentMode: StorageMode;
   canArchive: boolean;
   isSyncLocked: boolean;
   onOpenArchiveModal: () => void;
 }
 
-export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSectionProps> = ({
+export const CodexStorageModeModalSection: React.FC<CodexStorageModeModalSectionProps> = ({
   currentMode,
   canArchive,
   isSyncLocked,
@@ -88,7 +88,7 @@ export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSecti
   );
 };
 
-interface BackupFormModalProps {
+interface CodexFormModalProps {
   backupId: string;
   admin: Record<string, unknown>;
   isSaving: boolean;
@@ -101,7 +101,7 @@ interface BackupFormModalProps {
   children: React.ReactNode;
 }
 
-export const BackupFormModal: React.FC<BackupFormModalProps> = ({
+export const CodexFormModal: React.FC<CodexFormModalProps> = ({
   backupId,
   admin,
   isSaving,

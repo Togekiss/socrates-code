@@ -6,17 +6,17 @@ import { SessionCard } from '@/features/scenes/SessionCard';
 import { SceneEditModal } from '@/features/scenes/SceneEditModal';
 import { Button, Pagination, PanelSurface, ResponsiveText } from '@/components/ui';
 import { UnlinkedWriterBanner } from '@/components/layout/UnlinkedWriterBanner';
-import { BackupStatusGuard } from '@/components/layout/BackupStatusGuard';
+import { CodexStatusGuard } from '@/components/layout/CodexStatusGuard';
 import { ListPageLayout } from '@/components/layout/ListPageLayout';
-import { useBackupStatusGuard } from '@/hooks/useBackupStatusGuard';
+import { useCodexStatusGuard } from '@/hooks/useCodexStatusGuard';
 import { useArchiveRoster } from '@/hooks/useArchiveRoster';
-import type { BackupInfo, ChatSession, MyWriter } from '@/types';
+import type { CodexInfo, ChatSession, MyWriter } from '@/types';
 import { getRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 interface ChatSessionsTabProps {
   backupId: string;
   backupStatus?: string;
-  backupInfo?: BackupInfo | null;
+  backupInfo?: CodexInfo | null;
   backupError?: string | null;
   backupLoading?: boolean;
   roleLevel?: number;
@@ -62,7 +62,7 @@ export const ChatSessionsTab = ({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
-  const statusGuard = useBackupStatusGuard({
+  const statusGuard = useCodexStatusGuard({
     backupId,
     backupStatus,
     backupInfo,
@@ -209,7 +209,7 @@ export const ChatSessionsTab = ({
   const canCurate = effectiveRoleLevel >= ROLE_LEVELS.curator;
 
   if (!isReady) {
-    return <BackupStatusGuard title="Chat Sessions" guard={statusGuard} />;
+    return <CodexStatusGuard title="Chat Sessions" guard={statusGuard} />;
   }
 
   const filtersActive = Boolean(
@@ -274,7 +274,7 @@ export const ChatSessionsTab = ({
       }
       banners={
         <>
-          <BackupStatusGuard title="Chat Sessions" guard={statusGuard} />
+          <CodexStatusGuard title="Chat Sessions" guard={statusGuard} />
           {byMe && !myWriter && (
             <UnlinkedWriterBanner onNavigateToWriters={onNavigateToWriters} />
           )}

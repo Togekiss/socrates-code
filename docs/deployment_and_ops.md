@@ -71,7 +71,7 @@ All runtime environment variables read by the Python backend and Vite frontend (
   :: Terminal 2 (Frontend on :5173, proxies /api -> localhost:8000)
   cd ui && npm run dev
   ```
-- **Run CLI Pipeline Manually:** `.venv\Scripts\python.exe src/backup_server.py` (supports `--rescan-discord`, `--archive`, `--resume`, `--human-friendly-paths`, `--no-discover-all-threads`) or `.venv\Scripts\python.exe src/index_scenes.py` (`--rescan-json`).
+- **Run CLI Pipeline Manually:** `.venv\Scripts\python.exe src/sync_server.py` (supports `--rescan-discord`, `--archive`, `--resume`, `--human-friendly-paths`, `--no-discover-all-threads`) or `.venv\Scripts\python.exe src/index_scenes.py` (`--rescan-json`).
 
 ---
 

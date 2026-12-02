@@ -1,4 +1,4 @@
-import type { BackupCategory } from '@/types';
+import type { CodexCategory } from '@/types';
 
 export interface CategoryOption {
   id: string;
@@ -22,7 +22,7 @@ export function normalizeCategoryRef(value: string): string {
 
 export function buildKnownCategories(
   serverCategories: CategoryOption[] | null,
-  backupCategories?: BackupCategory[]
+  backupCategories?: CodexCategory[]
 ): CategoryOption[] {
   const map = new Map<string, CategoryOption>();
   for (const cat of serverCategories || []) {
@@ -103,7 +103,7 @@ export function isCategoryRefInList(
 export function resolveCategoryChip(
   catRef: string,
   serverCategories: CategoryOption[] | null,
-  backupCategories: BackupCategory[] | undefined,
+  backupCategories: CodexCategory[] | undefined,
   loadingCategories: boolean,
   categoriesError: string | null
 ): ResolvedCategoryChip {

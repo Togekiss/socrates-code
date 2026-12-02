@@ -75,11 +75,11 @@ class TestMaintenanceAndDeleteEndpoints(unittest.TestCase):
             p = getattr(r, "path", "")
             if p:
                 route_methods.setdefault(p, set()).update(getattr(r, "methods", set()) or set())
-        self.assertIn("DELETE", route_methods.get("/api/backups/{backup_id}/scene-issues/{issue_id}", set()))
-        self.assertIn("DELETE", route_methods.get("/api/backups/{backup_id}/flagged-messages/{message_id}", set()))
-        self.assertIn("POST", route_methods.get("/api/backups/{backup_id}/maintenance/prune-unused-characters", set()))
-        self.assertIn("POST", route_methods.get("/api/backups/{backup_id}/maintenance/clear-unresolved-manual-issues", set()))
-        self.assertIn("POST", route_methods.get("/api/backups/{backup_id}/maintenance/clear-unresolved-manual-flagged", set()))
+        self.assertIn("DELETE", route_methods.get("/api/codices/{backup_id}/scene-issues/{issue_id}", set()))
+        self.assertIn("DELETE", route_methods.get("/api/codices/{backup_id}/flagged-messages/{message_id}", set()))
+        self.assertIn("POST", route_methods.get("/api/codices/{backup_id}/maintenance/prune-unused-characters", set()))
+        self.assertIn("POST", route_methods.get("/api/codices/{backup_id}/maintenance/clear-unresolved-manual-issues", set()))
+        self.assertIn("POST", route_methods.get("/api/codices/{backup_id}/maintenance/clear-unresolved-manual-flagged", set()))
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
@@ -203,45 +203,45 @@ class TestMaintenanceAndDeleteEndpoints(unittest.TestCase):
                         for locked in (SyncStatus.SYNCING.value, SyncStatus.PAUSED.value):
                             with db_session(backup_id=bid, backup_path=b_dir.as_posix()) as session:
                                 session.query(BackupModel).filter_by(backup_id=bid).one().sync_status = locked
-                            self.assertEqual(client.delete(f"/api/backups/{bid}/scene-issues/{iss_man1_pk}", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 409)
-                            self.assertEqual(client.delete(f"/api/backups/{bid}/flagged-messages/900000000000000101", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 409)
-                            self.assertEqual(client.post(f"/api/backups/{bid}/maintenance/prune-unused-characters", cookies={"__session": adm_tok}, headers=hdr_adm).status_code, 409)
-                            self.assertEqual(client.post(f"/api/backups/{bid}/maintenance/clear-unresolved-manual-issues", cookies={"__session": adm_tok}, headers=hdr_adm).status_code, 409)
-                            self.assertEqual(client.post(f"/api/backups/{bid}/maintenance/clear-unresolved-manual-flagged", cookies={"__session": adm_tok}, headers=hdr_adm).status_code, 409)
+                            self.assertEqual(client.delete(f"/api/codices/{bid}/scene-issues/{iss_man1_pk}", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 409)
+                            self.assertEqual(client.delete(f"/api/codices/{bid}/flagged-messages/900000000000000101", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 409)
+                            self.assertEqual(client.post(f"/api/codices/{bid}/maintenance/prune-unused-characters", cookies={"__session": adm_tok}, headers=hdr_adm).status_code, 409)
+                            self.assertEqual(client.post(f"/api/codices/{bid}/maintenance/clear-unresolved-manual-issues", cookies={"__session": adm_tok}, headers=hdr_adm).status_code, 409)
+                            self.assertEqual(client.post(f"/api/codices/{bid}/maintenance/clear-unresolved-manual-flagged", cookies={"__session": adm_tok}, headers=hdr_adm).status_code, 409)
 
                         with db_session(backup_id=bid, backup_path=b_dir.as_posix()) as session:
                             session.query(BackupModel).filter_by(backup_id=bid).one().sync_status = SyncStatus.IDLE.value
 
                         # 2. Single DELETE validation errors (400 auto / 400 resolved / 404 missing)
-                        self.assertEqual(client.delete(f"/api/backups/{bid}/scene-issues/{iss_auto_pk}", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
-                        self.assertEqual(client.delete(f"/api/backups/{bid}/scene-issues/{iss_man_res_pk}", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
-                        self.assertEqual(client.delete(f"/api/backups/{bid}/scene-issues/999999", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 404)
+                        self.assertEqual(client.delete(f"/api/codices/{bid}/scene-issues/{iss_auto_pk}", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
+                        self.assertEqual(client.delete(f"/api/codices/{bid}/scene-issues/{iss_man_res_pk}", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
+                        self.assertEqual(client.delete(f"/api/codices/{bid}/scene-issues/999999", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 404)
 
-                        self.assertEqual(client.delete(f"/api/backups/{bid}/flagged-messages/900000000000000103", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
-                        self.assertEqual(client.delete(f"/api/backups/{bid}/flagged-messages/900000000000000104", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
-                        self.assertEqual(client.delete(f"/api/backups/{bid}/flagged-messages/900000000000000999", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 404)
+                        self.assertEqual(client.delete(f"/api/codices/{bid}/flagged-messages/900000000000000103", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
+                        self.assertEqual(client.delete(f"/api/codices/{bid}/flagged-messages/900000000000000104", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 400)
+                        self.assertEqual(client.delete(f"/api/codices/{bid}/flagged-messages/900000000000000999", cookies={"__session": cur_tok}, headers=hdr_cur).status_code, 404)
 
                         # 3. Single DELETE succeeds (curator)
-                        r_del_iss = client.delete(f"/api/backups/{bid}/scene-issues/{iss_man1_pk}", cookies={"__session": cur_tok}, headers=hdr_cur)
+                        r_del_iss = client.delete(f"/api/codices/{bid}/scene-issues/{iss_man1_pk}", cookies={"__session": cur_tok}, headers=hdr_cur)
                         self.assertEqual(r_del_iss.status_code, 200)
                         self.assertTrue(r_del_iss.json()["deleted"])
 
-                        r_del_fm = client.delete(f"/api/backups/{bid}/flagged-messages/900000000000000101", cookies={"__session": cur_tok}, headers=hdr_cur)
+                        r_del_fm = client.delete(f"/api/codices/{bid}/flagged-messages/900000000000000101", cookies={"__session": cur_tok}, headers=hdr_cur)
                         self.assertEqual(r_del_fm.status_code, 200)
                         self.assertTrue(r_del_fm.json()["deleted"])
 
                         # 4. Bulk maintenance endpoints (admin)
-                        r_prune = client.post(f"/api/backups/{bid}/maintenance/prune-unused-characters", cookies={"__session": adm_tok}, headers=hdr_adm)
+                        r_prune = client.post(f"/api/codices/{bid}/maintenance/prune-unused-characters", cookies={"__session": adm_tok}, headers=hdr_adm)
                         self.assertEqual(r_prune.status_code, 200)
                         self.assertEqual(r_prune.json()["pruned_characters"], 1)
                         self.assertEqual(r_prune.json()["unnested_children"], 1)
                         self.assertEqual(r_prune.json()["preserved_characters"], 2)
 
-                        r_clr_iss = client.post(f"/api/backups/{bid}/maintenance/clear-unresolved-manual-issues", cookies={"__session": adm_tok}, headers=hdr_adm)
+                        r_clr_iss = client.post(f"/api/codices/{bid}/maintenance/clear-unresolved-manual-issues", cookies={"__session": adm_tok}, headers=hdr_adm)
                         self.assertEqual(r_clr_iss.status_code, 200)
                         self.assertEqual(r_clr_iss.json(), {"deleted": 1})
 
-                        r_clr_fm = client.post(f"/api/backups/{bid}/maintenance/clear-unresolved-manual-flagged", cookies={"__session": adm_tok}, headers=hdr_adm)
+                        r_clr_fm = client.post(f"/api/codices/{bid}/maintenance/clear-unresolved-manual-flagged", cookies={"__session": adm_tok}, headers=hdr_adm)
                         self.assertEqual(r_clr_fm.status_code, 200)
                         self.assertEqual(r_clr_fm.json(), {"deleted": 1})
 
@@ -350,24 +350,24 @@ class TestMaintenanceAndDeleteEndpoints(unittest.TestCase):
                                 session.query(BackupModel).filter_by(backup_id=bid).one().sync_status = locked
 
                             curator_calls = [
-                                ("POST", f"/api/backups/{bid}/characters/merge", {"source_id": 1, "target_id": 2}),
-                                ("POST", f"/api/backups/{bid}/characters/nest", {"child_id": 2, "parent_id": 1, "version_type": "npc"}),
-                                ("POST", f"/api/backups/{bid}/characters/1/unnest", None),
-                                ("PUT", f"/api/backups/{bid}/characters/1", {"names": ["CharOne"]}),
-                                ("PUT", f"/api/backups/{bid}/characters/1/assign-writer", {"writer_id": writer_id}),
-                                ("POST", f"/api/backups/{bid}/groups", {"names": ["NewGroup"], "member_ids": [1]}),
-                                ("PUT", f"/api/backups/{bid}/groups/{grp_id}", {"names": ["RenamedGroup"]}),
-                                ("DELETE", f"/api/backups/{bid}/groups/{grp_id}", None),
-                                ("POST", f"/api/backups/{bid}/writers", {"display_name": "NewWriter"}),
-                                ("PUT", f"/api/backups/{bid}/writers/{writer_id}", {"display_name": "RenamedWriter"}),
-                                ("DELETE", f"/api/backups/{bid}/writers/{writer_id}", None),
-                                ("POST", f"/api/backups/{bid}/writers/link-suggestions/accept-all", None),
-                                ("POST", f"/api/backups/{bid}/writers/create-from-discord-users", None),
-                                ("PUT", f"/api/backups/{bid}/scenes/1", {"custom_name": "BlockedScene"}),
-                                ("POST", f"/api/backups/{bid}/scenes/1/merge", {"direction": "next"}),
-                                ("PUT", f"/api/backups/{bid}/events/1", {"name": "BlockedEvent"}),
-                                ("POST", f"/api/backups/{bid}/events/merge", {"event_pks": [1, 2]}),
-                                ("POST", f"/api/backups/{bid}/events/1/split", {"scene_ids": [1]}),
+                                ("POST", f"/api/codices/{bid}/characters/merge", {"source_id": 1, "target_id": 2}),
+                                ("POST", f"/api/codices/{bid}/characters/nest", {"child_id": 2, "parent_id": 1, "version_type": "npc"}),
+                                ("POST", f"/api/codices/{bid}/characters/1/unnest", None),
+                                ("PUT", f"/api/codices/{bid}/characters/1", {"names": ["CharOne"]}),
+                                ("PUT", f"/api/codices/{bid}/characters/1/assign-writer", {"writer_id": writer_id}),
+                                ("POST", f"/api/codices/{bid}/groups", {"names": ["NewGroup"], "member_ids": [1]}),
+                                ("PUT", f"/api/codices/{bid}/groups/{grp_id}", {"names": ["RenamedGroup"]}),
+                                ("DELETE", f"/api/codices/{bid}/groups/{grp_id}", None),
+                                ("POST", f"/api/codices/{bid}/writers", {"display_name": "NewWriter"}),
+                                ("PUT", f"/api/codices/{bid}/writers/{writer_id}", {"display_name": "RenamedWriter"}),
+                                ("DELETE", f"/api/codices/{bid}/writers/{writer_id}", None),
+                                ("POST", f"/api/codices/{bid}/writers/link-suggestions/accept-all", None),
+                                ("POST", f"/api/codices/{bid}/writers/create-from-discord-users", None),
+                                ("PUT", f"/api/codices/{bid}/scenes/1", {"custom_name": "BlockedScene"}),
+                                ("POST", f"/api/codices/{bid}/scenes/1/merge", {"direction": "next"}),
+                                ("PUT", f"/api/codices/{bid}/events/1", {"name": "BlockedEvent"}),
+                                ("POST", f"/api/codices/{bid}/events/merge", {"event_pks": [1, 2]}),
+                                ("POST", f"/api/codices/{bid}/events/1/split", {"scene_ids": [1]}),
                             ]
                             for method, path, payload in curator_calls:
                                 kwargs = {"cookies": {"__session": cur_tok}, "headers": hdr_cur}
@@ -381,8 +381,8 @@ class TestMaintenanceAndDeleteEndpoints(unittest.TestCase):
                                 )
 
                             for admin_path, admin_payload in (
-                                (f"/api/backups/{bid}/upgrade", None),
-                                (f"/api/backups/{bid}/reindex", {"rescan_json": False}),
+                                (f"/api/codices/{bid}/upgrade", None),
+                                (f"/api/codices/{bid}/reindex", {"rescan_json": False}),
                             ):
                                 kwargs = {"cookies": {"__session": adm_tok}, "headers": hdr_adm}
                                 if admin_payload is not None:
@@ -1134,38 +1134,38 @@ class TestMaintenanceRbacAndAudit(unittest.TestCase):
             client.cookies.clear()
             client.cookies.update(session_cookie(uid, guilds=[{"id": self.TEST_GUILD_ID}], jti=jti, csrf=csrf))
             hdr = {"X-CSRF-Token": csrf}
-            self.assertEqual(client.delete(f"/api/backups/{self.TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr).status_code, 403)
-            self.assertEqual(client.delete(f"/api/backups/{self.TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr).status_code, 403)
-            self.assertEqual(client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr).status_code, 403)
-            self.assertEqual(client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr).status_code, 403)
-            self.assertEqual(client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr).status_code, 403)
+            self.assertEqual(client.delete(f"/api/codices/{self.TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr).status_code, 403)
+            self.assertEqual(client.delete(f"/api/codices/{self.TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr).status_code, 403)
+            self.assertEqual(client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr).status_code, 403)
+            self.assertEqual(client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr).status_code, 403)
+            self.assertEqual(client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr).status_code, 403)
 
         # 2. Curator allowed (200) on single DELETEs, rejected (403) on /maintenance/* endpoints
         client.cookies.clear()
         client.cookies.update(session_cookie(self.UID_CURATOR, guilds=[{"id": self.TEST_GUILD_ID}], jti="j-c6", csrf="c-c6"))
         hdr_cur = {"X-CSRF-Token": "c-c6"}
-        self.assertEqual(client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_cur).status_code, 403)
-        self.assertEqual(client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_cur).status_code, 403)
-        self.assertEqual(client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_cur).status_code, 403)
+        self.assertEqual(client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_cur).status_code, 403)
+        self.assertEqual(client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_cur).status_code, 403)
+        self.assertEqual(client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_cur).status_code, 403)
 
-        r_cur_iss = client.delete(f"/api/backups/{self.TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr_cur)
+        r_cur_iss = client.delete(f"/api/codices/{self.TEST_BACKUP_ID}/scene-issues/{iss1_pk}", headers=hdr_cur)
         self.assertEqual(r_cur_iss.status_code, 200)
-        r_cur_fm = client.delete(f"/api/backups/{self.TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr_cur)
+        r_cur_fm = client.delete(f"/api/codices/{self.TEST_BACKUP_ID}/flagged-messages/880000000000077001", headers=hdr_cur)
         self.assertEqual(r_cur_fm.status_code, 200)
 
         # 3. ServerAdmin allowed (200) on /maintenance/* and single DELETEs
         client.cookies.clear()
         client.cookies.update(session_cookie(self.UID_ADMIN, guilds=[{"id": self.TEST_GUILD_ID}], jti="j-a6", csrf="c-a6"))
         hdr_adm = {"X-CSRF-Token": "c-a6"}
-        r_clr_iss = client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_adm)
+        r_clr_iss = client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-issues", headers=hdr_adm)
         self.assertEqual(r_clr_iss.status_code, 200)
         self.assertEqual(r_clr_iss.json(), {"deleted": 1})
 
-        r_clr_fm = client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_adm)
+        r_clr_fm = client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/clear-unresolved-manual-flagged", headers=hdr_adm)
         self.assertEqual(r_clr_fm.status_code, 200)
         self.assertEqual(r_clr_fm.json(), {"deleted": 1})
 
-        r_prune = client.post(f"/api/backups/{self.TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_adm)
+        r_prune = client.post(f"/api/codices/{self.TEST_BACKUP_ID}/maintenance/prune-unused-characters", headers=hdr_adm)
         self.assertEqual(r_prune.status_code, 200)
         self.assertEqual(r_prune.json()["pruned_characters"], 1)
 

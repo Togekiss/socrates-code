@@ -5,8 +5,8 @@ Welcome to the **Socrates** canonical documentation. Each document below is the 
 > [!NOTE]
 > **Terminology Convention (`Codex` vs. `backup`):**
 > - **UI & Product Concept:** A Socrates workspace is called a **Codex** (plural: **Codices**; route `/codices/new`).
-> - **Code, API & Storage:** Backend Python modules, SQLite schemas, disk folders (`Backups/`), and REST endpoints (`/api/backups/...`) use **`backup`** (`BackupContext`, `backup.sqlite`, `useBackupStatusGuard`), mirroring Discord's own UI (**Server**) vs. API (**`guild`**) convention.
-> - **Verb vs. Noun:** [`src/backup_server.py`](../src/backup_server.py) uses `backup` as a **verb** (*to back up a Discord server*), whereas **Backupless** mode omits raw Discord message backups on disk.
+> - **UI, API & Frontend Modules:** The UI, REST endpoints (`/api/codices/...`), and frontend feature/guard modules (`ui/src/features/codex/`, `useCodexStatusGuard`) use **`Codex`** / **`codices`**.
+> - **Backend Domain & Storage:** Backend Python domain models, SQLite schemas, and disk folders (`Backups/`) use **`backup`** (`BackupContext`, `backup.sqlite`), mirroring Discord's own UI (**Server**) vs. API (**`guild`**) convention; [`src/sync_server.py`](../src/sync_server.py) handles syncing, whereas **Backupless** mode omits raw Discord message backups on disk.
 
 ---
 
@@ -14,7 +14,7 @@ Welcome to the **Socrates** canonical documentation. Each document below is the 
 
 ```mermaid
 flowchart LR
-    Discord[("Discord REST API v10")] -->|DiscordExtractor| Sync["Resumable Sync<br/>(src/backup_server.py)"]
+    Discord[("Discord REST API v10")] -->|DiscordExtractor| Sync["Resumable Sync<br/>(src/sync_server.py)"]
     Sync -->|IDs & 14-bit Flags| SDB[("skeletons.sqlite<br/>(WITHOUT ROWID)")]
     Sync -.->|full & offline modes| Data["Raw Channel JSONs<br/>(Data/<id>.json)"]
     SDB --> Overlay["In-Memory Override Overlay<br/>(fix_bad_messages.py)"]
@@ -38,7 +38,7 @@ Socrates is a Discord roleplay chatlog extraction, archival, and scene-indexing 
 | **Database schemas, WAL, `/tmp` cache, upgrades** | [**Database Architecture**](database.md) | 17-table `backup.sqlite` (v8) + `skeletons.sqlite` (`WITHOUT ROWID`), ERD, PRAGMAs, `/tmp` RAM cache & GCS sync, `upgrade.py`, DB pitfalls. |
 | **Sync, storage modes, scenes/sessions/events, import** | [**Pipeline & Indexing**](pipeline_and_indexing.md) | `backupless`/`full`/`offline` modes, `DiscordExtractor`, 24h lookback, archiving, segmentation rules & thresholds, link heuristics, pipeline pitfalls. |
 | **Python services, FastAPI endpoints, logging** | [**Backend & API**](backend.md) | `src/` layer boundaries, module responsibilities by domain, REST endpoint groups, `t.log` & exception rules, backend pitfalls. |
-| **React components, CSS, state, modals** | [**Frontend Architecture**](frontend.md) | `ui/src/` layout, `api.ts` CSRF/GET dedup, `App.tsx` polling, `useBackupStatusGuard`, portal/CSS/virtualizer rules, UI pitfalls. |
+| **React components, CSS, state, modals** | [**Frontend Architecture**](frontend.md) | `ui/src/` layout, `api.ts` CSRF/GET dedup, `App.tsx` polling, `useCodexStatusGuard`, portal/CSS/virtualizer rules, UI pitfalls. |
 | **Auth, RBAC, audit logs, hardening** | [**Security Architecture**](security.md) | Startup `JWT_SECRET` guards, OAuth2 PKCE + `__session`, `dev-login`, 5-tier RBAC, `audit.sqlite` / `global_audit.sqlite`, CSRF/CSP/hardening. |
 | **Running or writing tests** | [**Testing & Validation**](testing.md) | Backend `unittest` & frontend build/lint commands, `Elysium-sql-tests` reset/seed workflow, Windows/prod isolation, `MockTransport`. |
 | **Env vars, Bot setup, Cloud Run, Firebase, mirroring** | [**Deployment & Operations**](deployment_and_ops.md) | Full env variable reference, Discord Bot intents, local dev startup, Cloud Run + GCS FUSE + Firebase Hosting, `socrates` → `socrates-code` mirror. |

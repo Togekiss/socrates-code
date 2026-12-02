@@ -15,18 +15,18 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
   - `types.ts`: Strict TypeScript domain interfaces matching backend payloads (no unchecked `any`) and shared navigation types (`TabType`).
   - `index.css` & `styles/`: Design-system CSS split into `tokens.css` (dark/light semantic variables, spacing, radius, z-index), `base.css` (reset, typography, scrollbars, animations), and `components.css` (surfaces, buttons, chips, segmented controls, modals).
 - **Shared Hooks (`ui/src/hooks/`):**
-  - `useBackupStatusGuard.ts`: Computes Codex readiness, schema status, `canRead`, and `canMutate` across archive/curation tabs.
+  - `useCodexStatusGuard.ts`: Computes Codex readiness, schema status, `canRead`, and `canMutate` across archive/curation tabs.
   - `useArchiveRoster.ts`: Shared cached character/writer roster loader for edit/curation modals.
 - **Shared Utilities (`ui/src/utils/`):**
   - `rbac.ts`: `ROLE_LEVELS`, `hasMinRole`, `getEffectiveRole`, `getEffectiveRoleLevel`, `formatRoleLabel`, plus XSS-safe `safeDiscordUrl()` and `safeDiscordAvatarUrl()`.
   - `categories.ts`, `characters.ts`, `formatters.ts` (`calcCompletionPct` flooring % and capping at `99%` until `done >= total`), `responsiveText.ts`, `index.ts`.
 - **Shared Components (`ui/src/components/`):** Cross-feature building blocks only:
   - `ui/`: Stateless reusable primitives (`Button`, `Badge`/`FilterChip`, `Card`, portal `Modal`, `SegmentedControl`, `CollapsibleFilterBar`, `ChipInput`, `CharacterPicker`, `WriterPicker`, `DualRangeSlider`, `LogConsole`, `Pagination`, `ResponsiveText`).
-  - `layout/`: Shell, guards & page framing (`AppShell`, `Sidebar` with RBAC-gated navigation groups, `BackupStatusGuard`, `ListPageLayout`, `pageGuides`, `UnlinkedWriterBanner`, `ErrorBoundary`, `AccessDeniedState`).
+  - `layout/`: Shell, guards & page framing (`AppShell`, `Sidebar` with RBAC-gated navigation groups, `CodexStatusGuard`, `ListPageLayout`, `pageGuides`, `UnlinkedWriterBanner`, `ErrorBoundary`, `AccessDeniedState`).
   - `shared/`: Domain-agnostic widgets shared across unrelated features (`AuditLogViewer`).
 - **Feature Modules (`ui/src/features/`):** Domain-grouped folders co-locating each tab view with its own cards, filters, and portal modals:
   - `landing/`: `StatusTab`, `AuthCallback`, `AiDisclosure`.
-  - `backup/`: `RunTab`, `NewBackupTab`, `BackupForm`, `BackupFormModal`, `ArchiveBackupModal`, `BackupCategorySelector`.
+  - `codex/`: `RunTab`, `NewCodexTab`, `CodexForm`, `CodexFormModal`, `ArchiveCodexModal`, `CodexCategorySelector`.
   - `writers/`, `characters/`, `scenes/`, `scene-issues/`, `flagged-messages/`, `users/`, `admin/`: Tab views (`*Tab`), virtualized roster (`VirtualScrollList` in `characters/`), domain cards, filters, and portal modals (`CharacterEditModal`, `GroupEditModal`, `AssignWriterModal`, `SceneEditModal`, `EventEditModal`, `ResolveIssueModal`, `PromoteMessageModal`, `ManualSplitModal`, `AddFlaggedMessageModal`, `RbacBucketCard`, etc.).
 
 ---
@@ -46,14 +46,14 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 ## 3. Sync Polling, Non-Blocking Reads & Key View Contracts
 
 - **Single Global Status Poller (`App.tsx`):** `App.tsx` guards concurrent Codex loads with `activeBackupIdRef`, runs a single in-flight-guarded `3.0s` `pollBackupStatus()` timer while `sync_status === 'syncing'` or upgrading, attaches `window.beforeunload` protection, refreshes curation summary counts on completion, and accepts optimistic updates from `RunTab`.
-- **Non-Blocking Browsing (`useBackupStatusGuard.ts`):**
-  - `canRead`: Allows browsing already-committed channels, scenes, sessions, events, and characters while `sync_status` is `'syncing'` or `'paused'` (showing a non-blocking banner via `<BackupStatusGuard>`).
+- **Non-Blocking Browsing (`useCodexStatusGuard.ts`):**
+  - `canRead`: Allows browsing already-committed channels, scenes, sessions, events, and characters while `sync_status` is `'syncing'` or `'paused'` (showing a non-blocking banner via `<CodexStatusGuard>`).
   - `canMutate`: Disables write actions (curation edits, config saves, splits/merges) whenever `sync_status` is `'syncing'` **or** `'paused'` (matching server-side `check_not_syncing()`).
-- **Logs (`RunTab.tsx`):** Tails the latest 50 lines via `GET /api/backups/{id}/logs?lines=50` on the global poll tick rather than holding SSE connections open. Also surfaces `server_admin+` maintenance actions (`prune-unused-characters`, bulk unresolved manual deletes) and one-way `ArchiveBackupModal`.
+- **Logs (`RunTab.tsx`):** Tails the latest 50 lines via `GET /api/codices/{id}/logs?lines=50` on the global poll tick rather than holding SSE connections open. Also surfaces `server_admin+` maintenance actions (`prune-unused-characters`, bulk unresolved manual deletes) and one-way `ArchiveCodexModal`.
 - **Key Component Contracts:**
   - **Cards (`SceneCard`, `SessionCard`, `EventCard`):** Render canonical `scene.id`, persisted `message_count`, `scene.type === 'thread'` badges, and `"Deleted on Discord"` indicators from `is_deleted` / `start_message_deleted` / `end_message_deleted`. `EventCard` renders movement hop chains and 1-per-row channel labels (`Custom Name (#event-1)`).
   - **Unified Characters Roster (`CharactersTab`):** Displays both standalone `CharacterCard` items and expandable `GroupCard` accordions in a single virtualized list.
-  - **Curation Summary Badges (`Sidebar`, `StatusTab`):** Driven by a single `GET /api/backups/{id}/curation/summary` call rather than fanning out per-tab counts.
+  - **Curation Summary Badges (`Sidebar`, `StatusTab`):** Driven by a single `GET /api/codices/{id}/curation/summary` call rather than fanning out per-tab counts.
 
 ---
 

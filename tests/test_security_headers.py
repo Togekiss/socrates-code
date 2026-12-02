@@ -47,7 +47,7 @@ class TestApiSecurityHeaders(unittest.TestCase):
             self.assertEqual(health_res.status_code, 200)
             self._assert_api_headers(health_res)
 
-            unauth_res = client.get("/api/backups")
+            unauth_res = client.get("/api/codices")
             self.assertEqual(unauth_res.status_code, 401)
             self._assert_api_headers(unauth_res)
 
@@ -71,7 +71,7 @@ class TestApiSecurityHeaders(unittest.TestCase):
         ):
             client = make_test_client(server.app)
             client.cookies.set("__session", tok)
-            res = client.get("/api/backups")
+            res = client.get("/api/codices")
             self.assertEqual(res.status_code, 200)
             self._assert_api_headers(res)
 

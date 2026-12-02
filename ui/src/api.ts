@@ -7,12 +7,12 @@
 
 import type {
   AdminTestActionResponse,
-  ArchiveBackupOptions,
-  ArchiveBackupResponse,
+  ArchiveCodexOptions,
+  ArchiveCodexResponse,
   AuditLogsResponse,
   AuthResponse,
-  BackupConfig,
-  BackupInfo,
+  CodexConfig,
+  CodexInfo,
   Character,
   CharacterGroup,
   ClearManualCurationResponse,
@@ -187,44 +187,44 @@ export const api = {
   clearGlobalLogs: (): Promise<{ status: string }> =>
     fetchWithAuth(`${API_BASE}/logs/global`, { method: 'DELETE' }).then(res => res.json()),
 
-  // --- Backups Management ---
-  getBackups: (): Promise<BackupInfo[]> =>
-    fetchWithAuth(`${API_BASE}/backups`).then(res => res.json()),
+  // --- Codices Management ---
+  getBackups: (): Promise<CodexInfo[]> =>
+    fetchWithAuth(`${API_BASE}/codices`).then(res => res.json()),
 
   getAllBackupPaths: (): Promise<string[]> =>
-    fetchWithAuth(`${API_BASE}/backups-paths`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices-paths`).then(res => res.json()),
 
   createNewBackup: (
-    config: BackupConfig,
+    config: CodexConfig,
     importOptions?: ImportOptions
   ): Promise<{ status: string; backup_id?: string; path?: string; import_summary?: Record<string, number> }> => {
-    const payload: BackupConfig = importOptions
+    const payload: CodexConfig = importOptions
       ? { ...config, import_options: importOptions }
       : config;
-    return fetchWithAuth(`${API_BASE}/backups`, {
+    return fetchWithAuth(`${API_BASE}/codices`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }).then(res => res.json());
   },
 
-  getBackupInfo: (backupId: string): Promise<BackupInfo> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}`).then(res => res.json()),
+  getBackupInfo: (backupId: string): Promise<CodexInfo> =>
+    fetchWithAuth(`${API_BASE}/codices/${backupId}`).then(res => res.json()),
 
   getBackupLogs: (backupId: string, lines: number = 10): Promise<{ lines: string[] }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/logs?lines=${lines}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/logs?lines=${lines}`).then(res => res.json()),
 
   getBackupRawLogs: (backupId: string): Promise<string> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/logs/raw`).then(res => res.text()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/logs/raw`).then(res => res.text()),
 
   clearBackupLogs: (backupId: string): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/logs`, { method: 'DELETE' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/logs`, { method: 'DELETE' }).then(res => res.json()),
 
-  getBackupConfig: (backupId: string): Promise<BackupConfig> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/config`).then(res => res.json()),
+  getBackupConfig: (backupId: string): Promise<CodexConfig> =>
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/config`).then(res => res.json()),
 
-  updateBackupConfig: (backupId: string, config: Partial<BackupConfig>): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/config`, {
+  updateBackupConfig: (backupId: string, config: Partial<CodexConfig>): Promise<{ status: string }> =>
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/config`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -232,9 +232,9 @@ export const api = {
 
   syncBackup: (
     backupId: string,
-    data: { mode: 'incremental' | 'resume' | 'rescan_discord' | 'rescan_local_json'; config?: Partial<BackupConfig> }
+    data: { mode: 'incremental' | 'resume' | 'rescan_discord' | 'rescan_local_json'; config?: Partial<CodexConfig> }
   ): Promise<{ status: string; mode: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/sync`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -244,100 +244,100 @@ export const api = {
     backupId: string,
     data: { rescan_json?: boolean } = {}
   ): Promise<{ status: string; rescan_json: boolean }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/reindex`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/reindex`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   cancelRun: (backupId: string): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/cancel`, { method: 'POST' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/cancel`, { method: 'POST' }).then(res => res.json()),
 
   archiveBackup: (
     backupId: string,
-    opts: ArchiveBackupOptions = {}
-  ): Promise<ArchiveBackupResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/archive`, {
+    opts: ArchiveCodexOptions = {}
+  ): Promise<ArchiveCodexResponse> =>
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/archive`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(opts),
     }).then(res => res.json()),
 
   upgradeBackup: (backupId: string): Promise<{ status: string; message?: string; report?: Record<string, unknown> }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/upgrade`, { method: 'POST' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/upgrade`, { method: 'POST' }).then(res => res.json()),
 
   // --- Curation Summary ---
   getCurationSummary: (backupId: string): Promise<CurationSummary> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/curation/summary`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/curation/summary`).then(res => res.json()),
 
   // --- Characters & Character Groups ---
   getCharacters: (backupId: string, byMe: boolean = false): Promise<Character[]> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/characters?by_me=${byMe}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/characters?by_me=${byMe}`).then(res => res.json()),
 
   mergeCharacters: (backupId: string, sourceId: number, targetId: number): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/characters/merge`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/characters/merge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
     }).then(res => res.json()),
 
   nestCharacter: (backupId: string, childId: number, parentId: number, versionType: string = 'npc'): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/characters/nest`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/characters/nest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ child_id: childId, parent_id: parentId, version_type: versionType }),
     }).then(res => res.json()),
 
   unnestCharacter: (backupId: string, charId: number): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/characters/${charId}/unnest`, { method: 'POST' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/characters/${charId}/unnest`, { method: 'POST' }).then(res => res.json()),
 
   updateCharacter: (
     backupId: string,
     charId: number,
     data: { tags?: string[]; names?: string[]; writer?: string[]; writer_id?: number | null }
   ): Promise<{ status: string; character: Character }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/characters/${charId}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/characters/${charId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   getGroups: (backupId: string): Promise<CharacterGroup[]> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/groups`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/groups`).then(res => res.json()),
 
   createGroup: (
     backupId: string,
     data: { names: string[]; member_ids: number[] }
   ): Promise<{ id: number; names: string[]; members: number[] }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/groups`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/groups`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   updateGroup: (backupId: string, groupId: number, data: { names?: string[]; member_ids?: number[] }): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/groups/${groupId}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/groups/${groupId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   deleteGroup: (backupId: string, groupId: number): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/groups/${groupId}`, { method: 'DELETE' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/groups/${groupId}`, { method: 'DELETE' }).then(res => res.json()),
 
   // --- Scenes, Chat Sessions & Events ---
   getScenes: (backupId: string, queryParams: URLSearchParams = new URLSearchParams()): Promise<ScenesResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scenes?${queryParams.toString()}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scenes?${queryParams.toString()}`).then(res => res.json()),
 
   getSessions: (backupId: string, queryParams: URLSearchParams = new URLSearchParams()): Promise<SessionsResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/sessions?${queryParams.toString()}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/sessions?${queryParams.toString()}`).then(res => res.json()),
 
   updateSceneMetadata: (
     backupId: string,
     sceneId: string | number,
     data: { custom_name?: string | null; name?: string | null }
   ): Promise<{ status: string; id?: string; pk: number; scene_pk: number; custom_name?: string | null }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scenes/${sceneId}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scenes/${sceneId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -347,7 +347,7 @@ export const api = {
     backupId: string,
     sceneId: string | number
   ): Promise<SceneMergeNeighborsResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scenes/${sceneId}/merge-neighbors`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scenes/${sceneId}/merge-neighbors`).then(res => res.json()),
 
   mergeScene: (
     backupId: string,
@@ -356,21 +356,21 @@ export const api = {
     force: boolean = false,
     note?: string | null
   ): Promise<MergeSceneResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scenes/${sceneId}/merge`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scenes/${sceneId}/merge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ direction, force, note }),
     }).then(res => res.json()),
 
   getEvents: (backupId: string, queryParams: URLSearchParams = new URLSearchParams()): Promise<EventsResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/events?${queryParams.toString()}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/events?${queryParams.toString()}`).then(res => res.json()),
 
   updateEventMetadata: (
     backupId: string,
     eventPk: number,
     data: { name?: string | null; channel_names?: Record<string | number, string | null> }
   ): Promise<{ status: string; event: EventRecord }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/events/${eventPk}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/events/${eventPk}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -382,7 +382,7 @@ export const api = {
     sourceEventPk: number,
     name?: string | null
   ): Promise<{ status: string; event: EventRecord }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/events/merge`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/events/merge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -399,7 +399,7 @@ export const api = {
     scenePks: number[],
     newEventName?: string | null
   ): Promise<{ status: string; original_event: EventRecord; new_event: EventRecord }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/events/${eventPk}/split`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/events/${eventPk}/split`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -411,54 +411,54 @@ export const api = {
 
   // --- Writers & User Linking ---
   getWritersDetailed: (backupId: string): Promise<WriterDetailed[]> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers/detailed`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers/detailed`).then(res => res.json()),
 
   createWriter: (backupId: string, data: { display_name: string; aliases?: string[]; discord_user_id?: string }): Promise<WriterDetailed> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   updateWriter: (backupId: string, writerId: number, data: { display_name?: string; aliases?: string[]; discord_user_id?: string | null }): Promise<WriterDetailed> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers/${writerId}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers/${writerId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   deleteWriter: (backupId: string, writerId: number): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers/${writerId}`, { method: 'DELETE' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers/${writerId}`, { method: 'DELETE' }).then(res => res.json()),
 
   getWriterLinkSuggestions: (backupId: string): Promise<WriterLinkSuggestion[]> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers/link-suggestions`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers/link-suggestions`).then(res => res.json()),
 
   acceptAllWriterLinkSuggestions: (backupId: string): Promise<AcceptAllWriterSuggestionsResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers/link-suggestions/accept-all`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers/link-suggestions/accept-all`, {
       method: 'POST',
     }).then(res => res.json()),
 
   createWritersFromDiscordUsers: (backupId: string): Promise<CreateWritersFromDiscordUsersResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/writers/create-from-discord-users`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/writers/create-from-discord-users`, {
       method: 'POST',
     }).then(res => res.json()),
 
   getSeenDiscordUsers: (backupId: string): Promise<SeenDiscordUser[]> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/seen-discord-users`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/seen-discord-users`).then(res => res.json()),
 
   assignCharacterWriter: (backupId: string, charId: number, writerId: number): Promise<{ status: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/characters/${charId}/assign-writer`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/characters/${charId}/assign-writer`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ writer_id: writerId }),
     }).then(res => res.json()),
 
   getMyWriter: (backupId: string): Promise<MyWriter | null> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/me/writer`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/me/writer`).then(res => res.json()),
 
   // --- Scene Issues Review Queue ---
   getSceneIssues: (backupId: string, params: URLSearchParams = new URLSearchParams()): Promise<SceneIssuesResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues?${params.toString()}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scene-issues?${params.toString()}`).then(res => res.json()),
 
   resolveSceneIssue: (
     backupId: string,
@@ -477,33 +477,33 @@ export const api = {
     merged_scene_pk?: number;
     next_scene_pk?: number;
   }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues/${issueId}/resolve`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scene-issues/${issueId}/resolve`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ resolution, note }),
     }).then(res => res.json()),
 
   reopenSceneIssue: (backupId: string, issueId: number): Promise<{ status: string; issue_id: number; reopened: boolean }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues/${issueId}/reopen`, { method: 'PUT' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scene-issues/${issueId}/reopen`, { method: 'PUT' }).then(res => res.json()),
 
   createManualSceneSplit: (backupId: string, data: { discord_link: string; note?: string }): Promise<ManualSplitResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues/manual-split`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scene-issues/manual-split`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   deleteManualSceneIssue: (backupId: string, issueId: number): Promise<DeleteManualSceneIssueResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/scene-issues/${issueId}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/scene-issues/${issueId}`, {
       method: 'DELETE',
     }).then(res => res.json()),
 
   // --- Flagged Messages & Overrides ---
   getFlaggedMessages: (backupId: string, params: URLSearchParams = new URLSearchParams()): Promise<FlaggedMessagesResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages?${params.toString()}`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/flagged-messages?${params.toString()}`).then(res => res.json()),
 
   addManualFlaggedMessage: (backupId: string, data: { discord_link: string; note?: string }): Promise<FlaggedMessage> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages/manual`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/flagged-messages/manual`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -513,40 +513,40 @@ export const api = {
     backupId: string,
     messageId: string | number
   ): Promise<FullContentResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages/${messageId}/full-content`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/flagged-messages/${messageId}/full-content`).then(res => res.json()),
 
   resolveFlaggedMessage: (
     backupId: string,
     messageId: string,
     data: { resolution: FlaggedResolution; note?: string; override_content?: string | null; override_author?: DiscordAuthor }
   ): Promise<{ status: string; message_id: string; resolution: string; resolved_at: string }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages/${messageId}/resolve`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/flagged-messages/${messageId}/resolve`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }).then(res => res.json()),
 
   reopenFlaggedMessage: (backupId: string, messageId: string): Promise<{ status: string; message_id: string; reopened: boolean }> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages/${messageId}/reopen`, { method: 'PUT' }).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/flagged-messages/${messageId}/reopen`, { method: 'PUT' }).then(res => res.json()),
 
   deleteManualFlaggedMessage: (backupId: string, messageId: string | number): Promise<DeleteManualFlaggedMessageResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/flagged-messages/${messageId}`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/flagged-messages/${messageId}`, {
       method: 'DELETE',
     }).then(res => res.json()),
 
   // --- Backup & Curation Maintenance ---
   pruneUnusedCharacters: (backupId: string): Promise<PruneUnusedCharactersResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/maintenance/prune-unused-characters`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/maintenance/prune-unused-characters`, {
       method: 'POST',
     }).then(res => res.json()),
 
   clearUnresolvedManualIssues: (backupId: string): Promise<ClearManualCurationResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/maintenance/clear-unresolved-manual-issues`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/maintenance/clear-unresolved-manual-issues`, {
       method: 'POST',
     }).then(res => res.json()),
 
   clearUnresolvedManualFlagged: (backupId: string): Promise<ClearManualCurationResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/maintenance/clear-unresolved-manual-flagged`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/maintenance/clear-unresolved-manual-flagged`, {
       method: 'POST',
     }).then(res => res.json()),
 
@@ -568,13 +568,13 @@ export const api = {
 
   // --- Backup RBAC & Users Endpoints ---
   getBackupDiscordRoles: (backupId: string): Promise<DiscordRolesResponse> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/discord-roles`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/discord-roles`).then(res => res.json()),
 
   getBackupRbac: (backupId: string): Promise<RbacConfig> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/rbac`).then(res => res.json()),
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/rbac`).then(res => res.json()),
 
   updateBackupRbac: (backupId: string, rbac: RbacConfig): Promise<RbacConfig> =>
-    fetchWithAuth(`${API_BASE}/backups/${backupId}/rbac`, {
+    fetchWithAuth(`${API_BASE}/codices/${backupId}/rbac`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rbac),
@@ -584,7 +584,7 @@ export const api = {
 
   getBackupAuditLogs: (backupId: string, params: URLSearchParams = new URLSearchParams()): Promise<AuditLogsResponse> => {
     const query = params.toString();
-    return fetchWithAuth(`${API_BASE}/backups/${backupId}/audit-logs${query ? `?${query}` : ''}`).then(res => res.json());
+    return fetchWithAuth(`${API_BASE}/codices/${backupId}/audit-logs${query ? `?${query}` : ''}`).then(res => res.json());
   },
 
   getGlobalAuditLogs: (params: URLSearchParams = new URLSearchParams()): Promise<AuditLogsResponse> => {

@@ -131,12 +131,12 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         bg = MagicMock()
         backup_path = t.get_backup_path("1791895360")
 
-        # 1. Incremental sync sets sync_status == 'syncing' and schedules backup_server.py
+        # 1. Incremental sync sets sync_status == 'syncing' and schedules sync_server.py
         res = sync_backup("1791895360", SyncBackupRequest(mode="incremental"), bg)
         self.assertEqual(res, {"status": "started", "mode": "incremental"})
         bg.add_task.assert_called_once()
         task_args = bg.add_task.call_args.args
-        self.assertEqual(task_args[1], "backup_server.py")
+        self.assertEqual(task_args[1], "sync_server.py")
         self.assertEqual(task_args[2], "1791895360")
         self.assertEqual(task_args[4], [])
 
@@ -226,10 +226,10 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         # 6. Legacy /rerun/{action} route is removed
         import server as server_mod
         route_paths = {getattr(r, "path", "") for r in server_mod.app.routes}
-        self.assertNotIn("/api/backups/{backup_id}/rerun/{action}", route_paths)
-        self.assertIn("/api/backups/{backup_id}/sync", route_paths)
-        self.assertIn("/api/backups/{backup_id}/reindex", route_paths)
-        self.assertIn("/api/backups/{backup_id}/flagged-messages/{message_id}/full-content", route_paths)
+        self.assertNotIn("/api/codices/{backup_id}/rerun/{action}", route_paths)
+        self.assertIn("/api/codices/{backup_id}/sync", route_paths)
+        self.assertIn("/api/codices/{backup_id}/reindex", route_paths)
+        self.assertIn("/api/codices/{backup_id}/flagged-messages/{message_id}/full-content", route_paths)
 
     def test_run_script_in_background_failure_marks_step_failed(self):
         from unittest.mock import patch, MagicMock
@@ -294,7 +294,7 @@ class TestBackupInfoEndpoint(unittest.TestCase):
     def test_prelocked_sync_and_reindex_subprocesses_do_not_self_block(self):
         """
         Regression test: POST /reindex and POST /sync pre-set BackupModel.sync_status='syncing'
-        in SQLite before spawning index_scenes.py / backup_server.py subprocesses.
+        in SQLite before spawning index_scenes.py / sync_server.py subprocesses.
         Subprocesses must NOT raise DataNotReadyError or false-positive AlreadyRunningError.
         """
         import httpx
@@ -302,7 +302,7 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         from db.models import SceneModel, SceneKind, EventModel
         from db.serializers import clear_runtime_step_overrides
         from index_scenes import index_scenes
-        from backup_server import backup_server, _acquire_sync_lock, _release_sync_lock
+        from sync_server import sync_server, _acquire_sync_lock, _release_sync_lock
         from models.backup_context import BackupContext
         from tests.test_env import use_socket_free_asyncio
 
@@ -361,7 +361,7 @@ class TestBackupInfoEndpoint(unittest.TestCase):
             clear_runtime_step_overrides("1791895360")
             with use_socket_free_asyncio():
                 with BackupContext.activate(backup_id="1791895360"):
-                    sync_res = backup_server(
+                    sync_res = sync_server(
                         backup_id="1791895360",
                         backup_path=backup_path,
                         token="test-bot-token",
@@ -1021,7 +1021,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                 rel_path = res["path"]
                 self.assertTrue(created_id)
                 self.assertTrue(rel_path.startswith("Backups/"))
-                mock_bg_run.assert_called_once_with("backup_server.py", created_id)
+                mock_bg_run.assert_called_once_with("sync_server.py", created_id)
 
                 # Verify res/config.json was NOT touched
                 if global_cfg_before is not None:
@@ -1136,7 +1136,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
                         # Seed initial chatroom category by Snowflake ID
                         r_seed = client.put(
-                            f"/api/backups/{bid}/config",
+                            f"/api/codices/{bid}/config",
                             json={"admin": {"chatroomCategories": ["1106268351220678767"], "eventCategories": []}},
                             headers=hdrs,
                         )
@@ -1144,7 +1144,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
                         # 1. Partial PUT with leading-space prefixed category name aliasing existing DB chatroom ID -> 400
                         r_partial = client.put(
-                            f"/api/backups/{bid}/config",
+                            f"/api/codices/{bid}/config",
                             json={"admin": {"eventCategories": ["  7# Group Chats "]}},
                             headers=hdrs,
                         )
@@ -1153,7 +1153,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
                         # 2. Single PUT with ID-vs-name aliasing across chatroomCategories and eventCategories -> 400
                         r_alias = client.put(
-                            f"/api/backups/{bid}/config",
+                            f"/api/codices/{bid}/config",
                             json={
                                 "admin": {
                                     "chatroomCategories": ["1106268351220678767"],
@@ -1166,7 +1166,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
                         # 3. Single PUT with leading-whitespace prefixed duplicate across both fields -> 422
                         r_prefix = client.put(
-                            f"/api/backups/{bid}/config",
+                            f"/api/codices/{bid}/config",
                             json={
                                 "admin": {
                                     "chatroomCategories": ["  7# Group Chats "],
@@ -1321,7 +1321,7 @@ class TestErrorHandlingHTTP(unittest.TestCase):
         return req
 
     def test_exception_handlers_return_explicit_json_codes(self):
-        req = self._mock_request("/api/backups/1791895360/scenes")
+        req = self._mock_request("/api/codices/1791895360/scenes")
 
         resp_404 = self._run_handler(
             db_connection_exception_handler(req, exc.DatabaseConnectionError("No SQLite DB found"))
@@ -1667,7 +1667,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                     with make_test_client(server_mod.app) as client:
                         # 1. Curator cannot archive (403)
                         r_cur = client.post(
-                            f"/api/backups/{bid_full}/archive",
+                            f"/api/codices/{bid_full}/archive",
                             json={"final_sync": False},
                             cookies={"__session": cur_tok},
                             headers=hdr_cur,
@@ -1676,7 +1676,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
 
                         # 2. Extra fields rejected (422)
                         r_extra = client.post(
-                            f"/api/backups/{bid_full}/archive",
+                            f"/api/codices/{bid_full}/archive",
                             json={"extra_field": True},
                             cookies={"__session": adm_tok},
                             headers=hdr_adm,
@@ -1690,7 +1690,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                                 b.sync_status = blocked_status
                             for body in ({"final_sync": False}, {"final_sync": True}):
                                 r_409 = client.post(
-                                    f"/api/backups/{bid_full}/archive",
+                                    f"/api/codices/{bid_full}/archive",
                                     json=body,
                                     cookies={"__session": adm_tok},
                                     headers=hdr_adm,
@@ -1702,7 +1702,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
 
                         # 4. Full + final_sync=False -> immediate offline + backup.archive audit
                         r_imm_full = client.post(
-                            f"/api/backups/{bid_full}/archive",
+                            f"/api/codices/{bid_full}/archive",
                             json={"final_sync": False},
                             cookies={"__session": adm_tok},
                             headers=hdr_adm,
@@ -1715,7 +1715,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
 
                         # 5. Archiving already-offline backup returns 400
                         r_again = client.post(
-                            f"/api/backups/{bid_full}/archive",
+                            f"/api/codices/{bid_full}/archive",
                             json={"final_sync": False},
                             cookies={"__session": adm_tok},
                             headers=hdr_adm,
@@ -1729,7 +1729,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                         # 6. Offline blocks /sync (400)
                         for sync_mode in ("incremental", "resume", "rescan_discord", "rescan_local_json"):
                             r_sync_off = client.post(
-                                f"/api/backups/{bid_full}/sync",
+                                f"/api/codices/{bid_full}/sync",
                                 json={"mode": sync_mode},
                                 cookies={"__session": adm_tok},
                                 headers=hdr_adm,
@@ -1765,7 +1765,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                         # 7. Offline /reindex works (both rescan_json=False and rescan_json=True with Data/*.json)
                         with patch.object(server_mod, "run_script_in_background") as mock_bg:
                             r_reidx_false = client.post(
-                                f"/api/backups/{bid_full}/reindex",
+                                f"/api/codices/{bid_full}/reindex",
                                 json={"rescan_json": False},
                                 cookies={"__session": adm_tok},
                                 headers=hdr_adm,
@@ -1775,7 +1775,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                                 session.query(BackupModel).filter_by(backup_id=bid_full).one().sync_status = "idle"
 
                             r_reidx_true = client.post(
-                                f"/api/backups/{bid_full}/reindex",
+                                f"/api/codices/{bid_full}/reindex",
                                 json={"rescan_json": True},
                                 cookies={"__session": adm_tok},
                                 headers=hdr_adm,
@@ -1792,7 +1792,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                             side_effect=AssertionError("Offline mode must never call Discord API"),
                         ):
                             r_fc_hit = client.get(
-                                f"/api/backups/{bid_full}/flagged-messages/900000000000000901/full-content",
+                                f"/api/codices/{bid_full}/flagged-messages/900000000000000901/full-content",
                                 cookies={"__session": cur_tok},
                             )
                             self.assertEqual(r_fc_hit.status_code, 200)
@@ -1800,7 +1800,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                             self.assertEqual(r_fc_hit.json()["content"], "Full archived message text!")
 
                             r_fc_miss = client.get(
-                                f"/api/backups/{bid_full}/flagged-messages/900000000000000902/full-content",
+                                f"/api/codices/{bid_full}/flagged-messages/900000000000000902/full-content",
                                 cookies={"__session": cur_tok},
                             )
                             self.assertEqual(r_fc_miss.status_code, 200)
@@ -1810,7 +1810,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
 
                         # 9. Backupless + download_jsons=False -> immediate skeleton-only archive
                         r_imm_bl = client.post(
-                            f"/api/backups/{bid_bl}/archive",
+                            f"/api/codices/{bid_bl}/archive",
                             json={"download_jsons": False},
                             cookies={"__session": adm_tok},
                             headers=hdr_adm,
@@ -1825,7 +1825,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                         ):
                             with patch.object(server_mod, "run_script_in_background") as mock_bg:
                                 r_bg = client.post(
-                                    f"/api/backups/{target_bid}/archive",
+                                    f"/api/codices/{target_bid}/archive",
                                     json=body,
                                     cookies={"__session": adm_tok},
                                     headers=hdr_adm,
@@ -1834,7 +1834,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                                 self.assertEqual(r_bg.json()["status"], "started")
                                 self.assertEqual(r_bg.json()["active_sync_mode"], "archive")
                                 mock_bg.assert_called_once_with(
-                                    "backup_server.py", target_bid, None, ["--archive"]
+                                    "sync_server.py", target_bid, None, ["--archive"]
                                 )
                             with db_session(backup_id=target_bid, backup_path=target_dir.as_posix()) as session:
                                 b = session.query(BackupModel).filter_by(backup_id=target_bid).one()
@@ -1848,7 +1848,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                             b.active_sync_mode = "archive"
                         with patch.object(server_mod, "run_script_in_background") as mock_bg:
                             r_res_arch = client.post(
-                                f"/api/backups/{bid_bl_bg}/sync",
+                                f"/api/codices/{bid_bl_bg}/sync",
                                 json={"mode": "resume"},
                                 cookies={"__session": adm_tok},
                                 headers=hdr_adm,
@@ -1862,7 +1862,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                             b.active_sync_mode = "refresh_discord"
                         with patch.object(server_mod, "run_script_in_background") as mock_bg:
                             r_res_ref = client.post(
-                                f"/api/backups/{bid_bl_bg}/sync",
+                                f"/api/codices/{bid_bl_bg}/sync",
                                 json={"mode": "incremental"},
                                 cookies={"__session": adm_tok},
                                 headers=hdr_adm,
@@ -1875,7 +1875,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                             b = session.query(BackupModel).filter_by(backup_id=bid_bl_bg).one()
                             b.sync_status = "idle"
                         r_sync_mode = client.post(
-                            f"/api/backups/{bid_bl_bg}/sync",
+                            f"/api/codices/{bid_bl_bg}/sync",
                             json={"mode": "incremental", "config": {"admin": {"storageMode": "full"}}},
                             cookies={"__session": adm_tok},
                             headers=hdr_adm,
@@ -2017,7 +2017,7 @@ class TestOperationalAndAdminRoutesHTTP(unittest.TestCase):
             server_mod.active_processes[self.BACKUP_ID] = mock_proc
 
         resp = self.client.post(
-            f"/api/backups/{self.BACKUP_ID}/cancel",
+            f"/api/codices/{self.BACKUP_ID}/cancel",
             cookies=self.srv_admin_cookies,
             headers=self.csrf_headers,
         )
@@ -2044,14 +2044,14 @@ class TestOperationalAndAdminRoutesHTTP(unittest.TestCase):
             os.remove(log_path)
 
         r_missing = self.client.get(
-            f"/api/backups/{self.BACKUP_ID}/logs/raw",
+            f"/api/codices/{self.BACKUP_ID}/logs/raw",
             cookies=self.srv_admin_cookies,
         )
         self.assertEqual(r_missing.status_code, 404)
 
         log_path.write_text("2026-12-01 INFO raw log line\n", encoding="utf-8")
         r_ok = self.client.get(
-            f"/api/backups/{self.BACKUP_ID}/logs/raw",
+            f"/api/codices/{self.BACKUP_ID}/logs/raw",
             cookies=self.srv_admin_cookies,
         )
         self.assertEqual(r_ok.status_code, 200)
