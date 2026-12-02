@@ -45,7 +45,7 @@ import type {
   CreateWritersFromDiscordUsersResponse,
   WriterDetailed,
   WriterLinkSuggestion,
-} from './types';
+} from '@/types';
 
 // Uses same-origin '/api' proxy (Vite dev server in development, Firebase Hosting rewrite in production).
 export const API_BASE = '/api';

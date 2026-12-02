@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
-import type { Character, CharacterGroup, WriterDetailed } from '../types';
+import { api } from '@/api';
+import type { Character, CharacterGroup, WriterDetailed } from '@/types';
 
 /**
  * Loads characters, character groups, and writers for a ready backup so Archive views

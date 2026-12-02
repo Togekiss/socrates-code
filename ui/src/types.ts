@@ -620,3 +620,18 @@ export interface AuditLogsResponse {
 export type BackupAuditLogEntry = AuditLogEntry;
 export type BackupAuditLogsResponse = AuditLogsResponse;
 
+export type TabType =
+  | 'status'
+  | 'run'
+  | 'writers'
+  | 'characters'
+  | 'scenes'
+  | 'chat_sessions'
+  | 'events'
+  | 'scene_issues'
+  | 'flagged_messages'
+  | 'admin'
+  | 'users'
+  | 'new_backup';
+
+

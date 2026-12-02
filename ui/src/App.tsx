@@ -5,247 +5,33 @@ import {
   Route,
   Navigate,
   useNavigate,
-  useSearchParams,
 } from 'react-router-dom';
-import { api } from './api';
+import { api } from '@/api';
 import {
   Database,
   LogIn,
   Loader2,
-  AlertCircle,
   AlertTriangle,
   PlusCircle,
 } from 'lucide-react';
-import { AppShell } from './components/layout/AppShell';
-import type { TabType } from './components/Sidebar';
-import { StatusTab } from './components/StatusTab';
-import { RunTab } from './components/RunTab';
-import { WritersTab } from './components/WritersTab';
-import { CharactersTab } from './components/CharactersTab';
-import { ScenesTab } from './components/ScenesTab';
-import { ChatSessionsTab } from './components/ChatSessionsTab';
-import { EventsTab } from './components/EventsTab';
-import { SceneIssuesTab } from './components/SceneIssuesTab';
-import { FlaggedMessagesTab } from './components/FlaggedMessagesTab';
-import { AdminTab } from './components/AdminTab';
-import { UsersTab } from './components/UsersTab';
-import { BackupForm } from './components/BackupForm';
-import { ErrorBoundary } from './components/ErrorBoundary';
-import type { BackupInfo, CurationSummary, GlobalConfig, MyWriter, User } from './types';
-import { getEffectiveRole, getEffectiveRoleLevel, ROLE_LEVELS } from './utils/rbac';
-
-function AccessDeniedState({
-  title,
-  message,
-  onBack,
-}: {
-  title: string;
-  message: string;
-  onBack: () => void;
-}) {
-  return (
-    <div className="empty-state" role="alert">
-      <AlertTriangle
-        size={48}
-        className="empty-state-icon"
-        style={{ color: 'var(--warning)' }}
-      />
-      <h3 className="empty-state-title">{title}</h3>
-      <p className="empty-state-desc">{message}</p>
-      <button type="button" className="btn btn-secondary" onClick={onBack}>
-        Return to Status
-      </button>
-    </div>
-  );
-}
-
-function AuthCallback() {
-  const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
-  const hasRequested = useRef(false);
-
-  useEffect(() => {
-    const code = searchParams.get('code');
-    const state = searchParams.get('state');
-    if (!code) {
-      setError('No authorization code provided by Discord.');
-      return;
-    }
-    if (!state) {
-      setError('Missing OAuth state parameter.');
-      return;
-    }
-    if (hasRequested.current) return;
-    hasRequested.current = true;
-
-    api
-      .authDiscord(code, state)
-      .then(res => {
-        if (res.status === 'success') navigate('/', { replace: true });
-        else setError('Authentication failed. Please try again.');
-      })
-      .catch(err => {
-        console.error(err);
-        setError(err.message || 'Authentication failed or you are not in the required servers.');
-      });
-  }, [searchParams, navigate]);
-
-  return (
-    <div className="login-container">
-      <div className="glass-panel login-card">
-        {error ? (
-          <>
-            <AlertCircle size={48} className="text-danger" style={{ marginBottom: '1.25rem' }} />
-            <h2 className="login-title">Authentication Failed</h2>
-            <p className="login-desc">{error}</p>
-            <button
-              type="button"
-              onClick={() => navigate('/', { replace: true })}
-              className="btn btn-secondary"
-            >
-              Return to Home
-            </button>
-          </>
-        ) : (
-          <>
-            <div style={{ display: 'inline-flex', marginBottom: '1.5rem' }}>
-              <div
-                style={{
-                  width: '64px',
-                  height: '64px',
-                  borderRadius: '50%',
-                  background: 'var(--accent-subtle)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '1px solid var(--border-color)',
-                }}
-              >
-                <Loader2 size={32} className="animate-spin" style={{ color: 'var(--accent-secondary)' }} />
-              </div>
-            </div>
-            <h2 className="login-title">Authenticating with Discord</h2>
-            <p className="login-desc" style={{ marginBottom: 0 }}>
-              Verifying server memberships and setting up your session...
-            </p>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function NewBackupTab({
-  user,
-  existingBackups,
-  onStart,
-  onCancel,
-}: {
-  user: User;
-  existingBackups: BackupInfo[];
-  onStart: (newBackupId?: string) => void;
-  onCancel: () => void;
-}) {
-  const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
-  const [selectedServer, setSelectedServer] = useState<string>('');
-
-  useEffect(() => {
-    api.getGlobalConfig().then(setGlobalConfig).catch(console.error);
-  }, []);
-
-  if (!globalConfig) {
-    return (
-      <div className="panel-surface login-card" style={{ margin: '2rem auto' }}>
-        <Loader2
-          size={36}
-          className="animate-spin"
-          style={{ color: 'var(--accent-secondary)', marginBottom: '1.25rem' }}
-        />
-        <p className="banner-subtitle">Loading configuration...</p>
-      </div>
-    );
-  }
-
-  // Deduplicate user.authorized_guilds by s.id to prevent duplicate React keys
-  const servers = Array.from(
-    new Map((user?.authorized_guilds || []).map(g => [String(g.id), g])).values()
-  );
-
-  const serverInfo = servers.find(s => s.id === selectedServer);
-  const sameServerBackups = selectedServer
-    ? existingBackups.filter(b => String(b.server_id || '') === String(selectedServer))
-    : [];
-  const initialConfigForServer =
-    selectedServer && serverInfo
-      ? {
-          ...globalConfig,
-          admin: {
-            ...((globalConfig.admin as Record<string, unknown>) || {}),
-            serverId: serverInfo.id,
-            serverName: serverInfo.name,
-            backupName: serverInfo.name,
-            path: '',
-            categoriesToKeep: [],
-            categoriesToIgnore: [],
-            chatroomCategories: [],
-            eventCategories: [],
-            dmCategories: [],
-          },
-        }
-      : globalConfig;
-
-  return (
-    <div className="flex-col gap-lg">
-      <div className="glass-panel">
-        <h2 style={{ marginTop: 0, color: 'var(--text-primary)', marginBottom: '1.5rem' }}>
-          Create a New Backup
-        </h2>
-        <div style={{ marginBottom: '1.5rem' }}>
-          <label
-            htmlFor="new-backup-server-select"
-            style={{
-              display: 'block',
-              marginBottom: '0.5rem',
-              color: 'var(--text-secondary)',
-              fontSize: '0.9rem',
-            }}
-          >
-            Select a Server to Backup
-          </label>
-          <select
-            id="new-backup-server-select"
-            name="new_backup_server"
-            className="select"
-            value={selectedServer}
-            onChange={e => setSelectedServer(e.target.value)}
-          >
-            <option value="">-- Select a Server --</option>
-            {servers.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {selectedServer && (
-          <div style={{ marginTop: '1rem' }}>
-            <BackupForm
-              key={selectedServer}
-              backupId="New Backup"
-              initialConfig={initialConfigForServer}
-              globalConfig={globalConfig}
-              sameServerBackups={sameServerBackups}
-              onStart={onStart}
-              onCancel={onCancel}
-            />
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+import { AccessDeniedState } from '@/components/layout/AccessDeniedState';
+import { AppShell } from '@/components/layout/AppShell';
+import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
+import { AdminTab } from '@/features/admin/AdminTab';
+import { NewBackupTab } from '@/features/backup/NewBackupTab';
+import { RunTab } from '@/features/backup/RunTab';
+import { CharactersTab } from '@/features/characters/CharactersTab';
+import { FlaggedMessagesTab } from '@/features/flagged-messages/FlaggedMessagesTab';
+import { AuthCallback } from '@/features/landing/AuthCallback';
+import { StatusTab } from '@/features/landing/StatusTab';
+import { SceneIssuesTab } from '@/features/scene-issues/SceneIssuesTab';
+import { ChatSessionsTab } from '@/features/scenes/ChatSessionsTab';
+import { EventsTab } from '@/features/scenes/EventsTab';
+import { ScenesTab } from '@/features/scenes/ScenesTab';
+import { UsersTab } from '@/features/users/UsersTab';
+import { WritersTab } from '@/features/writers/WritersTab';
+import type { BackupInfo, CurationSummary, MyWriter, TabType, User } from '@/types';
+import { getEffectiveRole, getEffectiveRoleLevel, ROLE_LEVELS } from '@/utils/rbac';
 
 function RequireBackup({
   backupId,

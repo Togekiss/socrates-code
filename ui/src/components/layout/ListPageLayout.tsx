@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Info } from 'lucide-react';
-import { Modal, ResponsiveText } from '../ui';
-import type { ResponsiveTextKey } from '../../utils';
-import { PAGE_GUIDES, type PageGuideKey } from './pageGuides';
+import { Modal, ResponsiveText } from '@/components/ui';
+import type { ResponsiveTextKey } from '@/utils';
+import { PAGE_GUIDES, type PageGuideKey } from '@/components/layout/pageGuides';
 
 export interface ListPageLayoutProps {
   title: string;

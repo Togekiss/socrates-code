@@ -1,5 +1,5 @@
 import React from 'react';
-import { RESPONSIVE_TEXT, type ResponsiveTextKey } from '../../utils';
+import { RESPONSIVE_TEXT, type ResponsiveTextKey } from '@/utils';
 
 export interface ResponsiveTextProps {
   /**

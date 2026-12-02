@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, getErrorMessage } from '../api';
-import type { BackupInfo } from '../types';
+import { api, getErrorMessage } from '@/api';
+import type { BackupInfo } from '@/types';
 
 interface UseBackupStatusGuardOptions {
   backupId: string;

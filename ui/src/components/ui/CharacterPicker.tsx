@@ -1,12 +1,12 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Search, Check, X, User, Users } from 'lucide-react';
-import type { Character, CharacterGroup } from '../../types';
+import type { Character, CharacterGroup } from '@/types';
 import {
   buildCharacterPickerOptions,
   filterCharacterPickerOptions,
   type CharacterPickerOption,
-} from '../../utils/characters';
-import { FilterChip } from './Badge';
+} from '@/utils/characters';
+import { FilterChip } from '@/components/ui/Badge';
 
 export interface CharacterPickerProps {
   characters: Character[];

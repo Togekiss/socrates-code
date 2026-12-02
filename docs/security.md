@@ -59,7 +59,7 @@ Authorization is implemented across [`src/rbac.py`](../src/rbac.py), [`src/serve
 
 ### 3.2 Guild & Per-Backup Resolution
 - **Live Guild & Bot Membership:** Non-`instance_admin` callers must belong to the backup's `server_id` (`authorized_guilds`) **and** the bot must currently be in that guild (`live_bot_guilds`, otherwise `403`). `instance_admin` retains access to archived/disconnected backups (`bot_in_guild: false`), and the UI displays an Archived Backup notice banner.
-- **Per-Backup `rbac` Config (`backup_rbac_entries` SQL table):** Managed by `server_admin+` via `GET/PUT /api/backups/{backup_id}/rbac` and the `System > Users` tab ([`ui/src/components/UsersTab.tsx`](../ui/src/components/UsersTab.tsx)):
+- **Per-Backup `rbac` Config (`backup_rbac_entries` SQL table):** Managed by `server_admin+` via `GET/PUT /api/backups/{backup_id}/rbac` and the `System > Users` tab ([`ui/src/features/users/UsersTab.tsx`](../ui/src/features/users/UsersTab.tsx)):
   - `adminRoleIds`, `curatorRoleIds`, `participantRoleIds`: Discord role IDs (`^\d{15,22}$`).
   - `restrictedUserIds`: Discord user IDs clamped to `viewer` (overrides `curator`/`participant` roles, but not `server_admin` or `instance_admin`).
   - `blockedUserIds`: Discord user IDs denied access (`403`) to the backup.

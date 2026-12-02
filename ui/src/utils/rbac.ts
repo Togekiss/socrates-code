@@ -1,4 +1,4 @@
-import type { BackupInfo, BackupRole, User } from '../types';
+import type { BackupInfo, BackupRole, User } from '@/types';
 
 export const ROLE_LEVELS: Record<BackupRole, number> = {
   viewer: 1,

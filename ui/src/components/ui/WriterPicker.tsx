@@ -1,10 +1,10 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Search, Check, X, UserCheck, Plus } from 'lucide-react';
-import { api, getErrorMessage } from '../../api';
-import type { WriterDetailed } from '../../types';
-import { Button } from './Button';
-import { ChipInput } from './ChipInput';
-import { FilterChip } from './Badge';
+import { api, getErrorMessage } from '@/api';
+import type { WriterDetailed } from '@/types';
+import { Button } from '@/components/ui/Button';
+import { ChipInput } from '@/components/ui/ChipInput';
+import { FilterChip } from '@/components/ui/Badge';
 
 export interface WriterPickerProps {
   writers: WriterDetailed[];

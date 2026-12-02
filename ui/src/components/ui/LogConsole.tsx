@@ -1,6 +1,6 @@
 import React, { useRef, useEffect } from 'react';
 import { RefreshCw, Download, Trash2 } from 'lucide-react';
-import { Button } from './Button';
+import { Button } from '@/components/ui/Button';
 
 export interface LogConsoleProps {
   logs: string[];

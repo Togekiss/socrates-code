@@ -8,10 +8,11 @@ This document covers the React + TypeScript single-page application under `ui/sr
 
 Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 
-- **Top-Level Modules:**
-  - `App.tsx`: Root shell, backup catalog/selection, auth & RBAC access guards (`AccessDeniedState`), single global sync poll loop, and `beforeunload` warning.
+- **Top-Level Modules & Aliases:**
+  - `@/*` path alias configured in `ui/tsconfig.app.json` and `ui/vite.config.ts` pointing to `ui/src/*`.
+  - `App.tsx`: Root router/shell, backup catalog/selection, auth & RBAC access guards (`AccessDeniedState`), single global sync poll loop, and `beforeunload` warning.
   - `api.ts`: Strongly typed HTTP fetch client (`api`) targeting `API_BASE = '/api'` (Vite dev proxy locally, Firebase Hosting rewrite in production).
-  - `types.ts`: Strict TypeScript domain interfaces matching backend payloads (no unchecked `any`).
+  - `types.ts`: Strict TypeScript domain interfaces matching backend payloads (no unchecked `any`) and shared navigation types (`TabType`).
   - `index.css` & `styles/`: Design-system CSS split into `tokens.css` (dark/light semantic variables, spacing, radius, z-index), `base.css` (reset, typography, scrollbars, animations), and `components.css` (surfaces, buttons, chips, segmented controls, modals).
 - **Shared Hooks (`ui/src/hooks/`):**
   - `useBackupStatusGuard.ts`: Computes backup readiness, schema status, `canRead`, and `canMutate` across archive/curation tabs.
@@ -19,11 +20,14 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 - **Shared Utilities (`ui/src/utils/`):**
   - `rbac.ts`: `ROLE_LEVELS`, `hasMinRole`, `getEffectiveRole`, `getEffectiveRoleLevel`, `formatRoleLabel`, plus XSS-safe `safeDiscordUrl()` and `safeDiscordAvatarUrl()`.
   - `categories.ts`, `characters.ts`, `formatters.ts` (`calcCompletionPct` flooring % and capping at `99%` until `done >= total`), `responsiveText.ts`, `index.ts`.
-- **Components (`ui/src/components/`):** Organized strictly by architectural role rather than giant monolithic files:
+- **Shared Components (`ui/src/components/`):** Cross-feature building blocks only:
   - `ui/`: Stateless reusable primitives (`Button`, `Badge`/`FilterChip`, `Card`, portal `Modal`, `SegmentedControl`, `CollapsibleFilterBar`, `ChipInput`, `CharacterPicker`, `WriterPicker`, `DualRangeSlider`, `LogConsole`, `Pagination`, `ResponsiveText`).
-  - `layout/`: Shell & page framing (`AppShell`, `Sidebar` with RBAC-gated navigation groups, `BackupStatusGuard`, `ListPageLayout`, `pageGuides`, `UnlinkedWriterBanner`).
-  - `characters/`, `curation/`, `scenes/`, `users/`: Domain cards, filters, virtualized scroll lists (`VirtualScrollList`, `VirtualSceneList`), and portal modals (`CharacterEditModal`, `GroupEditModal`, `SceneEditModal`, `EventEditModal`, `ResolveIssueModal`, `PromoteMessageModal`, `ManualSplitModal`, `AddFlaggedMessageModal`, `RbacBucketCard`, etc.).
-  - Top-level tab views & backup modals (`StatusTab`, `RunTab`, `WritersTab`, `CharactersTab`, `ScenesTab`, `ChatSessionsTab`, `EventsTab`, `SceneIssuesTab`, `FlaggedMessagesTab`, `UsersTab`, `AdminTab`, `BackupForm`, `BackupFormModal`, `ArchiveBackupModal`, `AuditLogViewer`, `ErrorBoundary`).
+  - `layout/`: Shell, guards & page framing (`AppShell`, `Sidebar` with RBAC-gated navigation groups, `BackupStatusGuard`, `ListPageLayout`, `pageGuides`, `UnlinkedWriterBanner`, `ErrorBoundary`, `AccessDeniedState`).
+  - `shared/`: Domain-agnostic widgets shared across unrelated features (`AuditLogViewer`).
+- **Feature Modules (`ui/src/features/`):** Domain-grouped folders co-locating each tab view with its own cards, filters, and portal modals:
+  - `landing/`: `StatusTab`, `AuthCallback`, `AiDisclosure`.
+  - `backup/`: `RunTab`, `NewBackupTab`, `BackupForm`, `BackupFormModal`, `ArchiveBackupModal`, `BackupCategorySelector`.
+  - `writers/`, `characters/`, `scenes/`, `scene-issues/`, `flagged-messages/`, `users/`, `admin/`: Tab views (`*Tab`), virtualized roster (`VirtualScrollList` in `characters/`), domain cards, filters, and portal modals (`CharacterEditModal`, `GroupEditModal`, `AssignWriterModal`, `SceneEditModal`, `EventEditModal`, `ResolveIssueModal`, `PromoteMessageModal`, `ManualSplitModal`, `AddFlaggedMessageModal`, `RbacBucketCard`, etc.).
 
 ---
 
@@ -65,7 +69,7 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 
 - **CSS `backdrop-filter` Containing-Block Trap on `position: fixed` Modals:** Applying `backdrop-filter`, `transform`, `filter`, or `perspective` on an ancestor element (such as `.glass-panel` on an outer tab container) creates a new containing block that traps `position: fixed` descendants relative to the tall list instead of the viewport. Never wrap top-level list containers in `.glass-panel`, and always render dialogs through `Modal.tsx` (`createPortal(..., document.body)`).
 - **TanStack Virtualizer Dynamic Row Heights:** Expandable accordions (`GroupCard`, excerpt accordions, participant timelines) change row heights after mount. Always pass `ref={virtualizer.measureElement}` and `data-index={virtualRow.index}` on the virtual row wrapper so items re-measure and never overlap.
-- **Infinite Pagination Loop Prevention:** Paginated lists initialize `hasMore = false` and guard `VirtualSceneList` auto-loading when `scenes.length === 0 || error` is truthy so API failures render an explicit `.banner-danger` instead of looping or masquerading as empty results.
+- **Infinite Pagination Loop Prevention:** Paginated lists initialize `hasMore = false` and guard auto-loading when results are empty or `error` is truthy so API failures render an explicit `.banner-danger` instead of looping or masquerading as empty results.
 - **Ghost Groups Under `"★ By Me"` / Search:** Group membership loads alongside characters; when `byMe` or search filters are active, `CharactersTab` filters out groups whose members have zero intersection with the filtered character set.
 - **Unlinked Writer Trap (`"★ By Me"`):** Authenticated users whose Discord ID is not yet linked to a writer in the active backup (`myWriter === null`) see `<UnlinkedWriterBanner>` with a shortcut to **Writers** instead of a silent empty list.
 - **Discord Snowflake Precision in JavaScript:** 64-bit Discord IDs exceed `Number.MAX_SAFE_INTEGER` ($2^{53} - 1$). Treat all snowflakes strictly as `string` in TypeScript types, API payloads, and URL builders.

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Loader2, PauseCircle, AlertTriangle } from 'lucide-react';
-import type { BackupStatusGuardState } from '../../hooks/useBackupStatusGuard';
+import type { BackupStatusGuardState } from '@/hooks/useBackupStatusGuard';
 
 interface BackupStatusGuardProps {
   title: string;

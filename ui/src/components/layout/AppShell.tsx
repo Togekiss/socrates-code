@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Menu } from 'lucide-react';
-import { Sidebar } from './Sidebar';
-import type { BackupInfo, BackupRole, CurationSummary, User } from '../../types';
+import { Sidebar } from '@/components/layout/Sidebar';
+import type { BackupInfo, BackupRole, CurationSummary, User } from '@/types';
 
 export interface AppShellProps {
   user: User | null;

@@ -3,7 +3,7 @@ import type {
   CharacterGroup,
   CharacterVersion,
   UnassignedCharacter,
-} from '../types';
+} from '@/types';
 
 const VERSION_TAGS = new Set(['alter_ego', 'familiar', 'npc', 'different_writer']);
 

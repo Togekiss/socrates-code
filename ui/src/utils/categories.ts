@@ -1,4 +1,4 @@
-import type { BackupCategory } from '../types';
+import type { BackupCategory } from '@/types';
 
 export interface CategoryOption {
   id: string;

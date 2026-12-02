@@ -1,7 +1,7 @@
 import React, { useState, useRef, useLayoutEffect, useMemo } from 'react';
 import { Filter, ChevronDown, RotateCcw } from 'lucide-react';
-import { Badge } from './Badge';
-import { useResponsiveText } from '../../utils/responsiveText';
+import { Badge } from '@/components/ui/Badge';
+import { useResponsiveText } from '@/utils/responsiveText';
 
 export interface CollapsibleFilterBarProps {
   title?: string;

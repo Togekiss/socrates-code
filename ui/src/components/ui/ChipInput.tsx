@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FilterChip } from './Badge';
+import { FilterChip } from '@/components/ui/Badge';
 
 export interface ChipInputProps {
   values: string[];

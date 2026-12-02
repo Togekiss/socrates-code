@@ -22,14 +22,14 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
-import type { BackupInfo, BackupRole, CurationSummary, User } from '../../types';
-import { useResponsiveText } from '../../utils';
+import type { BackupInfo, BackupRole, CurationSummary, User } from '@/types';
+import { useResponsiveText } from '@/utils';
 import {
   formatRoleLabel,
   getEffectiveRole,
   getRoleLevel,
   safeDiscordAvatarUrl,
-} from '../../utils/rbac';
+} from '@/utils/rbac';
 
 export interface SidebarProps {
   user: User | null;
