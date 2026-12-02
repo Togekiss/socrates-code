@@ -68,8 +68,8 @@ export function NewBackupTab({
   return (
     <div className="flex-col gap-lg">
       <div className="glass-panel">
-        <h2 style={{ marginTop: 0, color: 'var(--text-primary)', marginBottom: '1.5rem' }}>
-          Create a New Backup
+        <h2 style={{ marginTop: 0, color: 'var(--text-primary)', marginBottom: '0.35rem' }}>
+          New Codex
         </h2>
         <div style={{ marginBottom: '1.5rem' }}>
           <label
@@ -81,7 +81,7 @@ export function NewBackupTab({
               fontSize: '0.9rem',
             }}
           >
-            Select a Server to Backup
+            Select a Server for This Codex
           </label>
           <select
             id="new-backup-server-select"

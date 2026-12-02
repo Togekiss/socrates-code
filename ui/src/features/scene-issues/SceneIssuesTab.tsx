@@ -412,7 +412,7 @@ export const SceneIssuesTab = ({
           <h3 className="text-primary mt-xs mb-xs">No scene issues found</h3>
           <p className="text-secondary text-md">
             {statusFilter === 'unresolved'
-              ? 'All scene issues for this backup have been resolved!'
+              ? 'All scene issues for this Codex have been resolved!'
               : 'No scene issues match your selected filters.'}
           </p>
         </div>

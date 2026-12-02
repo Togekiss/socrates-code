@@ -12,8 +12,9 @@ export const PAGE_GUIDES = {
     content: (
       <>
         <p>
-          Characters are automatically indexed from Discord dialogue and Tupperbox/webhook messages.
-          Use this page to curate character names, tags, alternate versions, and writer ownership.
+          Characters are automatically indexed from Discord dialogue and
+          Tupperbox/webhook messages. Use this page to curate character names, tags, alternate
+          versions, and writer ownership.
         </p>
         <div className="info-modal-list">
           <div className="info-modal-item">
@@ -54,8 +55,8 @@ export const PAGE_GUIDES = {
     content: (
       <>
         <p>
-          Writer profiles represent the real players behind characters in this backup. Linking a
-          writer to their Discord User ID powers personal filters across the workspace.
+          Writer profiles represent the real players behind characters. Linking a
+          writer to their Discord User ID powers personal filters across the Codex.
         </p>
         <div className="info-modal-list">
           <div className="info-modal-item">
@@ -94,9 +95,9 @@ export const PAGE_GUIDES = {
     content: (
       <>
         <p>
-          Scenes represent contiguous roleplay arcs extracted from standard RP channels and
-          threads. Use the filters to narrow down by characters, character groups, writers, status,
-          channel type, or date range.
+          Scenes represent contiguous roleplay arcs discovered in standard RP channels
+          and threads. Use the filters to narrow down by characters, character groups, writers,
+          status, channel type, or date range.
         </p>
         <div className="info-modal-list">
           <div className="info-modal-item">
@@ -137,8 +138,8 @@ export const PAGE_GUIDES = {
     content: (
       <>
         <p>
-          Chat Sessions group continuous dialogue inside chatroom-style channels using activity
-          clustering and participant continuity.
+          Chat Sessions group continuous dialogue inside chatroom-style channels 
+          using activity clustering and participant continuity.
         </p>
         <div className="info-modal-list">
           <div className="info-modal-item">
@@ -268,7 +269,7 @@ export const PAGE_GUIDES = {
             </Badge>
             <span className="info-modal-text">
               Assign a flagged message to an existing or new character without altering raw Discord
-              backups on disk.
+              message backups on disk.
             </span>
           </div>
           <div className="info-modal-item">

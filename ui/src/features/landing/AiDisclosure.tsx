@@ -59,14 +59,14 @@ export const AiDisclosure = () => {
           <div>
             An AI agent was used to help implement features and keep documentation updated,{' '}
             <span style={{ color: 'var(--text-primary)' }}>
-              but it only sees the code, not the content of the backup itself.{' '}
+              but it only sees the code, not the content of any Codex itself.{' '}
             </span>
             All it sees from the database are numbers like the ones above.
           </div>
           <div>
-            The core logic of this tool like scene detection and fix suggestions are clever{' '}
+            The core logic of this tool, like scene detection and fix suggestions, are clever{' '}
             <span style={{ color: 'var(--text-primary)' }}>pattern recognition formulas</span>.{' '}
-            Cold hard math I wrote by hand back when LLMs were dumber than my cat (and he&apos;s very dumb)
+            Cold hard math that I wrote by hand back when LLMs were dumber than my cat (and he&apos;s very dumb)
           </div>
         </div>
       )}

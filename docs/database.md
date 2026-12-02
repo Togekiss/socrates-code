@@ -6,14 +6,14 @@ This document provides the definitive architectural specification for the Socrat
 
 ## 1. Core Design Principles
 
-The Socrates database uses an embedded SQLite architecture per backup managed by SQLAlchemy 2.0, split across two domain-focused files inside `Backups/<Name>/`: **`backup.sqlite`** (relational curation, metadata, channels, rosters, scenes, and issues) and **`skeletons.sqlite`** (compact `WITHOUT ROWID` structural message index). Its structure is defined by key design principles:
+The Socrates database uses an embedded SQLite architecture per Codex managed by SQLAlchemy 2.0, split across two domain-focused files inside `Backups/<Name>/`: **`backup.sqlite`** (relational curation, metadata, channels, rosters, scenes, and issues) and **`skeletons.sqlite`** (compact `WITHOUT ROWID` structural message index). Its structure is defined by key design principles:
 
-1. **17 Normalized Relational Tables (Schema v8) + 2 Skeleton Tables:** [`src/db/models.py`](../src/db/models.py) organizes backup metadata, configuration & RBAC entries, channel hierarchy, character rosters, scenes, review queues, flagged messages, seen Discord users, and schema version tracking across 17 tables in `backup.sqlite`, while [`src/db/skeleton_models.py`](../src/db/skeleton_models.py) maintains a companion 2-table `skeletons.sqlite` store on a separate `SkeletonBase` with zero circular imports.
+1. **17 Normalized Relational Tables (Schema v8) + 2 Skeleton Tables:** [`src/db/models.py`](../src/db/models.py) organizes codex metadata, configuration & RBAC entries, channel hierarchy, character rosters, scenes, review queues, flagged messages, seen Discord users, and schema version tracking across 17 tables in `backup.sqlite`, while [`src/db/skeleton_models.py`](../src/db/skeleton_models.py) maintains a companion 2-table `skeletons.sqlite` store on a separate `SkeletonBase` with zero circular imports.
 2. **Surrogate Keys with Natural Uniqueness:** Every relational entity table in `backup.sqlite` uses an auto-incrementing integer surrogate primary key (`pk`) for internal foreign keys, while preserving Discord natural identifiers (`char_id`, `discord_id`, `message_id`, `event_key`) via composite unique constraints scoped to `backup_id`.
-3. **Direct Sync State & Resumable Channel Cursors:** Backup sync lifecycle state (`storage_mode`, `sync_status`, `active_sync_mode`, `channels_total`, `channels_done`) lives directly on `backups`, while per-channel progress (`last_message_id`, `last_synced_at`, `sync_status`, `message_count`, `indexed_kind`, `is_excluded_move`) lives directly on `channels`. Sync commits one channel at a time so interrupted runs pause and resume without re-fetching completed channels.
-4. **Three Storage Modes (`backupless`, `full`, `offline`) with Structural Message Skeletons:** `message_skeletons` (`WITHOUT ROWID` in `skeletons.sqlite`) stores only `(channel_discord_id, message_id, author_id, timestamp_unix, flags)` with a 14-bit `SkeletonFlags` bitmask—enabling complete incremental sync, offline re-indexing, scene count calculation, and soft-deletion tracking (`IS_DELETED`) without archiving raw `Data/*.json` files on disk. In `"full"` mode, complete DCE-compatible channel `.json` files are also maintained atomically under `Data/` using flat `<discord_id>.json` paths by default (with optional `--human-friendly-paths` or F2 preservation of existing on-disk legacy paths). Both `"backupless"` and `"full"` backups can perform a one-way archive conversion into `"offline"` (disconnected from Discord, re-indexable strictly from local JSON/skeletons).
+3. **Direct Sync State & Resumable Channel Cursors:** Codex sync lifecycle state (`storage_mode`, `sync_status`, `active_sync_mode`, `channels_total`, `channels_done`) lives directly on `backups`, while per-channel progress (`last_message_id`, `last_synced_at`, `sync_status`, `message_count`, `indexed_kind`, `is_excluded_move`) lives directly on `channels`. Sync commits one channel at a time so interrupted runs pause and resume without re-fetching completed channels.
+4. **Three Storage Modes (`backupless`, `full`, `offline`) with Structural Message Skeletons:** `message_skeletons` (`WITHOUT ROWID` in `skeletons.sqlite`) stores only `(channel_discord_id, message_id, author_id, timestamp_unix, flags)` with a 14-bit `SkeletonFlags` bitmask—enabling complete incremental sync, offline re-indexing, scene count calculation, and soft-deletion tracking (`IS_DELETED`) without archiving raw `Data/*.json` files on disk. In `"full"` mode, complete DCE-compatible channel `.json` files are also maintained atomically under `Data/` using flat `<discord_id>.json` paths by default (with optional `--human-friendly-paths` or F2 preservation of existing on-disk legacy paths). Both `"backupless"` and `"full"` Codices can perform a one-way archive conversion into `"offline"` (disconnected from Discord, re-indexable strictly from local JSON/skeletons).
 5. **Self-Referencing Channel Hierarchy:** Categories, text channels, forums, and threads are modeled in a single `channels` table using a self-referencing `parent_pk` relationship scoped to `backup_id`. Event channels keep their real Discord `GuildCategory` parents and receive deterministic `event-1..N` display slots based on `indexed_kind == "event"`.
-6. **Surrogate Scene IDs & Persisted Message Counts:** Scenes use `scenes.pk` (`id = str(pk)`) as their sole canonical identifier (indexed by `ix_scenes_channel_start_msg` on `(channel_pk, start_message_id)`), avoiding brittle renumbering bugs across re-indexes and curation merges/splits. `scenes.message_count` and `scene_participants.message_count` are precomputed and stored at index/curation time so `"backupless"` backups never scan raw JSON files to display counts.
+6. **Surrogate Scene IDs & Persisted Message Counts:** Scenes use `scenes.pk` (`id = str(pk)`) as their sole canonical identifier (indexed by `ix_scenes_channel_start_msg` on `(channel_pk, start_message_id)`), avoiding brittle renumbering bugs across re-indexes and curation merges/splits. `scenes.message_count` and `scene_participants.message_count` are precomputed and stored at index/curation time so `"backupless"` Codices never scan raw JSON files to display counts.
 7. **Decoupled Character Hierarchy vs Multi-Writer Groups:**
    - **True Hierarchies:** Supporting tuppers (alter egos, NPCs, familiars) use `characters.parent_pk` + `version_type`.
    - **Multi-Writer Characters:** Characters shared across writers use `character_groups` with `group_names`, eliminating arbitrary parentage and treating co-writers as siblings.
@@ -67,15 +67,15 @@ erDiagram
 ### 3.1 Pipeline & Structural Domain
 
 #### `backups`
-Represents a configured Discord server backup directory, its configuration flags, and its live sync state.
+Represents a configured Discord server codex directory, its configuration flags, and its live sync state.
 | Column | Type | Constraints | Description |
 |---|---|---|---|
-| `backup_id` | `String(64)` | `PRIMARY KEY` | Unique alphanumeric backup identifier (e.g. `1791895360`). |
-| `backup_name` | `String(128)` | `NOT NULL` | Authoritative human-readable name of the backup folder. |
-| `path` | `String(255)` | `NULLABLE` | Relative backup folder path under `DATA_ROOT` (e.g. `Backups/Elysium`). |
+| `backup_id` | `String(64)` | `PRIMARY KEY` | Unique alphanumeric codex identifier (e.g. `1791895360`). |
+| `backup_name` | `String(128)` | `NOT NULL` | Authoritative human-readable name of the codex folder. |
+| `path` | `String(255)` | `NULLABLE` | Relative codex folder path under `DATA_ROOT` (e.g. `Backups/Elysium`). |
 | `server_id` | `String(20)` | `INDEX, NULLABLE` | Remote Discord guild snowflake ID. |
 | `server_name` | `String(128)` | `NULLABLE` | Cached remote Discord guild title. |
-| `created_at` | `DateTime(tz=True)` | `NULLABLE` | Timestamp when the backup was initialized. |
+| `created_at` | `DateTime(tz=True)` | `NULLABLE` | Timestamp when the codex was initialized. |
 | `storage_mode` | `String(16)` | `NOT NULL, DEFAULT 'backupless'` | Storage mode (`"backupless"`, `"full"`, or `"offline"`). |
 | `keep_mode` | `Boolean` | `NOT NULL, DEFAULT False` | Category filtering mode (`True` = keep list, `False` = ignore list). |
 | `log_info` | `Boolean` | `NOT NULL, DEFAULT True` | Verbosity flag for info logs. |
@@ -92,32 +92,32 @@ Represents a configured Discord server backup directory, its configuration flags
 | `channels_done` | `Integer` | `NOT NULL, DEFAULT 0` | Count of channels committed or skipped in the current sync run. |
 
 #### `backup_category_configs`
-Normalized category selection and classification entries (`keep`, `ignore`, `chatroom`, `event`) for a backup, stored by Discord category Snowflake ID (or legacy category name fallback prior to Discord promotion).
+Normalized category selection and classification entries (`keep`, `ignore`, `chatroom`, `event`) for a codex, stored by Discord category Snowflake ID (or legacy category name fallback prior to Discord promotion).
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated codex. |
 | `kind` | `String(16)` | `NOT NULL` | `CategoryConfigKind`: `"keep"`, `"ignore"`, `"chatroom"`, `"event"`. |
 | `category_ref` | `String(64)` | `NOT NULL` | Discord category Snowflake ID (or legacy category name fallback). |
-| *Constraint* | `uq_backup_category_config` | `UNIQUE(backup_id, kind, category_ref)` | Unique category entry per kind and backup. |
+| *Constraint* | `uq_backup_category_config` | `UNIQUE(backup_id, kind, category_ref)` | Unique category entry per kind and codex. |
 
 #### `backup_rbac_entries`
-Normalized per-backup RBAC role and user assignments separating `target_type` (`role` vs. `user`) from `access_level` (`admin`, `curator`, `participant`, `restricted`, `blocked`).
+Normalized per-codex RBAC role and user assignments separating `target_type` (`role` vs. `user`) from `access_level` (`admin`, `curator`, `participant`, `restricted`, `blocked`).
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated codex. |
 | `target_type` | `String(16)` | `NOT NULL` | `RbacTargetType`: `"role"` or `"user"`. |
 | `access_level` | `String(24)` | `NOT NULL` | `RbacAccessLevel`: `"admin"`, `"curator"`, `"participant"`, `"restricted"`, `"blocked"`. |
 | `discord_id` | `String(20)` | `NOT NULL` | Discord role or user Snowflake ID. |
-| *Constraint* | `uq_backup_rbac_entry` | `UNIQUE(backup_id, target_type, access_level, discord_id)` | Unique RBAC grant per backup. |
+| *Constraint* | `uq_backup_rbac_entry` | `UNIQUE(backup_id, target_type, access_level, discord_id)` | Unique RBAC grant per codex. |
 
 #### `channels`
 Normalized representation of Discord categories, channels, forums, and threads with per-channel sync cursors.
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated codex. |
 | `discord_id` | `String(20)` | `NOT NULL` | Remote Discord channel snowflake ID. |
 | `type` | `String(32)` | `NOT NULL` | Discord channel type: `GuildCategory`, `GuildTextChat`, `GuildForum`, `GuildPublicThread`. |
 | `parent_pk` | `Integer` | `FK(channels.pk, CASCADE), INDEX, NULLABLE` | Self-reference to parent category (or parent text/forum channel for threads). |
@@ -132,7 +132,7 @@ Normalized representation of Discord categories, channels, forums, and threads w
 | `last_synced_at` | `DateTime(tz=True)` | `NULLABLE` | Timestamp when channel history was last checked/synced (UTC). |
 | `sync_status` | `String(16)` | `NOT NULL, DEFAULT 'pending'` | Per-channel sync state: `pending`, `synced`, `error`. |
 | `sync_error` | `Text` | `NULLABLE` | Captured channel access error (e.g. HTTP `403`/`404`). |
-| *Constraint* | `uq_backup_channel_discord` | `UNIQUE(backup_id, discord_id)` | Channel uniqueness scoped per backup. |
+| *Constraint* | `uq_backup_channel_discord` | `UNIQUE(backup_id, discord_id)` | Channel uniqueness scoped per codex. |
 
 ---
 
@@ -143,7 +143,7 @@ Author profiles representing human roleplayers.
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 | `display_name`| `String(64)` | `NOT NULL` | Canonical public writer name. |
 | `discord_user_id`| `String(20)` | `INDEX, NULLABLE` | Linked Discord snowflake user ID (enables "★ By Me" filter). |
 | *Constraint* | `uq_backup_writer_discord` | `UNIQUE(backup_id, discord_user_id)` | One linked writer profile per Discord user. |
@@ -161,7 +161,7 @@ Multi-writer or multi-alter-ego clusters where characters share an identity with
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 
 #### `group_names`
 Ordered aliases for a character group (position 0 is the display name).
@@ -177,7 +177,7 @@ Tupperbox character records identified in chatlogs.
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 | `char_id` | `Integer` | `NOT NULL` | Preserved integer ID embedded in message JSON files. |
 | `writer_pk` | `Integer` | `FK(writers.pk, SET NULL), INDEX, NULLABLE` | Assigned author profile (NULL indicates unassigned queue). |
 | `group_pk` | `Integer` | `FK(character_groups.pk, SET NULL), INDEX, NULLABLE` | Optional group membership. |
@@ -185,7 +185,7 @@ Tupperbox character records identified in chatlogs.
 | `version_type`| `String(32)`| `NULLABLE` | Nesting type: `alter_ego`, `npc`, `familiar`. |
 | `origin` | `String(32)`| `NULLABLE` | Canon vs original character: `canon`, `oc`. |
 | `activity` | `String(32)`| `NULLABLE` | Activity tag: `active`, `inactive`. |
-| *Constraint* | `uq_backup_char_id` | `UNIQUE(backup_id, char_id)` | Unique character ID per backup. |
+| *Constraint* | `uq_backup_char_id` | `UNIQUE(backup_id, char_id)` | Unique character ID per codex. |
 
 #### `character_names`
 Historical names, prefixes, or bracketed Tupperbox aliases for a character.
@@ -205,7 +205,7 @@ Multi-channel roleplay event clusters grouping contemporary event channel segmen
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 | `event_key` | `String(32)` | `NOT NULL` | Event identifier string (e.g. `ev-1`, `ev-2`). |
 | `name` | `String(128)` | `NULLABLE` | Optional custom curator title for the event. |
 | `status` | `String(32)` | `INDEX, NOT NULL, DEFAULT 'open'` | Aggregate event status: `open` or `closed`. |
@@ -214,7 +214,7 @@ Multi-channel roleplay event clusters grouping contemporary event channel segmen
 | `message_count` | `Integer` | `NOT NULL, DEFAULT 0` | Total message count across all member segments and threads. |
 | `is_curated` | `Boolean` | `NOT NULL, DEFAULT False` | True if manually named, merged, or split by a curator. |
 | `character_movements` | `JSON` | `NULLABLE` | Per-character ordered movement hop list across event text channels. |
-| *Constraints* | `uq_backup_event_key` | `UNIQUE(backup_id, event_key)` | Unique event key per backup. |
+| *Constraints* | `uq_backup_event_key` | `UNIQUE(backup_id, event_key)` | Unique event key per codex. |
 | *Indexes* | `ix_events_backup_start` | Composite index on `(backup_id, start_at)`. |
 
 #### `scenes`
@@ -222,7 +222,7 @@ Detected roleplay scene boundaries, chatroom sessions, and event channel segment
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key and sole canonical scene identifier (`id = str(pk)`). |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 | `channel_pk` | `Integer` | `FK(channels.pk, CASCADE), INDEX` | Hosting text channel or thread. |
 | `category_pk`| `Integer` | `FK(channels.pk, CASCADE), INDEX` | Denormalized category channel for fast category filtering. |
 | `event_pk` | `Integer` | `FK(events.pk, SET NULL), INDEX, NULLABLE` | Parent event record when `kind == "event"`. |
@@ -260,7 +260,7 @@ Anomalies and review items detected during scene indexing (auto-splits and soft 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 | `scene_pk` | `Integer` | `FK(scenes.pk, SET NULL), INDEX, NULLABLE` | Affected scene flagging the issue (SET NULL allows resolved issues to survive scene re-indexing). |
 | `next_scene_pk` | `Integer` | `FK(scenes.pk, SET NULL), INDEX, NULLABLE` | Subsequent scene for `auto_split` issues or split `soft_boundary` issues; NULL when merged. |
 | `kind` | `String(32)` | `NOT NULL` | High-level issue category: `auto_split`, `soft_boundary`. |
@@ -280,7 +280,7 @@ Unified review queue and non-destructive override registry for dialogue attribut
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX` | Associated codex. |
 | `message_id` | `String(20)` | `NOT NULL` | Discord snowflake ID of flagged message. |
 | `channel_pk` | `Integer` | `FK(channels.pk, SET NULL), INDEX, NULLABLE` | Channel where message resides. |
 | `kind` | `String(32)` | `NOT NULL` | Flag type: `failed_tupper`, `ooc_boundary`, `ooc_message`, `manual`. |
@@ -294,7 +294,7 @@ Unified review queue and non-destructive override registry for dialogue attribut
 | `override_flags` | `Integer` | `NULLABLE` | Precomputed 14-bit `SkeletonFlags` bitmask for non-destructive skeleton overlay (`override`). |
 | `resolved_at` | `DateTime(tz=True)` | `NULLABLE` | Resolution timestamp (`NULL` if unresolved). |
 | `resolved_note` | `Text` | `NULLABLE` | Curator note recorded during resolution. |
-| *Constraint* | `uq_backup_flagged_msg` | `UNIQUE(backup_id, message_id)` | Unique flagged message per backup. |
+| *Constraint* | `uq_backup_flagged_msg` | `UNIQUE(backup_id, message_id)` | Unique flagged message per codex. |
 
 #### `seen_discord_users`
 Directory of non-bot human Discord users observed across guild members and message authors, powering writer link suggestions, unlinked-user writer dropdowns, batch writer creation, and RBAC user dropdowns.
@@ -302,15 +302,15 @@ Directory of non-bot human Discord users observed across guild members and messa
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `pk` | `Integer` | `PRIMARY KEY, AUTOINCREMENT` | Surrogate primary key. |
-| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated backup. |
+| `backup_id` | `String(64)` | `FK(backups.backup_id, CASCADE), INDEX, NOT NULL` | Associated codex. |
 | `discord_user_id` | `String(20)` | `NOT NULL` | Discord user snowflake ID. |
 | `username` | `String(128)` | `NOT NULL` | Discord `@username`. |
 | `global_name` | `String(128)` | `NULLABLE` | Global Discord display name (if set). |
 | `nickname` | `String(128)` | `NULLABLE` | Server-specific member nickname (if set). |
 | `is_current_member` | `Boolean` | `NOT NULL, DEFAULT False` | True if present in the latest guild member sync (when Bot has `GUILD_MEMBERS`). |
-| `message_count` | `Integer` | `NOT NULL, DEFAULT 0` | Non-tupper message count observed for this user in the backup. |
+| `message_count` | `Integer` | `NOT NULL, DEFAULT 0` | Non-tupper message count observed for this user in the codex. |
 | `last_seen_at` | `DateTime(tz=True)` | `NULLABLE` | Timestamp of most recent observed message (UTC). |
-| *Constraint* | `uq_backup_seen_user` | `UNIQUE(backup_id, discord_user_id)` | Unique Discord user entry per backup. |
+| *Constraint* | `uq_backup_seen_user` | `UNIQUE(backup_id, discord_user_id)` | Unique Discord user entry per codex. |
 
 #### `schema_version`
 Tracks database schema migrations and current schema version.
@@ -416,7 +416,7 @@ with db_session(backup_id=backup_id, backup_path=backup_path) as session:
 ```
 
 ### 4.5 Centralized PostgreSQL / Cloud SQL Compatibility
-If the environment variable `DATABASE_URL` is set (e.g. `postgresql+psycopg2://user:pass@host/socrates`), `get_engine()` and `get_skeleton_engine()` automatically bind to the centralized database instance (`_central_engine`) instead of per-backup SQLite files. The schema models and column types remain portable between SQLite and PostgreSQL.
+If the environment variable `DATABASE_URL` is set (e.g. `postgresql+psycopg2://user:pass@host/socrates`), `get_engine()` and `get_skeleton_engine()` automatically bind to the centralized database instance (`_central_engine`) instead of per-codex SQLite files. The schema models and column types remain portable between SQLite and PostgreSQL.
 
 ### 4.6 Dedicated Audit Databases
 Security, auth, RBAC, and curation audit events are stored **outside** `backup.sqlite` on a separate `AuditBase` (`audit_logs` in `<backup_dir>/audit.sqlite` and `<DATA_ROOT>/out/global_audit.sqlite`) via [`src/db/audit_models.py`](../src/db/audit_models.py) and [`src/db/audit_service.py`](../src/db/audit_service.py) so audit history stays intact across `upgrade.py` rebuilds and `reset_test_backup.py` resets without SQLite write-lock contention. See [`security.md`](security.md) for the `AuditLog` schema, payload caps, retention pruning, and test isolation.
@@ -434,7 +434,7 @@ Socrates separates **in-memory ORM serialization** ([`src/db/serializers.py`](..
 | **Write / Execution Policy** | Real-time ACID transactions (`session.commit()`). | Pure in-memory reads; zero disk writes and zero `debugFiles` checks. | Exported **only on sync completion/pause/error** and **only when `is_debug_files_enabled()` (`debugFiles`) is `True`**; returns `{}` immediately when disabled without querying the DB. |
 | **Write Mechanism** | SQLAlchemy `db_session` / `skeleton_db_session` + WAL checkin checkpoint. | N/A | Atomic writes via [`save_json_atomic()`](../src/utils/tricks.py). |
 
-Backup registry discovery (`get_backups_index()`) scans direct child directories `Backups/<folder>/backup.sqlite` (or queries `BackupModel` when `DATABASE_URL` is set) with an `mtime_ns`-keyed in-memory cache in [`src/utils/tricks.py`](../src/utils/tricks.py), while `is_debug_files_enabled()` reads `BackupModel.debug_files` from SQLite (or active `BackupContext`). When `debug_files` is enabled, `export_backup_config_snapshot()` in [`src/db/snapshots.py`](../src/db/snapshots.py) also exports `Info/backup_config.json` directly from the SQL models.
+Codex registry discovery (`get_backups_index()`) scans direct child directories `Backups/<folder>/backup.sqlite` (or queries `BackupModel` when `DATABASE_URL` is set) with an `mtime_ns`-keyed in-memory cache in [`src/utils/tricks.py`](../src/utils/tricks.py), while `is_debug_files_enabled()` reads `BackupModel.debug_files` from SQLite (or active `BackupContext`). When `debug_files` is enabled, `export_backup_config_snapshot()` in [`src/db/snapshots.py`](../src/db/snapshots.py) also exports `Info/backup_config.json` directly from the SQL models.
 
 ---
 

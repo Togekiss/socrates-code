@@ -52,9 +52,9 @@ function RequireBackup({
     return (
       <div className="empty-state">
         <Database size={48} className="empty-state-icon" />
-        <h3 className="empty-state-title">No Backup Selected</h3>
+        <h3 className="empty-state-title">No Codex Selected</h3>
         <p className="empty-state-desc">
-          Please select an active backup to explore this section, or create a new backup if you
+          Please select an active Codex to explore this section, or create a new Codex if you
           have not set one up yet.
         </p>
         {backups.length > 0 ? (
@@ -64,7 +64,7 @@ function RequireBackup({
               value=""
               onChange={e => onSelectBackup(e.target.value || null)}
             >
-              <option value="">-- Choose a Backup --</option>
+              <option value="">-- Choose a Codex --</option>
               {backups.map(b => {
                 const id = b.id || b.backup_id;
                 const label = b.name || b.backup_name || b.server_name || id;
@@ -80,9 +80,9 @@ function RequireBackup({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => navigate('/backups/new')}
+            onClick={() => navigate('/codices/new')}
           >
-            <PlusCircle size={16} /> Create New Backup
+            <PlusCircle size={16} /> Create New Codex
           </button>
         ) : null}
       </div>
@@ -157,7 +157,7 @@ function AppContent() {
         infoErrorMsg =
           err && typeof err === 'object' && 'message' in err && typeof (err as Error).message === 'string'
             ? (err as Error).message
-            : 'Failed to load backup state.';
+            : 'Failed to load Codex state.';
         return null;
       }),
       api.getMyWriter(targetId).catch(() => null),
@@ -355,7 +355,7 @@ function AppContent() {
       flagged_messages: '/curation/flagged',
       admin: '/system/admin',
       users: '/system/users',
-      new_backup: '/backups/new',
+      new_backup: '/codices/new',
     };
     navigate(pathToTab[tab] || '/');
   };
@@ -388,7 +388,7 @@ function AppContent() {
           <h1 className="login-title">Welcome to Socrates</h1>
           <p className="login-desc">
             Discord chatlog download, parsing, and analysis platform. Please sign in with Discord to
-            access backups and curation queues.
+            access Codices and curation queues.
           </p>
           <div className="flex-col items-center gap-sm">
             <button
@@ -434,14 +434,14 @@ function AppContent() {
       effectiveRole={effectiveRole}
       roleLevel={roleLevel}
       onLogout={handleLogout}
-      onNewBackup={isInstanceAdmin ? () => navigate('/backups/new') : undefined}
+      onNewBackup={isInstanceAdmin ? () => navigate('/codices/new') : undefined}
     >
       {selectedBackupId && botInGuild === false && (
         <div className="banner-warning" role="status">
           <div className="banner-content">
             <AlertTriangle size={20} className="flex-shrink-0" />
             <div>
-              <strong>Archived Backup</strong> — The bot is no longer in this Discord server (Instance Admin access only).
+              <strong>Archived Codex</strong> — The bot is no longer in this Discord server (Instance Admin access only).
             </div>
           </div>
         </div>
@@ -452,7 +452,7 @@ function AppContent() {
           <div className="banner-content">
             <AlertTriangle size={22} className="flex-shrink-0" />
             <div>
-              <strong>Database schema is outdated:</strong> Backup database is schema v
+              <strong>Database schema is outdated:</strong> Codex database is schema v
               {backupInfo.schema_version ?? 0}, but the application requires v
               {backupInfo.current_schema_version ?? 8}. Please upgrade the database.
             </div>
@@ -726,7 +726,7 @@ function AppContent() {
             }
           />
           <Route
-            path="/backups/new"
+            path="/codices/new"
             element={
               isInstanceAdmin ? (
                 <NewBackupTab
@@ -756,7 +756,7 @@ function AppContent() {
               ) : (
                 <AccessDeniedState
                   title="Administrator Access Required"
-                  message="Only Instance Administrators can create new backups."
+                  message="Only Instance Administrators can create new Codices."
                   onBack={() => navigate('/')}
                 />
               )

@@ -373,7 +373,7 @@ export const RunTab = ({
   if (!backupInfo) {
     return (
       <div className="empty-state">
-        <p className="empty-state-desc">Select a backup to view sync &amp; pipeline controls.</p>
+        <p className="empty-state-desc">Select a Codex to view sync &amp; pipeline controls.</p>
       </div>
     );
   }
@@ -476,7 +476,7 @@ export const RunTab = ({
       return (
         <Badge variant="info">
           <HardDrive size={13} />
-          <span>Full Backup</span>
+          <span>Full</span>
         </Badge>
       );
     }
@@ -502,7 +502,7 @@ export const RunTab = ({
         title: 'Confirm Delete All Unresolved Manual Scene Issues',
         confirmLabel: 'Delete Unresolved Manual Issues',
         body:
-          'Permanently deletes all unresolved manual scene issues in this backup. Auto-detected scene issues and already-resolved issues will NOT be deleted.',
+          'Permanently deletes all unresolved manual scene issues in this Codex. Auto-detected scene issues and already-resolved issues will NOT be deleted.',
       };
     }
     if (pendingMaintenanceAction === 'clear_manual_flagged') {
@@ -510,7 +510,7 @@ export const RunTab = ({
         title: 'Confirm Delete All Unresolved Manual Flagged Messages',
         confirmLabel: 'Delete Unresolved Manual Flagged',
         body:
-          'Permanently deletes all unresolved manual flagged messages in this backup. Auto-detected flagged messages and already-resolved items will NOT be deleted.',
+          'Permanently deletes all unresolved manual flagged messages in this Codex. Auto-detected flagged messages and already-resolved items will NOT be deleted.',
       };
     }
     return null;
@@ -549,7 +549,7 @@ export const RunTab = ({
               title={
                 isConfigLocked
                   ? 'Finish or cancel the current sync before editing configuration.'
-                  : 'Edit backup configuration'
+                  : 'Edit Codex configuration'
               }
             >
               Edit Configuration
@@ -724,7 +724,7 @@ export const RunTab = ({
                 disabled={isAnyRunning || syncStatus === 'paused'}
                 loading={isSyncing && activeAction === 'reindex'}
                 icon={<RotateCw size={12} />}
-                title="Recompute scenes, sessions, and events offline from skeletons.sqlite"
+                title="Recompute Codex indexing (scenes, sessions, and events) offline from skeletons.sqlite"
               >
                 Offline Re-index
               </Button>
@@ -751,7 +751,7 @@ export const RunTab = ({
                   disabled={isAnyRunning || syncStatus === 'paused'}
                   loading={isSyncing && activeAction === 'rescan_local_json'}
                   icon={<FileJson size={12} />}
-                  title="Rebuild skeletons.sqlite bitmasks offline from local Data/*.json files"
+                  title="Rebuild Codex skeletons.sqlite bitmasks offline from local raw Discord message backup Data/*.json files"
                 >
                   Rescan Local JSONs
                 </Button>
@@ -778,7 +778,7 @@ export const RunTab = ({
           <div className="flex-row items-center justify-between flex-wrap gap-sm">
             <div>
               <h3 className="m-0 text-primary" style={{ fontSize: '1.05rem' }}>
-                Backup &amp; Curation Maintenance
+                Codex &amp; Curation Maintenance
               </h3>
               <p className="text-muted text-sm m-0" style={{ marginTop: '0.2rem' }}>
                 Cleanup actions for unreferenced characters and unresolved manual curation entries.
@@ -926,8 +926,8 @@ export const RunTab = ({
             This operation is <strong>archive-safe and non-destructive</strong>: previously archived
             deleted messages are preserved with <code>is_deleted</code> flags (
             {storageMode === 'full'
-              ? 'Data/*.json files merge cleanly without overwriting deleted history'
-              : 'skeleton history stays intact'}
+              ? 'raw Discord message backup Data/*.json files merge cleanly without overwriting deleted history'
+              : 'Codex skeleton history stays intact'}
             ), unselected previously synced categories and deleted channels remain preserved, and
             user message counts are recalculated idempotently.
           </p>

@@ -100,7 +100,7 @@ export const AddFlaggedMessageModal: React.FC<AddFlaggedMessageModalProps> = ({
             className="input"
           />
           <span className="text-muted text-sm">
-            Any message in this backup can be flagged for character attribution or OOC exclusion.
+            Any message in this Codex can be flagged for character attribution or OOC exclusion.
           </span>
         </div>
 

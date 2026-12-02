@@ -30,7 +30,9 @@ Socrates runs both locally and in hosted cloud infrastructure (GCP Cloud Run + F
 Supported workflows include:
 - Three storage modes (`backupless`, `full`, and one-way `offline` archiving) with resumable per-channel sync and 24-hour edit/delete lookback.
 - Dedicated engines for narrative RP scenes, chatroom sessions, and multi-channel events, plus non-destructive curator overrides and same-server selective imports.
-- Discord OAuth2 PKCE authentication, 5-tier per-backup RBAC, and dedicated audit logging.
+- Discord OAuth2 PKCE authentication, 5-tier per-Codex RBAC, and dedicated audit logging.
+
+> **Terminology Note:** In the Socrates UI, each workspace is called a **Codex** (plural: **Codices**, route `/codices/new`). Backend code, SQLite files (`backup.sqlite`), storage folders (`Backups/`), and API paths (`/api/backups/...`) retain **`backup`** identifiers (mirroring Discord's **Server** vs. **`guild`** convention), and `src/backup_server.py` uses `backup` as a verb (*to back up a Discord server*).
 
 ---
 
@@ -39,7 +41,7 @@ Supported workflows include:
 - **Backend:** Python 3.12+ (FastAPI) running in a Docker container on **Google Cloud Run** (or locally via Uvicorn).
 - **Frontend:** Vite + React + TypeScript deployed to **Firebase Hosting** (or locally via `npm run dev`).
 - **Data Persistence:**
-  - **`backup.sqlite` (Schema v8):** Runtime single source of truth per backup for configuration, RBAC, channels, characters, writers, groups, scenes, sessions, events, issues, and curation overrides.
+  - **`backup.sqlite` (Schema v8):** Runtime single source of truth per Codex for configuration, RBAC, channels, characters, writers, groups, scenes, sessions, events, issues, and curation overrides.
   - **`skeletons.sqlite` (`WITHOUT ROWID`):** Compact zero-prose structural message index + 14-bit `SkeletonFlags` enabling fast incremental/offline re-indexing and Backupless mode.
   - **`audit.sqlite` & `global_audit.sqlite`:** Dedicated security and curation audit logs.
   - **Raw Chatlogs (`Data/*.json`, `"full"`/`"offline"` modes only):** Stored locally or on **GCS** via GCS FUSE (`/mnt/socrates-data` using `SOCRATES_DATA_DIR`, backed by a `/tmp` RAM SQLite cache in production).
@@ -69,7 +71,7 @@ Comprehensive technical documentation lives in [`docs/`](docs/README.md):
 
 ```text
 socrates/
-├── Backups/                 # Per-backup folders (backup.sqlite, skeletons.sqlite, audit.sqlite, optional Data/*.json)
+├── Backups/                 # Per-Codex folders (backup.sqlite, skeletons.sqlite, audit.sqlite, optional Data/*.json)
 ├── docs/                    # Canonical docs, reference/ specs, and historical archives
 ├── out/                     # Global server logs & global_audit.sqlite
 ├── res/                     # Global config defaults (config.json), emoji_index.json, dynamic path constants
@@ -148,6 +150,6 @@ Given the use of Tupperbox to send messages as roleplaying characters, native Di
 - **Scheduled Syncs:** Optional automated weekly sync jobs.
 - **Character Profiles:** Expand character information with flavor text amd custom filters.
 - **Character Relationships:** Track relationships between characters.
-- **Backup Wiki:** Small customizable wiki to explain the setting, factions, lore, locations.
-- **Backup Upload:** Ability to generate backups from uploaded .JSON files
+- **Codex Wiki:** Small customizable wiki to explain the setting, factions, lore, locations.
+- **Backup Upload:** Ability to generate Codices from uploaded .JSON files
 - **Summaries:** Generate scene summaries with a lightweight local text extractor (NOT GENAI)

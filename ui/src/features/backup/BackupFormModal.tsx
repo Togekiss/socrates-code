@@ -21,7 +21,7 @@ export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSecti
 
   const modeBadgeVariant = isFull ? 'info' : isOffline ? 'neutral' : 'accent';
   const modeLabel = isFull
-    ? 'Full Backup'
+    ? 'Full'
     : isOffline
     ? 'Offline / Archived'
     : 'Backupless';
@@ -34,10 +34,10 @@ export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSecti
   );
 
   const modeDescription = isOffline
-    ? 'Frozen local/archived backup. Discord syncing is disabled; Offline Re-index and local JSON rescans (if Data/*.json files exist) remain available.'
+    ? 'Frozen local/archived Codex. Discord syncing is disabled; Offline Re-index and local JSON rescans (if Data/*.json files exist) remain available.'
     : isFull
-    ? 'Stores SQLite skeletons alongside full DCE-compatible Data/*.json archives. Storage mode is immutable between Backupless and Full; use Archive Backup for a one-way transition to Offline mode.'
-    : 'Stores lightweight SQLite skeletons with on-demand Discord message hydration. Storage mode is immutable between Backupless and Full; use Archive Backup for a one-way transition to Offline mode.';
+    ? 'Stores SQLite skeletons alongside raw Discord message backups in DCE-compatible Data/*.json files. Storage mode is immutable between Backupless and Full; use Archive Codex for a one-way transition to Offline mode.'
+    : 'Indexes this Codex without storing raw Discord message backups (lightweight SQLite skeletons with on-demand message hydration). Storage mode is immutable between Backupless and Full; use Archive Codex for a one-way transition to Offline mode.';
 
   return (
     <div className="flex-col gap-sm">
@@ -76,11 +76,11 @@ export const BackupStorageModeModalSection: React.FC<BackupStorageModeModalSecti
             icon={<Archive size={14} />}
             title={
               isSyncLocked
-                ? 'Finish or cancel the current sync before archiving this backup.'
-                : 'Convert this backup one-way into Offline / Archived mode'
+                ? 'Finish or cancel the current sync before archiving this Codex.'
+                : 'Convert this Codex one-way into Offline / Archived mode'
             }
           >
-            Archive Backup
+            Archive Codex
           </Button>
         )}
       </div>
@@ -119,7 +119,7 @@ export const BackupFormModal: React.FC<BackupFormModalProps> = ({
 
   const modalTitle = (
     <div className="flex-row items-center gap-xs flex-wrap">
-      <span>Configure Backup: {backupTitle}</span>
+      <span>Configure Codex: {backupTitle}</span>
       {serverId && (
         <span className="text-secondary" style={{ fontSize: '0.85em', fontWeight: 'normal' }}>
           ({serverId})

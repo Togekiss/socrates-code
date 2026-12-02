@@ -24,7 +24,7 @@ export const BackupStatusGuard: React.FC<BackupStatusGuardProps> = ({ title, gua
     return (
       <div className="glass-panel p-lg">
         <h2>{title}</h2>
-        <p className="text-secondary">Loading backup status...</p>
+        <p className="text-secondary">Loading Codex status...</p>
       </div>
     );
   }
@@ -46,7 +46,7 @@ export const BackupStatusGuard: React.FC<BackupStatusGuardProps> = ({ title, gua
         <h2>{title}</h2>
         <div className="banner-danger mt-md">
           <span className="text-md">
-            This backup database uses an outdated schema (v{effectiveBackupInfo?.schema_version ?? '?'}) and cannot be queried until it is upgraded from the Status tab.
+            This Codex database uses an outdated schema (v{effectiveBackupInfo?.schema_version ?? '?'}) and cannot be queried until it is upgraded from the Status tab.
           </span>
         </div>
       </div>
@@ -59,8 +59,8 @@ export const BackupStatusGuard: React.FC<BackupStatusGuardProps> = ({ title, gua
         <h2>{title}</h2>
         <p className="text-secondary">
           {isSyncing
-            ? 'Initial backup sync is running. Content will unlock as soon as the first channel commits.'
-            : 'Backup has no committed data yet. Run a sync from the Pipeline & Run tab first.'}
+            ? 'Initial Codex sync is running. Content will unlock as soon as the first channel commits.'
+            : 'Codex has no committed data yet. Run a sync from the Pipeline & Run tab first.'}
         </p>
       </div>
     );

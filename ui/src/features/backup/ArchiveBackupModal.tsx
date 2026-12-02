@@ -35,7 +35,7 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
           : await api.archiveBackup(backupId, { download_jsons: downloadJsons, final_sync: false });
       onArchived(res);
     } catch (err) {
-      setError(getErrorMessage(err, 'Failed to archive backup.'));
+      setError(getErrorMessage(err, 'Failed to archive Codex.'));
       setArchiving(false);
     }
   };
@@ -43,17 +43,17 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
   const modalTitle = (
     <div className="flex-row items-center gap-xs">
       <Archive size={18} style={{ color: 'var(--warning)' }} />
-      <span>Archive Backup: {backupName}</span>
+      <span>Archive Codex: {backupName}</span>
     </div>
   );
 
   const confirmLabel =
     currentMode === 'full'
       ? finalSync
-        ? 'Run Final Sync & Archive'
-        : 'Archive Now'
+        ? 'Run Final Sync & Archive Codex'
+        : 'Archive Codex'
       : downloadJsons
-      ? 'Download JSONs & Archive'
+      ? 'Download JSONs & Archive Codex'
       : 'Freeze Skeleton-Only Now';
 
   const footer = (
@@ -99,8 +99,8 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
           </div>
           <p style={{ margin: 0, fontSize: '0.825rem', lineHeight: 1.5 }}>
             Archiving sets <code>storageMode</code> permanently to <strong>Offline / Archived</strong> and
-            freezes all future Discord syncs. This cannot be reversed on this backup (though you can
-            later import its characters, writers, and curation into a new live backup).
+            freezes all future Discord syncs. This cannot be reversed on this Codex (though you can
+            later import its characters, writers, and curation into a new live Codex).
           </p>
         </div>
 
@@ -136,7 +136,7 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
             <p className="text-muted m-0" style={{ fontSize: '0.8rem', lineHeight: 1.45, paddingLeft: '1.4rem' }}>
               {finalSync
                 ? 'Runs one last incremental Discord sync first, then transitions automatically to Offline mode when finished.'
-                : 'Locks this Full Backup immediately to Offline mode using the existing Data/*.json files and SQLite databases.'}
+                : 'Locks this Codex immediately to Offline mode using the existing raw Discord message backup Data/*.json files and SQLite databases.'}
             </p>
           </div>
         ) : (
@@ -163,12 +163,12 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
               />
               <div className="flex-col gap-xs">
                 <strong style={{ fontSize: '0.875rem', color: 'var(--text-primary)' }}>
-                  Download JSONs &amp; Archive (Recommended while server is live)
+                  Download JSONs &amp; Archive Codex (Recommended while server is live)
                 </strong>
                 <span className="text-secondary" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
-                  Downloads full <code>Data/*.json</code> histories for all non-deleted channels (both
-                  selected and unselected), preserves already-deleted channels as skeleton-only, and
-                  switches to Offline mode once complete.
+                  Downloads raw Discord message backup <code>Data/*.json</code> histories for all
+                  non-deleted channels (both selected and unselected), preserves already-deleted
+                  channels as skeleton-only, and switches to Offline mode once complete.
                 </span>
               </div>
             </label>
@@ -198,7 +198,7 @@ export const ArchiveBackupModal: React.FC<ArchiveBackupModalProps> = ({
                   Freeze Skeleton-Only Now (Server deleted/unavailable)
                 </strong>
                 <span className="text-secondary" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
-                  Immediately freezes this backup into Offline mode with zero Discord API calls.
+                  Immediately freezes this Codex into Offline mode with zero Discord API calls.
                   Existing skeletons and curation stay intact, while <code>Rescan Local JSONs</code>{' '}
                   remains unavailable.
                 </span>

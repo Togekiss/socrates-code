@@ -289,7 +289,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (onNewBackup) {
       onNewBackup();
     } else {
-      navigate('/backups/new');
+      navigate('/codices/new');
     }
     if (onCloseMobile) {
       onCloseMobile();
@@ -334,13 +334,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Active Backup Header Section */}
+      {/* Active Codex Header Section */}
       <div className="sidebar-backup-section">
         {isCollapsed ? (
           <>
             <div
               className="sidebar-backup-badge"
-              title={activeBackupName ? `Active Backup: ${activeBackupName}` : 'No backup selected'}
+              title={activeBackupName ? `Active Codex: ${activeBackupName}` : 'No Codex selected'}
             >
               {activeBackupInitials}
             </div>
@@ -349,8 +349,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 className="btn btn-ghost btn-icon btn-sm"
                 onClick={handleCreateNewBackup}
-                title="Create New Backup"
-                aria-label="Create New Backup"
+                title="Create New Codex"
+                aria-label="Create New Codex"
               >
                 <Plus size={16} />
               </button>
@@ -359,7 +359,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <>
             <label htmlFor="active-backup-select" className="sidebar-backup-label">
-              Active Backup
+              Active Codex
             </label>
             <select
               id="active-backup-select"
@@ -373,7 +373,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               disabled={!user || backups.length === 0}
             >
               <option value="">
-                {!user ? 'Log in to select...' : backups.length === 0 ? 'No backups found' : '-- Select Backup --'}
+                {!user ? 'Log in to select...' : backups.length === 0 ? 'No Codices found' : '-- Select Codex --'}
               </option>
               {backups.map(b => {
                 const id = b.id || b.backup_id;
@@ -391,7 +391,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="btn btn-secondary btn-sm"
                 onClick={handleCreateNewBackup}
               >
-                <PlusCircle size={14} /> New Backup
+                <PlusCircle size={14} /> New Codex
               </button>
             )}
           </>

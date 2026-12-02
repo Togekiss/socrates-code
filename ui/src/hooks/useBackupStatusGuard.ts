@@ -67,7 +67,7 @@ export function useBackupStatusGuard({
         if (cancelled) return;
         console.error(err);
         setFetchedStatus(null);
-        setLocalBackupError(getErrorMessage(err, 'Failed to load backup information.'));
+        setLocalBackupError(getErrorMessage(err, 'Failed to load Codex information.'));
       })
       .finally(() => {
         if (!cancelled) setLocalBackupLoading(false);

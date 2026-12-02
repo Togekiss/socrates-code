@@ -67,10 +67,10 @@ flowchart TD
 ## 2. Reversible Test Ground & Reset Strategy
 
 ### The Rule of Test Isolation
-- **Never mutate live backups:** Live server backups (such as `Backups/Elysium`) must never be modified by automated tests.
+- **Never mutate live Codices:** Live server Codices (such as `Backups/Elysium`) must never be modified by automated tests.
 - **Dedicated Test Backup (`Elysium-sql-tests`):** All integration and API tests target `Backups/Elysium-sql-tests` (ID: `1791895360`).
 - **Pristine Seed (`Elysium-sql-tests-clean`):** An unmutated baseline copy resides in `Backups/Elysium-sql-tests-clean/`. Contains base RP channels, chatrooms, base event channels (`#hotel-lobby`, `#game-booths`, `#medical-tent`), threads (`Tamina Freaky Hours~`, `Room 4`), and incremental update channels (`#room-9` in `NSFW Events`).
-- **Test Isolation for Schema Downgrades:** In `TestOutdatedSchemaEndpoint` (`tests/test_api_core.py`), the test operates strictly on ephemeral `TEST_BACKUP_ID = "1791895360"`. In `setUpClass`, it dynamically deletes `SchemaVersionModel` records and stamps version 3 (`stamp_schema_version(session, 3)`), running tests in an outdated state, and calls `reset_test_backup()` in `tearDownClass` to guarantee clean restoration without polluting live user backups.
+- **Test Isolation for Schema Downgrades:** In `TestOutdatedSchemaEndpoint` (`tests/test_api_core.py`), the test operates strictly on ephemeral `TEST_BACKUP_ID = "1791895360"`. In `setUpClass`, it dynamically deletes `SchemaVersionModel` records and stamps version 3 (`stamp_schema_version(session, 3)`), running tests in an outdated state, and calls `reset_test_backup()` in `tearDownClass` to guarantee clean restoration without polluting live user Codices.
 
 ### Resetting the Test Backup
 Whenever manual or automated tests mutate `Elysium-sql-tests`, run the one-step reset utility:
@@ -107,7 +107,7 @@ When database models in [`src/db/models.py`](../src/db/models.py) are updated:
 :: 2. Execute upgrade with automatic safety backup (.bak)
 .venv\Scripts\python.exe src/db/upgrade.py --backup-id <id>
 
-:: 3. Upgrade all backups
+:: 3. Upgrade all codices
 .venv\Scripts\python.exe src/db/upgrade.py --all
 ```
 This preserves all manually curated writers, characters, groups, aliases, message overrides, and resolved curation decisions while rebuilding tables cleanly to match the newest SQLAlchemy schema.

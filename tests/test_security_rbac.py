@@ -696,12 +696,14 @@ class TestRBACResolutionAndConfig(unittest.TestCase):
                             },
                             cookies=admin_cookies,
                         )
+                        r_blocked = client.get(
+                            f"/api/backups/{TEST_BACKUP_ID}/curation/summary",
+                            cookies=curator_cookies,
+                        )
+                        self.assertEqual(r_blocked.status_code, 403)
                         self.assertEqual(
-                            client.get(
-                                f"/api/backups/{TEST_BACKUP_ID}/curation/summary",
-                                cookies=curator_cookies,
-                            ).status_code,
-                            403,
+                            r_blocked.json()["detail"],
+                            "Your access to this Codex is blocked",
                         )
                         # Blocked user is also excluded from /api/backups and /api/backups-paths
                         self.assertEqual(
@@ -1256,11 +1258,24 @@ class TestRBACEndpointEnforcement(unittest.TestCase):
                 self.client.get("/api/config/global", cookies=server_admin_cookies).status_code,
                 403,
             )
+            r_archived_denied = self.client.get(
+                f"/api/backups/{ARCHIVED_BACKUP_ID}", cookies=server_admin_cookies
+            )
+            self.assertEqual(r_archived_denied.status_code, 403)
+            self.assertEqual(r_archived_denied.json()["detail"], "Access denied for this Codex")
+
+            archived_member_cookies = session_cookie(
+                UID_ADMIN,
+                guilds=[{"id": ARCHIVED_GUILD_ID, "permissions": 0}],
+                jti="jti-sa-arch",
+            )
+            r_bot_gone = self.client.get(
+                f"/api/backups/{ARCHIVED_BACKUP_ID}", cookies=archived_member_cookies
+            )
+            self.assertEqual(r_bot_gone.status_code, 403)
             self.assertEqual(
-                self.client.get(
-                    f"/api/backups/{ARCHIVED_BACKUP_ID}", cookies=server_admin_cookies
-                ).status_code,
-                403,
+                r_bot_gone.json()["detail"],
+                "Bot is no longer in this Codex's server",
             )
 
             # InstanceAdmin accesses global config and archived backups

@@ -10,12 +10,12 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 
 - **Top-Level Modules & Aliases:**
   - `@/*` path alias configured in `ui/tsconfig.app.json` and `ui/vite.config.ts` pointing to `ui/src/*`.
-  - `App.tsx`: Root router/shell, backup catalog/selection, auth & RBAC access guards (`AccessDeniedState`), single global sync poll loop, and `beforeunload` warning.
+  - `App.tsx`: Root router/shell, `/codices/new` creation route, Codex catalog/selection, auth & RBAC access guards (`AccessDeniedState`), single global sync poll loop, and `beforeunload` warning.
   - `api.ts`: Strongly typed HTTP fetch client (`api`) targeting `API_BASE = '/api'` (Vite dev proxy locally, Firebase Hosting rewrite in production).
   - `types.ts`: Strict TypeScript domain interfaces matching backend payloads (no unchecked `any`) and shared navigation types (`TabType`).
   - `index.css` & `styles/`: Design-system CSS split into `tokens.css` (dark/light semantic variables, spacing, radius, z-index), `base.css` (reset, typography, scrollbars, animations), and `components.css` (surfaces, buttons, chips, segmented controls, modals).
 - **Shared Hooks (`ui/src/hooks/`):**
-  - `useBackupStatusGuard.ts`: Computes backup readiness, schema status, `canRead`, and `canMutate` across archive/curation tabs.
+  - `useBackupStatusGuard.ts`: Computes Codex readiness, schema status, `canRead`, and `canMutate` across archive/curation tabs.
   - `useArchiveRoster.ts`: Shared cached character/writer roster loader for edit/curation modals.
 - **Shared Utilities (`ui/src/utils/`):**
   - `rbac.ts`: `ROLE_LEVELS`, `hasMinRole`, `getEffectiveRole`, `getEffectiveRoleLevel`, `formatRoleLabel`, plus XSS-safe `safeDiscordUrl()` and `safeDiscordAvatarUrl()`.
@@ -37,7 +37,7 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
   - Deduplicates concurrent in-flight `GET` requests by URL via `inFlightGetRequests`.
   - Attaches `X-Requested-With: Socrates-UI` on mutating requests and sends `X-CSRF-Token` sourced from `/api/auth/me` (never hardcoded or persisted outside memory).
 - **UI RBAC & Self-Service Gating (`utils/rbac.ts`):**
-  - `Sidebar` and `App.tsx` hide or block tabs below the caller's effective backup role (`viewer < participant < curator < server_admin < instance_admin`), displaying `AccessDeniedState` when unauthorized and an Archived Backup notice when `bot_in_guild` is `false` for `instance_admin`.
+  - `Sidebar` and `App.tsx` hide or block tabs below the caller's effective Codex role (`viewer < participant < curator < server_admin < instance_admin`), displaying `AccessDeniedState` when unauthorized and an Archived Codex notice when `bot_in_guild` is `false` for `instance_admin`.
   - All external Discord message jump links pass through `safeDiscordUrl()` (`https:` on `discord.com`, `ptb.discord.com`, `canary.discord.com`, `discordapp.com`) and avatars through `safeDiscordAvatarUrl()`.
 - **Local Dev Login Stripping:** Dev login UI/client code is gated on `import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEV_LOGIN === 'true'`, so Vite dead-code eliminates it from production `ui/dist/` builds.
 
@@ -45,7 +45,7 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 
 ## 3. Sync Polling, Non-Blocking Reads & Key View Contracts
 
-- **Single Global Status Poller (`App.tsx`):** `App.tsx` guards concurrent backup loads with `activeBackupIdRef`, runs a single in-flight-guarded `3.0s` `pollBackupStatus()` timer while `sync_status === 'syncing'` or upgrading, attaches `window.beforeunload` protection, refreshes curation summary counts on completion, and accepts optimistic updates from `RunTab`.
+- **Single Global Status Poller (`App.tsx`):** `App.tsx` guards concurrent Codex loads with `activeBackupIdRef`, runs a single in-flight-guarded `3.0s` `pollBackupStatus()` timer while `sync_status === 'syncing'` or upgrading, attaches `window.beforeunload` protection, refreshes curation summary counts on completion, and accepts optimistic updates from `RunTab`.
 - **Non-Blocking Browsing (`useBackupStatusGuard.ts`):**
   - `canRead`: Allows browsing already-committed channels, scenes, sessions, events, and characters while `sync_status` is `'syncing'` or `'paused'` (showing a non-blocking banner via `<BackupStatusGuard>`).
   - `canMutate`: Disables write actions (curation edits, config saves, splits/merges) whenever `sync_status` is `'syncing'` **or** `'paused'` (matching server-side `check_not_syncing()`).
@@ -71,5 +71,5 @@ Built with React, TypeScript, Vite, Lucide icons, and TanStack Virtualizer:
 - **TanStack Virtualizer Dynamic Row Heights:** Expandable accordions (`GroupCard`, excerpt accordions, participant timelines) change row heights after mount. Always pass `ref={virtualizer.measureElement}` and `data-index={virtualRow.index}` on the virtual row wrapper so items re-measure and never overlap.
 - **Infinite Pagination Loop Prevention:** Paginated lists initialize `hasMore = false` and guard auto-loading when results are empty or `error` is truthy so API failures render an explicit `.banner-danger` instead of looping or masquerading as empty results.
 - **Ghost Groups Under `"★ By Me"` / Search:** Group membership loads alongside characters; when `byMe` or search filters are active, `CharactersTab` filters out groups whose members have zero intersection with the filtered character set.
-- **Unlinked Writer Trap (`"★ By Me"`):** Authenticated users whose Discord ID is not yet linked to a writer in the active backup (`myWriter === null`) see `<UnlinkedWriterBanner>` with a shortcut to **Writers** instead of a silent empty list.
+- **Unlinked Writer Trap (`"★ By Me"`):** Authenticated users whose Discord ID is not yet linked to a writer in the active Codex (`myWriter === null`) see `<UnlinkedWriterBanner>` with a shortcut to **Writers** instead of a silent empty list.
 - **Discord Snowflake Precision in JavaScript:** 64-bit Discord IDs exceed `Number.MAX_SAFE_INTEGER` ($2^{53} - 1$). Treat all snowflakes strictly as `string` in TypeScript types, API payloads, and URL builders.

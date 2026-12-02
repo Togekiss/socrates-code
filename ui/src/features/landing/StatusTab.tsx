@@ -87,7 +87,7 @@ export const StatusTab = ({
         if (!cancelled) setInfo(res);
       })
       .catch(err => {
-        if (!cancelled) setError(err?.message || 'Failed to load backup state.');
+        if (!cancelled) setError(err?.message || 'Failed to load Codex state.');
       });
 
     api
@@ -113,9 +113,9 @@ export const StatusTab = ({
     return (
       <div className="empty-state">
         <Database size={48} className="empty-state-icon" />
-        <h2 className="empty-state-title">Please select a backup</h2>
+        <h2 className="empty-state-title">Please select a Codex</h2>
         <p className="empty-state-desc">
-          Please select a backup from the dropdown menu to view its status.
+          Please select a Codex from the dropdown menu to view its status.
         </p>
       </div>
     );
@@ -127,7 +127,7 @@ export const StatusTab = ({
         <div className="banner-content">
           <AlertCircle size={28} className="flex-shrink-0" />
           <div>
-            <h3 className="banner-title">Error Loading Backup</h3>
+            <h3 className="banner-title">Error Loading Codex</h3>
             <p className="banner-subtitle">{error}</p>
           </div>
         </div>
@@ -138,7 +138,7 @@ export const StatusTab = ({
   if (!info) {
     return (
       <PanelSurface className="text-secondary" style={{ padding: '2rem' }}>
-        Loading status...
+        Loading Codex status...
       </PanelSurface>
     );
   }
@@ -383,7 +383,7 @@ export const StatusTab = ({
               )}
               <span>
                 {storageMode === 'full'
-                  ? 'Full Backup'
+                  ? 'Full'
                   : storageMode === 'offline'
                   ? 'Offline / Archived'
                   : 'Backupless'}
@@ -494,10 +494,10 @@ export const StatusTab = ({
           </div>
         )}
 
-        {/* Dataset Statistics */}
+        {/* Codex Statistics */}
         <div>
           <h3 className="sidebar-group-title" style={{ padding: 0, marginBottom: '0.75rem' }}>
-            Dataset Overview
+            Codex Overview
           </h3>
           <div className="stat-cards-grid">
             <StatCard

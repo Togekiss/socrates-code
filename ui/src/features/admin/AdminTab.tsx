@@ -318,7 +318,7 @@ export const AdminTab = ({ onRefreshSummary }: AdminTabProps) => {
       {/* Global Audit Log Section */}
       <AuditLogViewer
         title="Global Audit Log"
-        description="Authentication events, InstanceAdmin actions, and cross-backup security denials (UTC)."
+        description="Authentication events, InstanceAdmin actions, and cross-Codex security denials (UTC)."
         fetchLogs={api.getGlobalAuditLogs}
         showBackupColumn
       />

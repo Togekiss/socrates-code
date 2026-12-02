@@ -426,17 +426,17 @@ def resolve_backup_role(
     server_id = str(entry.get("server_id") or "")
     authorized_guilds = extract_user_guild_ids_fn(actor)
     if not server_id or server_id not in authorized_guilds:
-        raise HTTPException(status_code=403, detail="Access denied for this backup")
+        raise HTTPException(status_code=403, detail="Access denied for this Codex")
 
     live_bot_guilds = effective_bot_guilds_fn(actor)
     if server_id not in live_bot_guilds:
-        raise HTTPException(status_code=403, detail="Bot is no longer in this backup's server")
+        raise HTTPException(status_code=403, detail="Bot is no longer in this Codex's server")
 
     rbac_cfg = load_backup_rbac_config(base_path, backup_id=backup_id, include_user_roles=True)
     user_id = str(actor.get("sub") or actor.get("id") or "").strip()
 
     if user_id and user_id in set(rbac_cfg["blockedUserIds"]):
-        raise HTTPException(status_code=403, detail="Your access to this backup is blocked")
+        raise HTTPException(status_code=403, detail="Your access to this Codex is blocked")
 
     if actor.get("auth_method") == "dev" and not is_production and socrates_env == "development":
         dev_role = str(actor.get("dev_role") or "viewer").strip().lower()

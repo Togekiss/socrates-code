@@ -14,7 +14,7 @@ This document specifies how Socrates synchronizes Discord servers, stores messag
 | **Re-indexing Source** | `skeletons.sqlite` | `skeletons.sqlite` (or `Data/*.json` with `--rescan-json`) | `skeletons.sqlite` (or `Data/*.json` with `--rescan-json`) |
 | **Archive Conversion** | One-way to `offline` via `POST /archive` (`--archive`, downloads missing `Data/`) | One-way to `offline` via `POST /archive` (final local snapshot, no Discord calls) | Terminal archival state (`PUT /config` blocks `storageMode` edits) |
 
-- **Storage-Mode Immutability:** `storageMode` is chosen at backup creation (`GlobalConfigSchema` / `BackupModel.storage_mode`). `PUT /api/backups/{id}/config` rejects `storageMode` changes (`400`); transitioning into `"offline"` is exclusively a one-way action via `POST /api/backups/{id}/archive`.
+- **Storage-Mode Immutability:** `storageMode` is chosen at Codex creation (`GlobalConfigSchema` / `BackupModel.storage_mode`). `PUT /api/backups/{id}/config` rejects `storageMode` changes (`400`); transitioning into `"offline"` is exclusively a one-way action via `POST /api/backups/{id}/archive`.
 - **Default Flat Paths & Legacy Preservation:** In `"full"` and `"offline"` modes, new channels export to `Data/<channel_discord_id>.json` unless `--human-friendly-paths` is passed, while any channel file already present on disk keeps its recorded `ChannelModel.path`.
 
 ---
@@ -91,7 +91,7 @@ Channels in `admin.eventCategories` use a 3-stage cross-channel engine:
 
 ---
 
-## 5. Selective Cross-Backup Import & Link Heuristics
+## 5. Selective Cross-Codex Import & Link Heuristics
 
 - **Selective Same-Server Import (`import_service.py`):** `POST /api/backups` accepts `import_options` (`source_backup_id`, `import_writers`, `import_characters`, `import_curation`, `import_rbac`) validated by `ImportOptionsSchema` (`import_curation` requires `import_characters`). Writers, characters/groups, and RBAC copy pre-sync; scene/event curation is staged in `.pending_curation_import.json` (rolled back if sync launch fails), filtered by `prune_incompatible_pending_curation_imports()` against actual post-sync `ChannelModel.indexed_kind`, and applied by `finalize_curation_import_post_sync()`.
 - **Writer Link Suggestions (`find_writer_links.py`):** Matches `SeenDiscordUserModel` entries and non-tupper `FlaggedMessageModel.author` metadata against writer names/aliases using numeric float confidence tiers (`0.95` exact match, `0.90` token match, `0.85` token overlap, `0.75` word-bounded substring), pairing cleanly with batch acceptance (`POST /writers/link-suggestions/accept-all`) and batch writer creation (`POST /writers/create-from-discord-users`).

@@ -51,18 +51,18 @@ Authorization is implemented across [`src/rbac.py`](../src/rbac.py), [`src/serve
 ### 3.1 Role Hierarchy (`ROLE_LEVELS`)
 | Role | Level | Scope | How Determined |
 |---|---|---|---|
-| **`instance_admin`** | 5 | Global (all backups & system admin) | Discord `sub` listed in `SOCRATES_INSTANCE_ADMINS` (or local dev session with `SOCRATES_DEV_ROLE=instance_admin`). |
-| **`server_admin`** | 4 | Per-backup / per-guild | Discord guild `owner`, Discord permissions `0x8` (`ADMINISTRATOR`) or `0x20` (`MANAGE_GUILD`), or Discord guild role matching `rbac.adminRoleIds`. |
-| **`curator`** | 3 | Per-backup / per-guild | Discord guild member role matching `rbac.curatorRoleIds`. |
-| **`participant`** | 2 | Per-backup / per-guild | Discord guild member role matching `rbac.participantRoleIds`. |
-| **`viewer`** | 1 | Per-backup / per-guild | Authenticated guild member without higher roles, or any non-admin user listed in `rbac.restrictedUserIds`. |
+| **`instance_admin`** | 5 | Global (all Codices & system admin) | Discord `sub` listed in `SOCRATES_INSTANCE_ADMINS` (or local dev session with `SOCRATES_DEV_ROLE=instance_admin`). |
+| **`server_admin`** | 4 | Per-Codex / per-guild | Discord guild `owner`, Discord permissions `0x8` (`ADMINISTRATOR`) or `0x20` (`MANAGE_GUILD`), or Discord guild role matching `rbac.adminRoleIds`. |
+| **`curator`** | 3 | Per-Codex / per-guild | Discord guild member role matching `rbac.curatorRoleIds`. |
+| **`participant`** | 2 | Per-Codex / per-guild | Discord guild member role matching `rbac.participantRoleIds`. |
+| **`viewer`** | 1 | Per-Codex / per-guild | Authenticated guild member without higher roles, or any non-admin user listed in `rbac.restrictedUserIds`. |
 
-### 3.2 Guild & Per-Backup Resolution
-- **Live Guild & Bot Membership:** Non-`instance_admin` callers must belong to the backup's `server_id` (`authorized_guilds`) **and** the bot must currently be in that guild (`live_bot_guilds`, otherwise `403`). `instance_admin` retains access to archived/disconnected backups (`bot_in_guild: false`), and the UI displays an Archived Backup notice banner.
-- **Per-Backup `rbac` Config (`backup_rbac_entries` SQL table):** Managed by `server_admin+` via `GET/PUT /api/backups/{backup_id}/rbac` and the `System > Users` tab ([`ui/src/features/users/UsersTab.tsx`](../ui/src/features/users/UsersTab.tsx)):
+### 3.2 Guild & Per-Codex Resolution
+- **Live Guild & Bot Membership:** Non-`instance_admin` callers must belong to the Codex's `server_id` (`authorized_guilds`) **and** the bot must currently be in that guild (`live_bot_guilds`, otherwise `403`). `instance_admin` retains access to archived/disconnected Codices (`bot_in_guild: false`), and the UI displays an Archived Codex notice banner.
+- **Per-Codex `rbac` Config (`backup_rbac_entries` SQL table):** Managed by `server_admin+` via `GET/PUT /api/backups/{backup_id}/rbac` and the `System > Users` tab ([`ui/src/features/users/UsersTab.tsx`](../ui/src/features/users/UsersTab.tsx)):
   - `adminRoleIds`, `curatorRoleIds`, `participantRoleIds`: Discord role IDs (`^\d{15,22}$`).
   - `restrictedUserIds`: Discord user IDs clamped to `viewer` (overrides `curator`/`participant` roles, but not `server_admin` or `instance_admin`).
-  - `blockedUserIds`: Discord user IDs denied access (`403`) to the backup.
+  - `blockedUserIds`: Discord user IDs denied access (`403`) to the Codex.
 - **Discord Bot API Caching & `429` Backoff:** Bot guild and member role lookups (`src/server.py`, `src/rbac.py`) use per-key `threading.Lock` / async single-flight locks, TTL caches (`600s` for bot guilds, `300s` for guild/member roles), `Retry-After` clamping (`1.0–120.0s`, default `15.0s`), and `5.0s` error backoff with stale-while-error cache fallback.
 
 ### 3.3 Participant Self-Service & Privacy Controls
@@ -86,7 +86,7 @@ Authorization is implemented across [`src/rbac.py`](../src/rbac.py), [`src/serve
 Audit records are stored outside `backup.sqlite` in dedicated SQLite databases managed by [`src/db/audit_models.py`](../src/db/audit_models.py), [`src/db/audit_service.py`](../src/db/audit_service.py), and [`src/db/session.py`](../src/db/session.py):
 
 - **Stores:**
-  - **Per-backup:** `<backup_dir>/audit.sqlite` (queried by `server_admin+` via `GET /api/backups/{backup_id}/audit-logs` in `System > Users`).
+  - **Per-Codex:** `<backup_dir>/audit.sqlite` (queried by `server_admin+` via `GET /api/backups/{backup_id}/audit-logs` in `System > Users`).
   - **Global & Auth:** `<DATA_ROOT>/out/global_audit.sqlite` (queried by `instance_admin` via `GET /api/admin/audit-logs` in `System > Admin & Logs`).
 - **Schema (`AuditLog` / `audit_logs`):** `id`, `created_at` (UTC `DateTime(timezone=True)`, serialized via `format_utc_iso()` with trailing `"Z"`), `actor_user_id`, `actor_username`, `actor_role`, `auth_method`, `backup_id`, `action`, `target_type`, `target_id`, `before_json`, `after_json`, `metadata_json`, `request_ip` (keyed HMAC-SHA256 pseudonym `ip:<16-hex>` via `hash_ip_address()` so raw client IPs are not persisted), `user_agent` (capped at 512 chars), and `status` (`"success"`, `"denied"`, `"error"`).
 - **Best-Effort & Size Caps:** `record_audit_event()` swallows internal exceptions (logging a warning) so audit failures never mask API responses or security denials. `serialize_capped_json()` caps `before_json`, `after_json`, and `metadata_json` at `MAX_AUDIT_JSON_BYTES = 16384` (16 KB) and truncates list samples above `MAX_AUDIT_LIST_SAMPLE = 50` with `_truncated` markers.

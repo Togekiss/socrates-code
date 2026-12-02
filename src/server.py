@@ -1745,7 +1745,7 @@ def get_backup_info(backup_id: str, user = Depends(get_current_user)):
                     "categories": [],
                 }
             else:
-                raise HTTPException(status_code=404, detail=f"Failed to load backup state: {e}")
+                raise HTTPException(status_code=404, detail=f"Failed to load Codex state: {e}")
 
         try:
             data["number_of_characters"] = session.query(func.count(CharacterModel.pk)).filter(
@@ -1933,7 +1933,7 @@ def _assert_storage_mode_unchanged(
     if requested_mode is not None and current_mode is not None and requested_mode != current_mode:
         raise HTTPException(
             status_code=400,
-            detail="Storage mode cannot be changed on an existing backup. Use Archive Backup or create a new backup instead.",
+            detail="Storage mode cannot be changed on an existing Codex. Use Archive Codex or create a new Codex instead.",
         )
 
 
@@ -2222,13 +2222,13 @@ def sync_backup(
         req_obj = req if req is not None else SyncBackupRequest()
 
     if status_service.is_backup_syncing(backup_id, base_path):
-        raise HTTPException(status_code=409, detail="Backup sync is already in progress.")
+        raise HTTPException(status_code=409, detail="Codex sync is already in progress.")
 
     cur_sync_status, cur_storage_mode = _get_backup_sync_and_storage_state(backup_id, base_path)
     if cur_storage_mode == StorageMode.OFFLINE.value:
         raise HTTPException(
             status_code=400,
-            detail="Cannot sync an offline/archived backup. Use Offline Re-index instead.",
+            detail="Cannot sync an offline/archived Codex. Use Offline Re-index instead.",
         )
 
     was_paused = (cur_sync_status == SyncStatus.PAUSED.value) or status_service.is_backup_paused(backup_id, base_path)
@@ -2325,11 +2325,11 @@ def archive_backup(
     if cur_sync_status == SyncStatus.PAUSED.value or status_service.is_backup_paused(backup_id, base_path):
         raise HTTPException(
             status_code=409,
-            detail="Finish or cancel the current sync before archiving this backup.",
+            detail="Finish or cancel the current sync before archiving this Codex.",
         )
     effective_mode = current_mode or StorageMode.BACKUPLESS.value
     if effective_mode == StorageMode.OFFLINE.value:
-        raise HTTPException(status_code=400, detail="Backup is already in offline storage mode.")
+        raise HTTPException(status_code=400, detail="Codex is already in offline storage mode.")
 
     is_immediate = (
         (effective_mode == StorageMode.FULL.value and not req_obj.final_sync)
@@ -2494,7 +2494,7 @@ def create_new_backup(
     if requested_storage_mode == StorageMode.OFFLINE.value:
         raise HTTPException(
             status_code=400,
-            detail="New Discord backups only support 'backupless' or 'full' storage modes.",
+            detail="New Discord Codices only support 'backupless' or 'full' storage modes.",
         )
 
     admin_cfg = safe_payload.get("admin")

@@ -34,7 +34,7 @@ All runtime environment variables read by the Python backend and Vite frontend (
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `SOCRATES_DATA_DIR` | Cloud Run | Repo root | Overrides base data root (e.g., `/mnt/socrates-data` on Cloud Run GCS FUSE). Also enables the `/tmp` SQLite RAM cache when `DATABASE_URL` is unset. |
-| `DATABASE_URL` | Optional | Unset (SQLite) | Central SQLAlchemy database URL (e.g., PostgreSQL) replacing per-backup SQLite files and disabling `/tmp` cache. |
+| `DATABASE_URL` | Optional | Unset (SQLite) | Central SQLAlchemy database URL (e.g., PostgreSQL) replacing per-codex SQLite files and disabling `/tmp` cache. |
 | `SOCRATES_SQLITE_TMP_CACHE` | Optional | Auto (`1` if `SOCRATES_DATA_DIR`) | Explicit override (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) toggling `/tmp` RAM SQLite caching. |
 | `SOCRATES_SQLITE_TMP_DIR` | Optional | `<tempdir>/socrates_sqlite` | Overrides directory used for local `/tmp` SQLite caches. |
 | `SOCRATES_SQLITE_SYNC_INTERVAL` | Optional | `5.0` | Minimum debounce interval (seconds) between non-forced `/tmp` → `SOCRATES_DATA_DIR` `sqlite3.Connection.backup()` flushes. |
@@ -88,6 +88,6 @@ All runtime environment variables read by the Python backend and Vite frontend (
 
 ## 5. Private-to-Public Mirror Workflow (`socrates` → `socrates-code`)
 
-- **Private Repository (`socrates`):** Active development repo holding sample backups (`Backups/`, `Elysium/`), `.env`, historical audits (`docs/audits/`), and archived working notes (`docs/old_working_files/`).
+- **Private Repository (`socrates`):** Active development repo holding sample Codices (`Backups/`, `Elysium/`), `.env`, historical audits (`docs/audits/`), and archived working notes (`docs/old_working_files/`).
 - **Public Mirror (`socrates-code`):** Pushing to `main` triggers [`.github/workflows/publish_public.yaml`](../.github/workflows/publish_public.yaml), which runs `rsync -av --delete` excluding patterns listed in [`.github/workflows/public-ignore.txt`](../.github/workflows/public-ignore.txt) (`docs/audits/`, `docs/old_working_files/`, `Backups/`, `Elysium/`, `*.sqlite`, `.env*`, `out/`, `logs/`, `.github/`, `.git*`, `res/backups_index.json`). `socrates-code` workflows (`deploy-backend.yml` / `deploy-frontend.yml`) then build and deploy to Cloud Run and Firebase Hosting.
 - **Edit Boundary:** Never edit source files directly in `socrates-code`; all code and doc edits land in `socrates` first (with only `socrates-code/.github/workflows/` editable directly when workflow changes require it).

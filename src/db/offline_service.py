@@ -238,13 +238,13 @@ def archive_backup_immediate(backup_id: str, backup_path: str) -> Dict[str, Any]
     with db_session(backup_id=safe_id, backup_path=backup_path) as session:
         backup = session.query(BackupModel).filter(BackupModel.backup_id == safe_id).first()
         if backup is None:
-            raise ValueError(f"Backup '{safe_id}' not found in database.")
+            raise ValueError(f"Codex '{safe_id}' not found in database.")
 
         prev_mode = str(backup.storage_mode or StorageMode.BACKUPLESS.value)
         if prev_mode == StorageMode.OFFLINE.value:
-            raise ValueError(f"Backup '{safe_id}' is already in offline storage mode.")
+            raise ValueError(f"Codex '{safe_id}' is already in offline storage mode.")
         if str(backup.sync_status or "") == SyncStatus.SYNCING.value:
-            raise ValueError(f"Cannot archive backup '{safe_id}' while sync is in progress.")
+            raise ValueError(f"Cannot archive Codex '{safe_id}' while sync is in progress.")
 
         backup.storage_mode = StorageMode.OFFLINE.value
         backup.active_sync_mode = None

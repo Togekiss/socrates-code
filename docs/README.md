@@ -2,6 +2,12 @@
 
 Welcome to the **Socrates** canonical documentation. Each document below is the single source of truth for its subsystem—read this overview first, then open only the 1–2 docs relevant to your task.
 
+> [!NOTE]
+> **Terminology Convention (`Codex` vs. `backup`):**
+> - **UI & Product Concept:** A Socrates workspace is called a **Codex** (plural: **Codices**; route `/codices/new`).
+> - **Code, API & Storage:** Backend Python modules, SQLite schemas, disk folders (`Backups/`), and REST endpoints (`/api/backups/...`) use **`backup`** (`BackupContext`, `backup.sqlite`, `useBackupStatusGuard`), mirroring Discord's own UI (**Server**) vs. API (**`guild`**) convention.
+> - **Verb vs. Noun:** [`src/backup_server.py`](../src/backup_server.py) uses `backup` as a **verb** (*to back up a Discord server*), whereas **Backupless** mode omits raw Discord message backups on disk.
+
 ---
 
 ## 1. System Overview
@@ -45,7 +51,7 @@ Socrates is a Discord roleplay chatlog extraction, archival, and scene-indexing 
 
 ```text
 socrates/
-├── Backups/              # Local backups (<folder>/backup.sqlite, skeletons.sqlite, audit.sqlite, optional Data/*.json)
+├── Backups/              # Local Codices (<folder>/backup.sqlite, skeletons.sqlite, audit.sqlite, optional Data/*.json)
 │   ├── Elysium/          # Primary local reference dataset
 │   ├── Elysium-sql-tests/       # Mutable test backup target
 │   └── Elysium-sql-tests-clean/ # Pristine baseline seed copied by tests/reset_test_backup.py

@@ -409,7 +409,7 @@ export const FlaggedMessagesTab = ({
           <h3 className="text-primary mt-xs mb-xs">No flagged messages found</h3>
           <p className="text-secondary text-md">
             {statusFilter === 'unresolved'
-              ? 'All flagged messages in this backup have been resolved or dismissed.'
+              ? 'All flagged messages in this Codex have been resolved or dismissed.'
               : 'No messages match the current status and filter criteria.'}
           </p>
         </div>

@@ -48,7 +48,7 @@ const ROLE_SECTIONS: Array<{
   {
     key: 'adminRoleIds',
     title: 'Server Admin Roles',
-    description: 'Full control over this backup: pipeline runs, server configuration, logs, and user access rules.',
+    description: 'Full control over this Codex: pipeline runs, server configuration, logs, and user access rules.',
     accent: 'accent',
     chipVariant: 'accent',
   },
@@ -79,7 +79,7 @@ const USER_SECTIONS: Array<{
   {
     key: 'restrictedUserIds',
     title: 'Restricted Users (Viewer Lock)',
-    description: 'Forced to read-only Viewer access on this backup regardless of Discord server roles.',
+    description: 'Forced to read-only "Viewer" access regardless of Discord server roles.',
     accent: 'warning',
     chipVariant: 'warning',
     icon: Eye,
@@ -87,7 +87,7 @@ const USER_SECTIONS: Array<{
   {
     key: 'blockedUserIds',
     title: 'Blocked Users (403 Denied)',
-    description: 'Completely blocked from viewing or modifying this backup.',
+    description: 'Completely blocked from viewing or modifying this Codex.',
     accent: 'danger',
     chipVariant: 'danger',
     icon: UserX,
@@ -283,7 +283,7 @@ export const UsersTab = ({ backupId, onRefreshSummary }: UsersTabProps) => {
             <div>
               <h2 className="section-header-title">Discord Server Role Mapping</h2>
               <p className="section-header-desc">
-                Map Discord server roles to Socrates permission tiers for this backup.
+                Map Discord server roles to Socrates permission tiers for this Codex.
               </p>
             </div>
           </div>
@@ -420,10 +420,10 @@ export const UsersTab = ({ backupId, onRefreshSummary }: UsersTabProps) => {
         </div>
       </PanelSurface>
 
-      {/* Card 3: Backup Audit Log Viewer */}
+      {/* Card 3: Codex Audit Log Viewer */}
       <AuditLogViewer
-        title="Backup Audit Log"
-        description="Security-relevant backup actions, curation edits, RBAC changes, and denied requests (UTC)."
+        title="Codex Audit Log"
+        description="Security-relevant Codex actions, curation edits, RBAC changes, and denied requests (UTC)."
         fetchLogs={params => api.getBackupAuditLogs(backupId, params)}
         refreshKey={backupId}
       />

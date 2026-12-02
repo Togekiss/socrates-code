@@ -263,7 +263,7 @@ export const BackupForm = ({
       if (onStart) onStart();
     } catch (err: unknown) {
       console.error('Failed to start backup:', err);
-      setSaveError(getErrorMessage(err, 'Failed to start backup'));
+      setSaveError(getErrorMessage(err, isNew ? 'Failed to create Codex' : 'Failed to start Codex sync'));
       setIsSaving(false);
     }
   };
@@ -426,7 +426,7 @@ export const BackupForm = ({
     <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
         <div>
-          <label style={{ display: 'block', marginBottom: '0.25rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Backup Name</label>
+          <label style={{ display: 'block', marginBottom: '0.25rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Codex Name</label>
           <input
             type="text"
             value={admin.backupName || ''}
@@ -446,7 +446,7 @@ export const BackupForm = ({
           <label style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Output Path</label>
           <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
             <input type="checkbox" checked={matchBackupName} onChange={e => setMatchBackupName(e.target.checked)} />
-            Match backup name
+            Match Codex name
           </label>
         </div>
         <input
@@ -462,7 +462,7 @@ export const BackupForm = ({
         />
         {pathConflict && (
           <span style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '0.25rem', display: 'block' }}>
-            Warning: A backup at this path already exists.
+            Warning: A Codex at this path already exists.
           </span>
         )}
       </div>
@@ -493,7 +493,7 @@ export const BackupForm = ({
                 }
               />
               <span>
-                <strong>Backupless</strong> <span className="text-muted">(lightweight SQLite skeletons, on-demand message hydration)</span>
+                <strong>Backupless</strong> <span className="text-muted">(does not store Discord channel or message contents, only a lightweight index)</span>
               </span>
             </label>
             <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.875rem' }}>
@@ -509,13 +509,10 @@ export const BackupForm = ({
                 }
               />
               <span>
-                <strong>Full Backup</strong> <span className="text-muted">(also stores full DCE-compatible Data/*.json files)</span>
+                <strong>Full</strong> <span className="text-muted">(also stores raw Discord channel backups as DCE-compatible JSON files)</span>
               </span>
             </label>
           </div>
-          <span className="text-muted" style={{ fontSize: '0.78rem' }}>
-            Storage mode (Backupless vs. Full Backup) is permanent once created (only one-way Archive Backup to Offline mode is supported later).
-          </span>
         </div>
       )}
 
@@ -534,7 +531,7 @@ export const BackupForm = ({
               htmlFor="new-backup-import-source"
               style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: 600 }}
             >
-              Import from existing backup
+              Import from existing Codex
             </label>
             <select
               id="new-backup-import-source"
@@ -651,7 +648,7 @@ export const BackupForm = ({
 
               {!importCharacters && !importWriters && !importCuration && !importRbac && (
                 <div className="text-muted" style={{ fontSize: '0.8rem' }}>
-                  Select at least one dataset above to import from the chosen backup.
+                  Select at least one dataset above to import from the chosen Codex.
                 </div>
               )}
 
@@ -661,8 +658,8 @@ export const BackupForm = ({
               >
                 <Info size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
                 <div>
-                  <strong>Fresh Sync &amp; Reconciliation:</strong> Channel records and{' '}
-                  <code>skeletons.sqlite</code> are <strong>NOT</strong> cloned from the source backup.
+                  <strong>Fresh Sync &amp; Reconciliation:</strong> JSON Channel records and{' '}
+                  indexes are <strong>NOT</strong> cloned from the source Codex.
                   A fresh Discord sync will run using your selected categories above and reconcile
                   imported curation against synced messages; items in excluded or deleted channels (or
                   incompatible category roles) are automatically skipped.
@@ -775,7 +772,7 @@ export const BackupForm = ({
   return (
     <div style={{ background: 'var(--bg-secondary)', padding: '1.5rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
       <h3 style={{ margin: '0 0 1rem 0' }}>
-        Configure Backup: {admin.serverName} <span style={{ fontSize: '0.75em', color: 'var(--text-secondary)', fontWeight: 'normal' }}>({admin.serverId})</span>
+        Configure Codex: {admin.serverName} <span style={{ fontSize: '0.75em', color: 'var(--text-secondary)', fontWeight: 'normal' }}>({admin.serverId})</span>
       </h3>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -794,7 +791,7 @@ export const BackupForm = ({
             className="btn btn-primary"
           >
             {isSaving && <Loader2 size={16} className="animate-spin" />}
-            Start backup
+            Create New Codex
           </button>
           <button
             type="button"

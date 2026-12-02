@@ -144,6 +144,7 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx_sync:
             sync_backup("1791895360", SyncBackupRequest(mode="resume"), bg)
         self.assertEqual(ctx_sync.exception.status_code, 409)
+        self.assertEqual(ctx_sync.exception.detail, "Codex sync is already in progress.")
 
         with self.assertRaises(HTTPException) as ctx_reindex:
             reindex_backup("1791895360", ReindexBackupRequest(rescan_json=False), bg)
@@ -1556,10 +1557,31 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                     with self.assertRaises(HTTPException) as ctx_mode:
                         update_backup_config(bid, {"admin": {"storageMode": "full"}})
                     self.assertEqual(ctx_mode.exception.status_code, 400)
+                    self.assertEqual(
+                        ctx_mode.exception.detail,
+                        "Storage mode cannot be changed on an existing Codex. Use Archive Codex or create a new Codex instead.",
+                    )
 
                     with self.assertRaises(HTTPException) as ctx_top:
                         update_backup_config(bid, {"storageMode": "offline"})
                     self.assertEqual(ctx_top.exception.status_code, 400)
+                    self.assertEqual(
+                        ctx_top.exception.detail,
+                        "Storage mode cannot be changed on an existing Codex. Use Archive Codex or create a new Codex instead.",
+                    )
+
+                    # Reject creating a new Discord Codex with storageMode == 'offline' (400)
+                    from fastapi import BackgroundTasks
+                    with self.assertRaises(HTTPException) as ctx_new_offline:
+                        create_new_backup(
+                            {"admin": {"serverId": self.GUILD_ID, "storageMode": "offline"}},
+                            BackgroundTasks(),
+                        )
+                    self.assertEqual(ctx_new_offline.exception.status_code, 400)
+                    self.assertEqual(
+                        ctx_new_offline.exception.detail,
+                        "New Discord Codices only support 'backupless' or 'full' storage modes.",
+                    )
 
                     # 2. Unchanged storageMode succeeds (200)
                     res_same = update_backup_config(
@@ -1699,6 +1721,10 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                             headers=hdr_adm,
                         )
                         self.assertEqual(r_again.status_code, 400)
+                        self.assertEqual(
+                            r_again.json()["detail"],
+                            "Codex is already in offline storage mode.",
+                        )
 
                         # 6. Offline blocks /sync (400)
                         for sync_mode in ("incremental", "resume", "rescan_discord", "rescan_local_json"):
@@ -1709,6 +1735,32 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
                                 headers=hdr_adm,
                             )
                             self.assertEqual(r_sync_off.status_code, 400)
+                            self.assertEqual(
+                                r_sync_off.json()["detail"],
+                                "Cannot sync an offline/archived Codex. Use Offline Re-index instead.",
+                            )
+
+                        # Direct offline_service ValueError wording checks
+                        import db.offline_service as offline_service
+                        with self.assertRaises(ValueError) as ctx_off_mode:
+                            offline_service.archive_backup_immediate(bid_full, dir_full.as_posix())
+                        self.assertEqual(
+                            str(ctx_off_mode.exception),
+                            f"Codex '{bid_full}' is already in offline storage mode.",
+                        )
+                        with db_session(backup_id=bid_bl_bg, backup_path=dir_bl_bg.as_posix()) as session:
+                            b_sync = session.query(BackupModel).filter_by(backup_id=bid_bl_bg).one()
+                            b_sync.sync_status = "syncing"
+                        try:
+                            with self.assertRaises(ValueError) as ctx_off_sync:
+                                offline_service.archive_backup_immediate(bid_bl_bg, dir_bl_bg.as_posix())
+                            self.assertEqual(
+                                str(ctx_off_sync.exception),
+                                f"Cannot archive Codex '{bid_bl_bg}' while sync is in progress.",
+                            )
+                        finally:
+                            with db_session(backup_id=bid_bl_bg, backup_path=dir_bl_bg.as_posix()) as session:
+                                session.query(BackupModel).filter_by(backup_id=bid_bl_bg).one().sync_status = "idle"
 
                         # 7. Offline /reindex works (both rescan_json=False and rescan_json=True with Data/*.json)
                         with patch.object(server_mod, "run_script_in_background") as mock_bg:

@@ -61,7 +61,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             disabled={!user || backups.length === 0}
           >
             <option value="">
-              {!user ? 'Log in...' : backups.length === 0 ? 'No backups' : '-- Select Backup --'}
+              {!user ? 'Log in...' : backups.length === 0 ? 'No Codices' : '-- Select Codex --'}
             </option>
             {backups.map(b => {
               const id = b.id || b.backup_id;
