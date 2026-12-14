@@ -27,6 +27,7 @@ src/__pycache__
 
 !tests/
 !tests/**
+tests/scripts
 
 !.github/
 !.github/**
