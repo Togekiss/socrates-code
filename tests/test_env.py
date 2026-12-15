@@ -19,6 +19,10 @@ for _p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
         sys.path.insert(0, _p)
 
 from db.test_backup_service import stage_tmp_test_data_root  # noqa: E402, F401
+from tests.fixture_constants import (  # noqa: E402
+    TEST_BACKUP_NAME,
+    TEST_SEED_DIR_NAME,
+)
 
 _staged_tmp_data_dir: Optional[str] = None
 
@@ -51,10 +55,10 @@ def get_active_data_root() -> Path:
 
 def _is_sqlite_fixture_locked(data_root: Path) -> bool:
     """
-    Returns True if any SQLite database or sidecar file in Backups/Elysium-sql-tests
+    Returns True if any SQLite database or sidecar file in Backups/testing-codex
     is currently locked by an external process (e.g. a running uvicorn server on Windows).
     """
-    test_backup_dir = data_root / "Backups" / "Elysium-sql-tests"
+    test_backup_dir = data_root / "Backups" / TEST_BACKUP_NAME
     if not test_backup_dir.is_dir():
         return False
     sqlite_names = (
@@ -159,7 +163,7 @@ DATA_ROOT = get_active_data_root()
 
 
 def has_local_test_backup_fixture() -> bool:
-    return (get_active_data_root() / "Backups" / "Elysium-sql-tests-clean").exists()
+    return (get_active_data_root() / "Backups" / TEST_SEED_DIR_NAME).exists()
 
 
 def has_local_live_backup_fixture() -> bool:
@@ -171,7 +175,7 @@ def has_local_live_backup_fixture() -> bool:
 
 
 def skip_in_production_or_missing_fixture(
-    reason: str = "Skipped when Backups/Elysium-sql-tests-clean fixture is unavailable",
+    reason: str = f"Skipped when Backups/{TEST_SEED_DIR_NAME} fixture is unavailable",
 ):
     import unittest
     return unittest.skipUnless(has_local_test_backup_fixture(), reason)

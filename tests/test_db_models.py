@@ -17,6 +17,24 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from tests.test_env import skip_in_production_or_missing_fixture, skip_in_production_or_missing_live_backups
+from tests.fixture_constants import (
+    CAT_EVENT_STORAGE_ID,
+    CAT_GROUP_CHATS_ID,
+    CAT_GROUP_CHATS_NAME,
+    CAT_GROUP_CHATS_PATH,
+    CAT_RP_BAR_ID,
+    CAT_RP_BAR_NAME,
+    CAT_RP_BAR_PATH,
+    CAT_TEXT_AND_CALLS_ID,
+    CH_PUB_COUNTER_ID,
+    PUB_COUNTER_FIRST_MSG_ID,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_BACKUP_REL_PATH,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+)
 
 # pyrefly: ignore [missing-import]
 from db.models import (
@@ -470,9 +488,9 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
             backup = BackupModel(
                 backup_id="cfg_v7_1",
                 backup_name="Config V7 Backup",
-                server_id="857848490683269161",
-                server_name="Elysium",
-                path="Backups/Elysium",
+                server_id=TEST_SERVER_ID,
+                server_name=TEST_SERVER_NAME,
+                path=TEST_BACKUP_REL_PATH,
                 keep_mode=True,
                 log_info=True,
                 log_debug=False,
@@ -486,7 +504,7 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
             cat_entry = BackupCategoryConfigModel(
                 backup_id="cfg_v7_1",
                 kind=CategoryConfigKind.KEEP.value,
-                category_ref="1019770957172326470",
+                category_ref=CAT_RP_BAR_ID,
             )
             rbac_entry = BackupRbacEntryModel(
                 backup_id="cfg_v7_1",
@@ -503,7 +521,7 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                 BackupCategoryConfigModel(
                     backup_id="cfg_v7_1",
                     kind=CategoryConfigKind.KEEP.value,
-                    category_ref="1019770957172326470",
+                    category_ref=CAT_RP_BAR_ID,
                 )
             )
             with self.assertRaises(IntegrityError):
@@ -553,14 +571,14 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                 cfg_payload = {
                     "admin": {
                         "serverName": "Roundtrip Guild",
-                        "serverId": "857848490683269161",
+                        "serverId": TEST_SERVER_ID,
                         "storageMode": "full",
                         "backupName": "CfgRoundtrip",
                         "path": "Backups/CfgRoundtrip",
                         "keepMode": True,
-                        "categoriesToKeep": ["14# The Twisted Viper Bar", "1019770957172326470", "Group Chats"],
+                        "categoriesToKeep": [CAT_RP_BAR_PATH, CAT_RP_BAR_ID, CAT_GROUP_CHATS_NAME],
                         "categoriesToIgnore": ["1# Staff Only"],
-                        "chatroomCategories": ["Group Chats"],
+                        "chatroomCategories": [CAT_GROUP_CHATS_NAME],
                         "eventCategories": ["CURRENT EVENT"],
                         "verbosity": {
                             "info": True,
@@ -585,10 +603,10 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                     config_data=cfg_payload,
                     create_db_if_missing=True,
                 )
-                self.assertEqual(saved["admin"]["serverId"], "857848490683269161")
+                self.assertEqual(saved["admin"]["serverId"], TEST_SERVER_ID)
                 self.assertEqual(saved["admin"]["storageMode"], "full")
                 self.assertTrue(saved["admin"]["keepMode"])
-                self.assertEqual(saved["admin"]["categoriesToKeep"], ["The Twisted Viper Bar", "1019770957172326470", "Group Chats"])
+                self.assertEqual(saved["admin"]["categoriesToKeep"], [CAT_RP_BAR_NAME, CAT_RP_BAR_ID, CAT_GROUP_CHATS_NAME])
                 self.assertEqual(saved["admin"]["categoriesToIgnore"], ["Staff Only"])
                 self.assertEqual(saved["admin"]["verbosity"]["debug"], False)
                 self.assertEqual(saved["admin"]["verbosity"]["debugFiles"], True)
@@ -636,15 +654,15 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                         session,
                         b_id,
                         {
-                            "The Twisted Viper Bar": "1019770957172326470",
-                            "7# Group Chats": "1106268351220678767",
+                            CAT_RP_BAR_NAME: CAT_RP_BAR_ID,
+                            CAT_GROUP_CHATS_PATH: CAT_GROUP_CHATS_ID,
                         },
                     )
-                    self.assertEqual(upgraded, 3)  # collapsed "The Twisted Viper Bar" keep + updated Group Chats keep & chatroom
+                    self.assertEqual(upgraded, 3)
 
                 after_upgrade = config_service.load_backup_config_dict(backup_id=b_id, backup_path=b_path)
-                self.assertEqual(after_upgrade["admin"]["categoriesToKeep"], ["1019770957172326470", "1106268351220678767"])
-                self.assertEqual(after_upgrade["admin"]["chatroomCategories"], ["1106268351220678767"])
+                self.assertEqual(after_upgrade["admin"]["categoriesToKeep"], [CAT_RP_BAR_ID, CAT_GROUP_CHATS_ID])
+                self.assertEqual(after_upgrade["admin"]["chatroomCategories"], [CAT_GROUP_CHATS_ID])
                 self.assertEqual(after_upgrade["admin"]["categoriesToIgnore"], ["Staff Only"])
                 self.assertEqual(after_upgrade["admin"]["eventCategories"], ["CURRENT EVENT"])
 
@@ -655,9 +673,9 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                     {
                         "admin": {
                             "serverName": "AutoImport",
-                            "serverId": "857848490683269161",
+                            "serverId": TEST_SERVER_ID,
                             "keepMode": True,
-                            "categoriesToKeep": ["14# The Twisted Viper Bar"],
+                            "categoriesToKeep": [CAT_RP_BAR_PATH],
                         },
                         "rbac": {
                             "adminRoleIds": ["100000000000000011"],
@@ -679,7 +697,7 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                     backup_path=legacy_dir.as_posix(),
                 )
                 self.assertTrue(auto_loaded["admin"]["keepMode"])
-                self.assertEqual(auto_loaded["admin"]["categoriesToKeep"], ["The Twisted Viper Bar"])
+                self.assertEqual(auto_loaded["admin"]["categoriesToKeep"], [CAT_RP_BAR_NAME])
                 self.assertEqual(auto_loaded["rbac"]["adminRoleIds"], ["100000000000000011"])
             finally:
                 close_all_engines()
@@ -705,12 +723,12 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                         config_data={
                             "admin": {
                                 "serverName": "Central Guild",
-                                "serverId": "857848490683269161",
+                                "serverId": TEST_SERVER_ID,
                                 "storageMode": "backupless",
                                 "backupName": "CentralCfg",
                                 "path": "Backups/CentralCfg",
                                 "keepMode": True,
-                                "categoriesToKeep": ["1019770957172326470"],
+                                "categoriesToKeep": [CAT_RP_BAR_ID],
                                 "verbosity": {
                                     "info": True,
                                     "debug": True,
@@ -730,7 +748,7 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                         create_db_if_missing=True,
                     )
                     self.assertEqual(saved["admin"]["backupName"], "CentralCfg")
-                    self.assertEqual(saved["admin"]["categoriesToKeep"], ["1019770957172326470"])
+                    self.assertEqual(saved["admin"]["categoriesToKeep"], [CAT_RP_BAR_ID])
                     self.assertEqual(saved["rbac"]["adminRoleIds"], ["100000000000000001"])
 
                     loaded = config_service.load_backup_config_dict(backup_id="central_cfg_1", backup_path=None)
@@ -745,9 +763,9 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
     def test_seed_test_backup_populates_v7_config_and_category_ids(self):
         """Verifies seed_test_backup() populates BackupModel v7 columns and resolves category names to IDs."""
         data_root = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
-        clean_dir = data_root / "Backups" / "Elysium-sql-tests-clean"
+        clean_dir = data_root / "Backups" / TEST_SEED_DIR_NAME
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_backup = Path(tmpdir) / "Elysium-v7-seed"
+            tmp_backup = Path(tmpdir) / "testing-codex-v7-seed"
             shutil.copytree(clean_dir, tmp_backup)
             try:
                 seed_test_backup(
@@ -755,10 +773,10 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                     backup_path=tmp_backup.as_posix(),
                     backup={
                         "backup_id": "seed_v7_test",
-                        "backup_name": "Elysium-sql-tests",
-                        "server_id": "857848490683269161",
-                        "server_name": "(+18) Diabolik: Elysium",
-                        "path": "Backups/Elysium-sql-tests",
+                        "backup_name": TEST_BACKUP_NAME,
+                        "server_id": TEST_SERVER_ID,
+                        "server_name": TEST_SERVER_NAME,
+                        "path": TEST_BACKUP_REL_PATH,
                     },
                     include_scenes=False,
                     include_skeletons=False,
@@ -768,10 +786,10 @@ class TestDatabaseSchemaAndModels(unittest.TestCase):
                     backup_path=tmp_backup.as_posix(),
                 )
                 self.assertTrue(loaded["admin"]["keepMode"])
-                self.assertEqual(loaded["admin"]["path"], "Backups/Elysium-sql-tests")
-                self.assertIn("1019770957172326470", loaded["admin"]["categoriesToKeep"])
-                self.assertIn("1106268351220678767", loaded["admin"]["categoriesToKeep"])
-                self.assertIn("1106268351220678767", loaded["admin"]["chatroomCategories"])
+                self.assertEqual(loaded["admin"]["path"], TEST_BACKUP_REL_PATH)
+                self.assertIn(CAT_RP_BAR_ID, loaded["admin"]["categoriesToKeep"])
+                self.assertIn(CAT_GROUP_CHATS_ID, loaded["admin"]["categoriesToKeep"])
+                self.assertIn(CAT_GROUP_CHATS_ID, loaded["admin"]["chatroomCategories"])
                 self.assertFalse(loaded["admin"]["verbosity"]["debugFiles"])
             finally:
                 close_all_engines()
@@ -792,8 +810,8 @@ class TestAutoDiscoveryBackupContextAndRbacSql(unittest.TestCase):
             try:
                 root = Path(tmpdir)
                 backups_dir = root / "Backups"
-                (backups_dir / "Elysium-sql-tests-clean").mkdir(parents=True)
-                (backups_dir / "Elysium-sql-tests-clean" / "backup_config.json").write_text("{}", encoding="utf-8")
+                (backups_dir / TEST_SEED_DIR_NAME).mkdir(parents=True)
+                (backups_dir / TEST_SEED_DIR_NAME / "backup_config.json").write_text("{}", encoding="utf-8")
 
                 # Nested subfolder backup.sqlite must NOT be discovered
                 nested_dir = backups_dir / "archived" / "OldBackup"
@@ -864,13 +882,13 @@ class TestAutoDiscoveryBackupContextAndRbacSql(unittest.TestCase):
                         self.assertEqual(len(refreshed), 2)
                         self.assertEqual(mock_read_again.call_count, 2)
 
-                    # Resetting Elysium-sql-tests (folder exists without backup.sqlite) keeps ID 1791895360 resolvable
-                    test_dir = backups_dir / "Elysium-sql-tests"
+                    # Resetting testing-codex (folder exists without backup.sqlite) keeps TEST_BACKUP_ID resolvable
+                    test_dir = backups_dir / TEST_BACKUP_NAME
                     (test_dir / "Info").mkdir(parents=True)
                     t.invalidate_backups_index_cache()
                     with_fixture = t.get_backups_index()
-                    self.assertIn("1791895360", {b["backup_id"] for b in with_fixture})
-                    self.assertTrue(t.get_backup_path("1791895360").endswith("Backups/Elysium-sql-tests"))
+                    self.assertIn(TEST_BACKUP_ID, {b["backup_id"] for b in with_fixture})
+                    self.assertTrue(t.get_backup_path(TEST_BACKUP_ID).endswith(TEST_BACKUP_REL_PATH))
             finally:
                 close_all_engines()
 
@@ -959,10 +977,10 @@ class TestAutoDiscoveryBackupContextAndRbacSql(unittest.TestCase):
                             "backupName": "SqlOnlyBackup",
                             "path": "Backups/SqlOnlyBackup",
                             "keepMode": True,
-                            "categoriesToKeep": ["1019770957172326470"],
-                            "categoriesToIgnore": ["1019770957172326471"],
-                            "chatroomCategories": ["1106268351220678767"],
-                            "eventCategories": ["1106268351220678768"],
+                            "categoriesToKeep": [CAT_RP_BAR_ID],
+                            "categoriesToIgnore": [CAT_TEXT_AND_CALLS_ID],
+                            "chatroomCategories": [CAT_GROUP_CHATS_ID],
+                            "eventCategories": [CAT_EVENT_STORAGE_ID],
                             "verbosity": {
                                 "info": False,
                                 "debug": True,
@@ -990,10 +1008,10 @@ class TestAutoDiscoveryBackupContextAndRbacSql(unittest.TestCase):
                     self.assertEqual(ctx.server_name, "SQL Guild")
                     self.assertEqual(ctx.backup_name, "SqlOnlyBackup")
                     self.assertTrue(ctx.keep_mode)
-                    self.assertEqual(ctx.categories_to_keep, {"1019770957172326470"})
-                    self.assertEqual(ctx.categories_to_ignore, {"1019770957172326471"})
-                    self.assertEqual(ctx.chatroom_categories, ["1106268351220678767"])
-                    self.assertEqual(ctx.event_categories, ["1106268351220678768"])
+                    self.assertEqual(ctx.categories_to_keep, {CAT_RP_BAR_ID})
+                    self.assertEqual(ctx.categories_to_ignore, {CAT_TEXT_AND_CALLS_ID})
+                    self.assertEqual(ctx.chatroom_categories, [CAT_GROUP_CHATS_ID])
+                    self.assertEqual(ctx.event_categories, [CAT_EVENT_STORAGE_ID])
                     self.assertFalse(ctx.info)
                     self.assertTrue(ctx.debug)
                     self.assertFalse(ctx.console)
@@ -1717,8 +1735,8 @@ class TestSqliteTmpCacheAndSync(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             fake_root = Path(tmpdir)
-            clean_dir = fake_root / "Backups" / "Elysium-sql-tests-clean"
-            target_dir = fake_root / "Backups" / "Elysium-sql-tests"
+            clean_dir = fake_root / "Backups" / TEST_SEED_DIR_NAME
+            target_dir = fake_root / "Backups" / TEST_BACKUP_NAME
             tmp_cache_root = fake_root / "tmp_cache"
             clean_dir.mkdir(parents=True, exist_ok=True)
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -1779,8 +1797,8 @@ class TestSkeletonModelsAndSession(unittest.TestCase):
                     self.assertEqual(ver.version, CURRENT_SKELETON_SCHEMA_VERSION)
 
                     s.add(MessageSkeletonModel(
-                        channel_discord_id=1013915163423932496,
-                        message_id=1018678482202542151,
+                        channel_discord_id=int(CH_PUB_COUNTER_ID),
+                        message_id=int(PUB_COUNTER_FIRST_MSG_ID),
                         author_id=7,
                         timestamp_unix=1700000000,
                         flags=int(SkeletonFlags.IS_DEFAULT | SkeletonFlags.IS_TUPPER | SkeletonFlags.IS_DELETED),
@@ -1984,11 +2002,11 @@ class TestSchemaV8ConfigAndSerializers(unittest.TestCase):
             session.flush()
             cat_group = ChannelModel(
                 backup_id="off_1",
-                discord_id="1106268351220678767",
+                discord_id=CAT_GROUP_CHATS_ID,
                 type="GuildCategory",
-                name="Group Chats",
+                name=CAT_GROUP_CHATS_NAME,
                 position=7,
-                path="7# Group Chats",
+                path=CAT_GROUP_CHATS_PATH,
             )
             session.add(cat_group)
             session.flush()
@@ -1996,7 +2014,7 @@ class TestSchemaV8ConfigAndSerializers(unittest.TestCase):
             config_service.populate_config_models_from_dict(
                 session,
                 b,
-                {"admin": {"storageMode": "offline", "chatroomCategories": ["1106268351220678767"], "eventCategories": ["200"]}, "rbac": {}},
+                {"admin": {"storageMode": "offline", "chatroomCategories": [CAT_GROUP_CHATS_ID], "eventCategories": ["200"]}, "rbac": {}},
             )
             session.flush()
             self.assertEqual(b.storage_mode, "offline")
@@ -2008,10 +2026,10 @@ class TestSchemaV8ConfigAndSerializers(unittest.TestCase):
                 config_service.populate_config_models_from_dict(
                     session,
                     b,
-                    {"admin": {"eventCategories": ["  7# Group Chats "]}},
+                    {"admin": {"eventCategories": [f"  {CAT_GROUP_CHATS_PATH} "]}},
                 )
             still_saved = config_service.serialize_backup_config_from_session(session, b.backup_id)
-            self.assertEqual(still_saved["admin"]["chatroomCategories"], ["1106268351220678767"])
+            self.assertEqual(still_saved["admin"]["chatroomCategories"], [CAT_GROUP_CHATS_ID])
             self.assertEqual(still_saved["admin"]["eventCategories"], ["200"])
 
             # Single payload ID-vs-name aliasing must also raise
@@ -2019,35 +2037,35 @@ class TestSchemaV8ConfigAndSerializers(unittest.TestCase):
                 config_service.populate_config_models_from_dict(
                     session,
                     b,
-                    {"admin": {"chatroomCategories": ["1106268351220678767"], "eventCategories": ["Group Chats"]}},
+                    {"admin": {"chatroomCategories": [CAT_GROUP_CHATS_ID], "eventCategories": [CAT_GROUP_CHATS_NAME]}},
                 )
 
             # Legacy name in DB vs incoming Snowflake ID must raise
             config_service.populate_config_models_from_dict(
                 session,
                 b,
-                {"admin": {"chatroomCategories": ["Group Chats"], "eventCategories": []}},
+                {"admin": {"chatroomCategories": [CAT_GROUP_CHATS_NAME], "eventCategories": []}},
                 name_to_id_map={},
             )
             with self.assertRaises(ValueError):
                 config_service.populate_config_models_from_dict(
                     session,
                     b,
-                    {"admin": {"eventCategories": ["1106268351220678767"]}},
+                    {"admin": {"eventCategories": [CAT_GROUP_CHATS_ID]}},
                 )
 
         # Mutual exclusion rejects overlap across chatroomCategories & eventCategories (even with leading spaces / N# prefixes / casing)
         with self.assertRaises(ValidationError) as ctx1:
             AdminConfigSchema(
-                chatroomCategories=["  14# Group Chats "],
-                eventCategories=["group chats"],
+                chatroomCategories=[f"  {CAT_GROUP_CHATS_PATH} "],
+                eventCategories=[CAT_GROUP_CHATS_NAME.lower()],
             )
         self.assertIn("chatroomCategories", str(ctx1.exception))
 
         with self.assertRaises(ValidationError):
             AdminConfigSchema(
-                chatroomCategories=["1019770957172326470"],
-                eventCategories=["1019770957172326470"],
+                chatroomCategories=[CAT_RP_BAR_ID],
+                eventCategories=[CAT_RP_BAR_ID],
             )
 
         with self.assertRaises(ValidationError):
@@ -2406,12 +2424,12 @@ class TestStageTmpTestDataRoot(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as src_tmp, tempfile.TemporaryDirectory() as dst_tmp1, tempfile.TemporaryDirectory() as dst_tmp2:
             src_root = Path(src_tmp)
-            src_clean = src_root / "Backups" / "Elysium-sql-tests-clean"
+            src_clean = src_root / "Backups" / TEST_SEED_DIR_NAME
             (src_clean / "Info").mkdir(parents=True, exist_ok=True)
             (src_clean / "Data").mkdir(parents=True, exist_ok=True)
             (src_clean / "Update").mkdir(parents=True, exist_ok=True)
-            (src_clean / "backup_config.json").write_text('{"backup_id": "1791895360"}', encoding="utf-8")
-            (src_clean / "Info" / "backup_info.json").write_text('{"backup_id": "1791895360"}', encoding="utf-8")
+            (src_clean / "backup_config.json").write_text(f'{{"backup_id": "{TEST_BACKUP_ID}"}}', encoding="utf-8")
+            (src_clean / "Info" / "backup_info.json").write_text(f'{{"backup_id": "{TEST_BACKUP_ID}"}}', encoding="utf-8")
 
             digest = hashlib.sha256(os.path.realpath(src_clean).encode("utf-8")).hexdigest()[:16]
             cache_dir = Path(tempfile.gettempdir()) / "socrates_test_fixture_cache" / f"clean_{digest}"
@@ -2421,8 +2439,8 @@ class TestStageTmpTestDataRoot(unittest.TestCase):
                 (cache_dir / "Info").mkdir(parents=True, exist_ok=True)
 
                 stage_tmp_test_data_root(src_root, dst_tmp1)
-                staged_clean1 = Path(dst_tmp1) / "Backups" / "Elysium-sql-tests-clean"
-                staged_test1 = Path(dst_tmp1) / "Backups" / "Elysium-sql-tests"
+                staged_clean1 = Path(dst_tmp1) / "Backups" / TEST_SEED_DIR_NAME
+                staged_test1 = Path(dst_tmp1) / "Backups" / TEST_BACKUP_NAME
                 self.assertTrue((staged_clean1 / "backup_config.json").is_file())
                 self.assertTrue((staged_clean1 / "Info" / "backup_info.json").is_file())
                 self.assertTrue((staged_test1 / "backup_config.json").is_file())
@@ -2433,7 +2451,7 @@ class TestStageTmpTestDataRoot(unittest.TestCase):
                 # Modify source fixture -> cache must invalidate and reflect the new content
                 (src_clean / "Info" / "extra.txt").write_text("updated", encoding="utf-8")
                 stage_tmp_test_data_root(src_root, dst_tmp2)
-                staged_clean2 = Path(dst_tmp2) / "Backups" / "Elysium-sql-tests-clean"
+                staged_clean2 = Path(dst_tmp2) / "Backups" / TEST_SEED_DIR_NAME
                 self.assertTrue((staged_clean2 / "Info" / "extra.txt").is_file())
             finally:
                 shutil.rmtree(cache_dir, ignore_errors=True)
@@ -2447,26 +2465,26 @@ class TestSeedTestBackupSqliteCache(unittest.TestCase):
         from unittest.mock import patch
         from db.test_backup_service import _compute_seed_cache_key, seed_test_backup
 
-        clean_src = Path(__file__).resolve().parent.parent / "Backups" / "Elysium-sql-tests-clean"
+        clean_src = Path(__file__).resolve().parent.parent / "Backups" / TEST_SEED_DIR_NAME
         if not clean_src.is_dir():
-            self.skipTest("Backups/Elysium-sql-tests-clean fixture unavailable")
+            self.skipTest(f"Backups/{TEST_SEED_DIR_NAME} fixture unavailable")
 
         with tempfile.TemporaryDirectory() as tmp_root:
-            b_path = Path(tmp_root) / "Backups" / "Elysium-sql-tests"
+            b_path = Path(tmp_root) / "Backups" / TEST_BACKUP_NAME
             shutil.copytree(clean_src, b_path)
             backup_meta = {
-                "backup_id": "1791895360",
-                "backup_name": "Elysium-sql-tests",
-                "server_id": "857848490683269161",
-                "server_name": "(+18) Diabolik: Elysium",
-                "path": "Backups/Elysium-sql-tests",
+                "backup_id": TEST_BACKUP_ID,
+                "backup_name": TEST_BACKUP_NAME,
+                "server_id": TEST_SERVER_ID,
+                "server_name": TEST_SERVER_NAME,
+                "path": TEST_BACKUP_REL_PATH,
             }
             key1 = _compute_seed_cache_key(
-                b_id="1791895360",
-                b_name="Elysium-sql-tests",
-                server_id="857848490683269161",
-                server_name="(+18) Diabolik: Elysium",
-                backup_path_field="Backups/Elysium-sql-tests",
+                b_id=TEST_BACKUP_ID,
+                b_name=TEST_BACKUP_NAME,
+                server_id=TEST_SERVER_ID,
+                server_name=TEST_SERVER_NAME,
+                backup_path_field=TEST_BACKUP_REL_PATH,
                 resolved_mode="full",
                 include_scenes=True,
                 include_skeletons=True,
@@ -2477,7 +2495,7 @@ class TestSeedTestBackupSqliteCache(unittest.TestCase):
             try:
                 shutil.rmtree(cache_dir1, ignore_errors=True)
                 metrics1 = seed_test_backup(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     backup_path=b_path.as_posix(),
                     backup=backup_meta,
                     data_root=tmp_root,
@@ -2488,7 +2506,7 @@ class TestSeedTestBackupSqliteCache(unittest.TestCase):
                 # Second call must restore from SQLite snapshot cache without re-running index_scenes
                 with patch("index_scenes.index_scenes", side_effect=AssertionError("index_scenes should not run on cache hit")):
                     metrics2 = seed_test_backup(
-                        backup_id="1791895360",
+                        backup_id=TEST_BACKUP_ID,
                         backup_path=b_path.as_posix(),
                         backup=backup_meta,
                         data_root=tmp_root,
@@ -2500,11 +2518,11 @@ class TestSeedTestBackupSqliteCache(unittest.TestCase):
                 cfg_path = b_path / "backup_config.json"
                 cfg_path.write_text(cfg_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
                 key2 = _compute_seed_cache_key(
-                    b_id="1791895360",
-                    b_name="Elysium-sql-tests",
-                    server_id="857848490683269161",
-                    server_name="(+18) Diabolik: Elysium",
-                    backup_path_field="Backups/Elysium-sql-tests",
+                    b_id=TEST_BACKUP_ID,
+                    b_name=TEST_BACKUP_NAME,
+                    server_id=TEST_SERVER_ID,
+                    server_name=TEST_SERVER_NAME,
+                    backup_path_field=TEST_BACKUP_REL_PATH,
                     resolved_mode="full",
                     include_scenes=True,
                     include_skeletons=True,
@@ -2513,7 +2531,7 @@ class TestSeedTestBackupSqliteCache(unittest.TestCase):
                 self.assertNotEqual(key1, key2)
                 cache_dir2 = Path(tempfile.gettempdir()) / "socrates_seed_sqlite_cache" / f"seed_{key2}"
                 metrics3 = seed_test_backup(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     backup_path=b_path.as_posix(),
                     backup=backup_meta,
                     data_root=tmp_root,

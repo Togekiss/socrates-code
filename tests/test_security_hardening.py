@@ -47,6 +47,7 @@ from db.session import (  # noqa: E402
     init_db,
 )
 from models import SceneManager  # noqa: E402
+from tests.fixture_constants import TEST_BACKUP_ID, TEST_SERVER_ID  # noqa: E402
 from tests.test_env import (  # noqa: E402
     INSTANCE_ADMIN_DISCORD_ID,
     STRONG_TEST_SECRET,
@@ -109,13 +110,13 @@ class TestSubprocessAndCommandHardening(unittest.TestCase):
 
     def test_discord_extractor_validates_snowflakes_and_fetches_categories(self):
         with self.assertRaises(exc.GetChannelListError) as ctx:
-            discord_extractor.get_categories("857848490683269161; rm -rf /")
+            discord_extractor.get_categories(f"{TEST_SERVER_ID}; rm -rf /")
         self.assertIsInstance(ctx.exception.__cause__, ValueError)
 
         def _handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/api/v10/users/@me":
                 return httpx.Response(200, json={"id": "999", "username": "bot", "bot": True})
-            if request.url.path == "/api/v10/guilds/857848490683269161/channels":
+            if request.url.path == f"/api/v10/guilds/{TEST_SERVER_ID}/channels":
                 return httpx.Response(
                     200,
                     json=[{"id": "111", "type": 4, "name": "Cat", "position": 0}],
@@ -126,7 +127,7 @@ class TestSubprocessAndCommandHardening(unittest.TestCase):
 
         with use_socket_free_asyncio():
             cats = discord_extractor.get_categories(
-                "857848490683269161",
+                TEST_SERVER_ID,
                 token="test-bot-token",
                 transport=httpx.MockTransport(_handler),
             )
@@ -216,7 +217,7 @@ class TestPathSafetyAndValidationHelpers(unittest.TestCase):
         self.assertEqual(t.sanitize_filename(".."), "unnamed")
         self.assertEqual(t.sanitize_filename("."), "unnamed")
         self.assertEqual(sanitize_backup_slug("../../My Cool Server!"), "My_Cool_Server")
-        self.assertEqual(validate_backup_id("1791895360"), "1791895360")
+        self.assertEqual(validate_backup_id(TEST_BACKUP_ID), TEST_BACKUP_ID)
         with self.assertRaises(ValueError):
             validate_backup_id("../evil")
         with self.assertRaises(ValueError):
@@ -256,12 +257,12 @@ class TestPathSafetyAndValidationHelpers(unittest.TestCase):
     def test_anchored_discord_link_regex(self):
         self.assertIsNotNone(
             DISCORD_MSG_LINK_RE.fullmatch(
-                "https://discord.com/channels/857848490683269161/857848490683269162/857848490683269163"
+                f"https://discord.com/channels/{TEST_SERVER_ID}/857848490683269162/857848490683269163"
             )
         )
         self.assertIsNone(
             DISCORD_MSG_LINK_RE.fullmatch(
-                "https://evil.example/channels/857848490683269161/857848490683269162/857848490683269163"
+                f"https://evil.example/channels/{TEST_SERVER_ID}/857848490683269162/857848490683269163"
             )
         )
 

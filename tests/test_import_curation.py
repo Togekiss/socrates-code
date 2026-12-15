@@ -17,6 +17,7 @@ for p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from tests.fixture_constants import OTHER_SERVER_ID, TEST_SERVER_ID  # noqa: E402
 from tests.test_env import (  # noqa: E402
     MockDiscordGuild,
     STRONG_TEST_SECRET,
@@ -167,7 +168,7 @@ def _create_empty_backup(
 
 
 class TestSelectiveImportService(unittest.TestCase):
-    GUILD_ID = "857848490683269161"
+    GUILD_ID = TEST_SERVER_ID
     CAT_RP = "100000000000000001"
     CAT_EXCL = "100000000000000002"
     CAT_EV = "100000000000000003"
@@ -1356,8 +1357,8 @@ class TestSelectiveImportService(unittest.TestCase):
 class TestSelectiveImportEndpoints(unittest.TestCase):
     """Tests POST /api/codices selective import guards, RBAC, rollback, and audit logging."""
 
-    GUILD_A = "857848490683269161"
-    GUILD_B = "957848490683269999"
+    GUILD_A = TEST_SERVER_ID
+    GUILD_B = OTHER_SERVER_ID
     INST_ADMIN_ID = "100000000000000099"
 
     def _seed_source_backup(

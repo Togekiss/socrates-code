@@ -70,7 +70,7 @@ erDiagram
 Represents a configured Discord server codex directory, its configuration flags, and its live sync state.
 | Column | Type | Constraints | Description |
 |---|---|---|---|
-| `backup_id` | `String(64)` | `PRIMARY KEY` | Unique alphanumeric codex identifier (e.g. `1791895360`). |
+| `backup_id` | `String(64)` | `PRIMARY KEY` | Unique alphanumeric codex identifier (e.g. `2026120501`). |
 | `backup_name` | `String(128)` | `NOT NULL` | Authoritative human-readable name of the codex folder. |
 | `path` | `String(255)` | `NULLABLE` | Relative codex folder path under `DATA_ROOT` (e.g. `Backups/Elysium`). |
 | `server_id` | `String(20)` | `INDEX, NULLABLE` | Remote Discord guild snowflake ID. |

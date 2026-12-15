@@ -43,6 +43,11 @@ from db.models import (  # noqa: E402
 )
 from db.session import close_all_engines, db_session, init_db  # noqa: E402
 from models import SceneManager  # noqa: E402
+from tests.fixture_constants import (  # noqa: E402
+    OTHER_SERVER_ID,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+)
 from tests.test_env import (  # noqa: E402
     INSTANCE_ADMIN_DISCORD_ID,
     STRONG_TEST_SECRET,
@@ -52,8 +57,8 @@ from tests.test_env import (  # noqa: E402
 )
 
 
-GUILD_ELYSIUM = "857848490683269161"
-GUILD_OTHER = "442481942794076161"
+GUILD_ELYSIUM = TEST_SERVER_ID
+GUILD_OTHER = OTHER_SERVER_ID
 
 ROLE_ADMIN_ID = "100000000000000001"
 ROLE_CURATOR_ID = "100000000000000002"
@@ -193,14 +198,14 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
                         [
                             {
                                 "id": GUILD_ELYSIUM,
-                                "name": "Elysium",
+                                "name": TEST_SERVER_NAME,
                                 "owner": True,
                                 "permissions": "8",
                             }
                         ],
                     )
                 if url.endswith("/users/@me/guilds") and auth == "Bot test_bot_token":
-                    return FakeResp(200, [{"id": GUILD_ELYSIUM, "name": "Elysium"}])
+                    return FakeResp(200, [{"id": GUILD_ELYSIUM, "name": TEST_SERVER_NAME}])
                 return FakeResp(404, {})
 
         with patch.dict(
@@ -277,7 +282,7 @@ class TestOAuth2AndJWTHardening(unittest.TestCase):
                     [
                         {
                             "id": GUILD_ELYSIUM,
-                            "name": "Elysium",
+                            "name": TEST_SERVER_NAME,
                             "owner": True,
                             "permissions": 8,
                         }

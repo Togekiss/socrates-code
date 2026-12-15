@@ -80,6 +80,70 @@ from index_scenes import index_scenes
 from sync_server import sync_server
 from discord_extractor import DISCORD_EPOCH_MS  # noqa: E402
 from tests.reset_test_backup import reset_test_backup
+from tests.fixture_constants import (  # noqa: E402
+    AUTO_DISCOVERED_BASE_CHAR_NAMES,
+    AUTO_DISCOVERED_UPDATE_CHAR_NAMES,
+    BASE_EVENTS_COUNT,
+    BASE_EVENT_SEGMENTS_COUNT,
+    BASE_RP_SCENES_COUNT,
+    BASE_SESSIONS_COUNT,
+    BASE_SKELETONS_COUNT,
+    CAT_CURRENT_EVENT_ID,
+    CAT_CURRENT_EVENT_NAME,
+    CAT_CURRENT_EVENT_PATH,
+    CAT_CURRENT_EVENT_POS,
+    CAT_EVENT_STORAGE_ID,
+    CAT_EVENT_STORAGE_NAME,
+    CAT_EVENT_STORAGE_PATH,
+    CAT_EVENT_STORAGE_POS,
+    CAT_GROUP_CHATS_ID,
+    CAT_GROUP_CHATS_NAME,
+    CAT_GROUP_CHATS_PATH,
+    CAT_GROUP_CHATS_POS,
+    CAT_RP_BAR_ID,
+    CAT_RP_BAR_NAME,
+    CAT_RP_BAR_PATH,
+    CAT_RP_BAR_POS,
+    CAT_TEXT_AND_CALLS_ID,
+    CAT_TEXT_AND_CALLS_NAME,
+    CAT_TEXT_AND_CALLS_PATH,
+    CAT_TEXT_AND_CALLS_POS,
+    CH_BACK_BOOTHS_ID,
+    CH_DM_1_ID,
+    CH_DM_2_ID,
+    CH_DORM_CHAT_ID,
+    CH_EAST_QUAD_HALL_ID,
+    CH_EAST_QUAD_HALL_NAME,
+    CH_GALA_LOUNGE_ID,
+    CH_LETS_CALL_ID,
+    CH_MAIN_AUDITORIUM_ID,
+    CH_PUB_COUNTER_ID,
+    CH_PUB_COUNTER_NAME,
+    CH_PUB_COUNTER_PATH,
+    CH_PUB_TABLES_ID,
+    CH_STUDENT_UNION_ID,
+    CH_WINTER_GALA_ID,
+    CH_WINTER_GALA_PATH,
+    SAMPLE_CHARACTER_NAME,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+    TH_FULL_MOON_ID,
+    TH_FULL_MOON_NAME,
+    TH_LATE_NIGHT_STUDY_ID,
+    TH_OH_NO_ID,
+    TH_OH_NO_NAME,
+    TH_TOAST_RIVALRY_ID,
+    UPDATE_EV2_END_AT_ISO,
+    UPDATE_EV2_START_AT_ISO,
+    UPDATE_EVENTS_COUNT,
+    UPDATE_EVENT_SEGMENTS_COUNT,
+    UPDATE_RP_SCENES_COUNT,
+    UPDATE_SESSIONS_COUNT,
+    UPDATE_SKELETONS_COUNT,
+)
 # pyrefly: ignore [missing-import]
 import utils.exceptions as exc
 import utils.tricks as t
@@ -95,7 +159,7 @@ def _dce_msg_to_raw_discord(msg: dict) -> dict:
     is_bot = bool(author.get("isBot", False))
     if is_bot and author_id.isdigit() and int(author_id) < 100000:
         m_av = _WEBHOOK_AVATAR_RE.search(str(author.get("avatarUrl") or ""))
-        author_id = m_av.group(1) if m_av else "1020068778626789457"
+        author_id = m_av.group(1) if m_av else "910500000000000001"
 
     raw_author = {
         "id": author_id,
@@ -105,7 +169,13 @@ def _dce_msg_to_raw_discord(msg: dict) -> dict:
         "bot": is_bot,
         "avatar": None,
     }
-    raw_type = 19 if msg.get("type") == "Reply" else 0
+    raw_type = 0
+    if msg.get("type") == "Reply":
+        raw_type = 19
+    elif msg.get("type") == "ChannelPinnedMessage":
+        raw_type = 6
+    elif msg.get("type") == "ThreadCreated":
+        raw_type = 18
     raw_msg = {
         "id": str(msg["id"]),
         "channel_id": str(msg.get("channelId") or ""),
@@ -152,14 +222,14 @@ def _dce_msg_to_raw_discord(msg: dict) -> dict:
     return raw_msg
 
 
-class ElysiumMockDiscordServer:
+class DemoMockDiscordServer:
     """
     Reusable offline Discord REST API v10 simulator driven by httpx.MockTransport,
     synthesizing guild, categories, channels, threads, members, and paginated messages
-    from `Backups/Elysium-sql-tests-clean/Data` (and optionally `Update`).
+    from `Backups/testing-codex-seed/Data` (and optionally `Update`).
     """
 
-    GUILD_ID = "857848490683269161"
+    GUILD_ID = TEST_SERVER_ID
 
     def __init__(
         self,
@@ -181,11 +251,11 @@ class ElysiumMockDiscordServer:
 
         self.guild = {
             "id": self.GUILD_ID,
-            "name": "(+18) Diabolik: Elysium",
-            "icon": "f9774c466fbffcc2b6968b0112d787c5",
+            "name": TEST_SERVER_NAME,
+            "icon": None,
             "roles": [
                 {"id": self.GUILD_ID, "name": "@everyone", "color": 0, "position": 0},
-                {"id": "900000000000000001", "name": "Writer", "color": 0x3498DB, "position": 1},
+                {"id": "910600000000000053", "name": "Students", "color": 0x3498DB, "position": 1},
             ],
         }
 
@@ -195,7 +265,13 @@ class ElysiumMockDiscordServer:
         self.threads: list[dict] = []
         self._load_fixtures()
 
-    def _load_json_dir_messages(self, base_dir: Path) -> None:
+    def _load_json_dir_messages(
+        self,
+        base_dir: Path,
+        channels_meta: dict[str, dict],
+        threads_meta: dict[str, dict],
+        categories_by_pos: dict[int, tuple[str, str]],
+    ) -> None:
         if not base_dir.exists():
             return
         for jf in sorted(base_dir.rglob("*.json")):
@@ -204,17 +280,50 @@ class ElysiumMockDiscordServer:
             cid = str(ch.get("id") or "")
             if not cid:
                 continue
+            ctype = str(ch.get("type") or "GuildTextChat")
+            stem_prefix = jf.stem.split("#", 1)[0].strip()
+            pos_hint = int(stem_prefix) - 1 if stem_prefix.isdigit() else 0
+
+            if ctype == "GuildPublicThread":
+                threads_meta[cid] = {
+                    "id": cid,
+                    "parent_id": str(ch.get("categoryId") or ""),
+                    "name": str(ch.get("name") or jf.stem),
+                }
+            else:
+                cat_id = str(ch.get("categoryId") or "")
+                cat_name = str(ch.get("category") or "")
+                cat_folder = jf.parent.name
+                cat_prefix = cat_folder.split("#", 1)[0].strip()
+                if cat_id and cat_prefix.isdigit():
+                    categories_by_pos[int(cat_prefix)] = (cat_id, cat_name)
+                channels_meta[cid] = {
+                    "id": cid,
+                    "parent_id": cat_id,
+                    "name": str(ch.get("name") or jf.stem),
+                    "position": pos_hint,
+                }
+
             existing = {str(m["id"]): m for m in self.messages_by_channel.get(cid, [])}
             for m in data.get("messages") or []:
                 raw_m = _dce_msg_to_raw_discord(m)
                 existing[raw_m["id"]] = raw_m
-            ordered = sorted(existing.values(), key=lambda x: int(x["id"]))
-            self.messages_by_channel[cid] = ordered
+            self.messages_by_channel[cid] = sorted(existing.values(), key=lambda x: int(x["id"]))
 
     def _load_fixtures(self) -> None:
-        self._load_json_dir_messages(self.clean_root / "Data")
+        channels_meta: dict[str, dict] = {}
+        threads_meta: dict[str, dict] = {}
+        categories_by_pos: dict[int, tuple[str, str]] = {
+            CAT_CURRENT_EVENT_POS: (CAT_CURRENT_EVENT_ID, CAT_CURRENT_EVENT_NAME),
+            CAT_GROUP_CHATS_POS: (CAT_GROUP_CHATS_ID, CAT_GROUP_CHATS_NAME),
+            CAT_TEXT_AND_CALLS_POS: (CAT_TEXT_AND_CALLS_ID, CAT_TEXT_AND_CALLS_NAME),
+            CAT_RP_BAR_POS: (CAT_RP_BAR_ID, CAT_RP_BAR_NAME),
+            CAT_EVENT_STORAGE_POS: (CAT_EVENT_STORAGE_ID, CAT_EVENT_STORAGE_NAME),
+        }
+
+        self._load_json_dir_messages(self.clean_root / "Data", channels_meta, threads_meta, categories_by_pos)
         if self.include_update:
-            self._load_json_dir_messages(self.clean_root / "Update")
+            self._load_json_dir_messages(self.clean_root / "Update", channels_meta, threads_meta, categories_by_pos)
 
         # Harvest sample non-bot members from loaded messages
         seen_members: dict[str, dict] = {}
@@ -226,78 +335,44 @@ class ElysiumMockDiscordServer:
                     seen_members[uid] = {
                         "user": dict(auth),
                         "nick": auth.get("global_name") or auth.get("username"),
-                        "roles": ["900000000000000001"],
+                        "roles": ["910600000000000053"],
                     }
         self.members = sorted(seen_members.values(), key=lambda m: int(m["user"]["id"]))
 
-        # Build 28 ordered categories so relative positions match Data/ & Update/:
-        # 6 -> CURRENT EVENT, 7 -> Group Chats, 14 -> The Twisted Viper Bar, 23 -> NSFW Events, 28 -> EVENT STORAGE
-        real_cats = {
-            6: ("1008065547155558431", "CURRENT EVENT"),
-            7: ("1106268351220678767", "Group Chats"),
-            14: ("1019770957172326470", "The Twisted Viper Bar"),
-            23: ("1345359342970343486", "NSFW Events"),
-            28: ("987749861963214878", "EVENT STORAGE"),
-        }
-        for pos_idx in range(1, 29):
-            if pos_idx in real_cats:
-                cid, cname = real_cats[pos_idx]
+        # Build ordered categories 1..28 matching seed positions + ignored filler categories
+        max_pos = max(categories_by_pos.keys(), default=28)
+        for pos_idx in range(1, max_pos + 1):
+            if pos_idx in categories_by_pos:
+                cid, cname = categories_by_pos[pos_idx]
             else:
-                cid, cname = (str(900000000000000100 + pos_idx), "OOC")
-            if not self.include_update and pos_idx == 23:
-                continue
+                cid, cname = (str(910900000000000100 + pos_idx), "OOC")
             self.channels.append({"id": cid, "type": 4, "name": cname, "position": pos_idx - 1})
 
         def _last_mid(cid: str) -> str | None:
             msgs = self.messages_by_channel.get(cid) or []
             return msgs[-1]["id"] if msgs else None
 
-        # Non-category text channels
-        text_specs = [
-            ("1008065681998221352", "1008065547155558431", "hotel-lobby", 0),
-            ("1008065639467982868", "1008065547155558431", "game-booths", 1),
-            ("858215486272962581", "1106268351220678767", "chatroom", 0),
-            ("1013915163423932496", "1019770957172326470", "barside", 0),
-            ("1019771259896205382", "1019770957172326470", "back-of-bar", 1),
-            ("1019771317303644261", "1019770957172326470", "bar-tables", 2),
-            ("1008065664034025533", "987749861963214878", "medical-tent", 0),
-        ]
-        if self.include_update:
-            text_specs.append(("1345360008409518121", "1345359342970343486", "room-9", 0))
-
-        for ch_id, p_id, ch_name, pos in text_specs:
+        for ch_meta in sorted(channels_meta.values(), key=lambda c: (int(c["position"]), int(c["id"]))):
+            ch_id = ch_meta["id"]
             self.channels.append(
                 {
                     "id": ch_id,
                     "type": 0,
-                    "parent_id": p_id,
-                    "name": ch_name,
-                    "position": pos,
+                    "parent_id": ch_meta["parent_id"],
+                    "name": ch_meta["name"],
+                    "position": ch_meta["position"],
                     "last_message_id": _last_mid(ch_id),
                 }
             )
 
-        # Threads
-        thread_specs = [
-            ("1132200643776487524", "1008065639467982868", "Tamina Freaky Hours~"),
-            ("1141818382782574645", "1019771259896205382", "A Toast to Emnity (Shin/Rin)"),
-            ("1158294831097970738", "1019771259896205382", "Conversation"),
-            ("1131989202465210569", "1008065664034025533", "Room 4: Ruki, Aoi, Kaoru"),
-        ]
-        if self.include_update:
-            thread_specs.extend(
-                [
-                    ("1132744421587296397", "1008065639467982868", "Sand Dunes"),
-                    ("1285969286808076360", "1019771317303644261", "Full Moon"),
-                ]
-            )
-        for th_id, p_id, th_name in thread_specs:
+        for th_meta in sorted(threads_meta.values(), key=lambda th: int(th["id"])):
+            th_id = th_meta["id"]
             self.threads.append(
                 {
                     "id": th_id,
                     "type": 11,
-                    "parent_id": p_id,
-                    "name": th_name,
+                    "parent_id": th_meta["parent_id"],
+                    "name": th_meta["name"],
                     "last_message_id": _last_mid(th_id),
                     "thread_metadata": {"archived": False},
                 }
@@ -382,9 +457,9 @@ class TestPipelineIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         reset_test_backup()
-        cls.backup_path = (DATA_ROOT / "Backups" / "Elysium-sql-tests").as_posix()
-        cls.backup_id = "1791895360"
-        cls.backup_name = "Elysium-sql-tests"
+        cls.backup_path = (DATA_ROOT / "Backups" / TEST_BACKUP_NAME).as_posix()
+        cls.backup_id = TEST_BACKUP_ID
+        cls.backup_name = TEST_BACKUP_NAME
         index = t.get_backups_index()
         b = next((item for item in index if str(item["backup_id"]) == str(cls.backup_id)), None)
         if b is not None:
@@ -422,11 +497,13 @@ class TestPipelineIntegration(unittest.TestCase):
             backup = ServerBackup.load(scope="base")
             self.assertEqual(backup.steps[Step.ASSIGN_IDS], Status.SUCCESS)
 
-            # Verify character lookups in-memory/SQLite
+            # Verify character lookups in-memory/SQLite (including auto-discovered omitted characters)
             char_list = CharacterList.load()
             self.assertGreater(len(char_list.characters), 0)
-            ophelia_id = char_list.find_id_by_name("Ophelia")
-            self.assertIsNotNone(ophelia_id)
+            sample_char_id = char_list.find_id_by_name(SAMPLE_CHARACTER_NAME)
+            self.assertIsNotNone(sample_char_id)
+            for auto_name in AUTO_DISCOVERED_BASE_CHAR_NAMES:
+                self.assertIsNotNone(char_list.find_id_by_name(auto_name), f"Expected auto-discovered '{auto_name}'")
 
         t.log("console", "assign_ids executed successfully and updated SQLite step status.")
 
@@ -448,7 +525,7 @@ class TestPipelineIntegration(unittest.TestCase):
 
             # Chatroom channels in c.CHATROOM_CATEGORIES and event channels in Events must be skipped by fix_bad_messages
             with db_session(backup_id=self.backup_id, backup_path=self.backup_path) as session:
-                chatroom_chan = session.query(ChannelModel).filter(ChannelModel.discord_id == "858215486272962581").first()
+                chatroom_chan = session.query(ChannelModel).filter(ChannelModel.discord_id == CH_DORM_CHAT_ID).first()
                 if chatroom_chan:
                     flagged_count = session.query(FlaggedMessageModel).filter(
                         FlaggedMessageModel.backup_id == str(self.backup_id),
@@ -456,13 +533,18 @@ class TestPipelineIntegration(unittest.TestCase):
                     ).count()
                     self.assertEqual(flagged_count, 0, "Chatroom channels must have 0 flagged messages")
 
-                event_chan = session.query(ChannelModel).filter(ChannelModel.discord_id == "1008065639467982868").first()
+                event_chan = session.query(ChannelModel).filter(ChannelModel.discord_id == CH_WINTER_GALA_ID).first()
                 if event_chan:
                     event_flagged = session.query(FlaggedMessageModel).filter(
                         FlaggedMessageModel.backup_id == str(self.backup_id),
                         FlaggedMessageModel.channel_pk == event_chan.pk
                     ).count()
                     self.assertEqual(event_flagged, 0, "Event channels must have 0 flagged messages")
+
+                # dmCategories channels (Texts and Calls) are scanned naturally as RP scenes
+                for dm_cid in (CH_DM_1_ID, CH_DM_2_ID, CH_LETS_CALL_ID):
+                    dm_ch = session.query(ChannelModel).filter(ChannelModel.discord_id == dm_cid).first()
+                    self.assertIsNotNone(dm_ch, f"Expected dmCategories channel {dm_cid}")
 
         t.log("console", "fix_bad_messages executed successfully and updated SQLite step status.")
 
@@ -492,25 +574,25 @@ class TestPipelineIntegration(unittest.TestCase):
                     SceneModel.backup_id == self.backup_id,
                     SceneModel.kind == SceneKind.SCENE.value
                 ).count()
-                self.assertEqual(rp_scenes_count, 13, "Should have 13 RP scenes")
+                self.assertEqual(rp_scenes_count, BASE_RP_SCENES_COUNT, f"Should have {BASE_RP_SCENES_COUNT} RP scenes")
 
                 session_scenes_count = session.query(SceneModel).filter(
                     SceneModel.backup_id == self.backup_id,
                     SceneModel.kind == SceneKind.SESSION.value
                 ).count()
-                self.assertEqual(session_scenes_count, 121, "Should have 121 chatroom sessions")
+                self.assertEqual(session_scenes_count, BASE_SESSIONS_COUNT, f"Should have {BASE_SESSIONS_COUNT} chatroom sessions")
 
                 # Verify Events and Event channel/thread scenes
                 events_count = session.query(EventModel).filter(
                     EventModel.backup_id == self.backup_id
                 ).count()
-                self.assertEqual(events_count, 4, "Should have 4 indexed events in SQLite")
+                self.assertEqual(events_count, BASE_EVENTS_COUNT, f"Should have {BASE_EVENTS_COUNT} indexed event(s) in SQLite")
 
                 event_scenes_count = session.query(SceneModel).filter(
                     SceneModel.backup_id == self.backup_id,
                     SceneModel.kind == SceneKind.EVENT.value
                 ).count()
-                self.assertEqual(event_scenes_count, 7, "Should have 7 event scene segments (5 channel segments + 2 threads)")
+                self.assertEqual(event_scenes_count, BASE_EVENT_SEGMENTS_COUNT, f"Should have {BASE_EVENT_SEGMENTS_COUNT} event scene segments")
 
                 # Verify participant details on session scenes
                 session_participants = (
@@ -564,17 +646,17 @@ class TestPipelineIntegration(unittest.TestCase):
             backup_path=self.backup_path,
         )
         ctx.dry_run = False
-        ctx.character = "Ophelia"
+        ctx.character = SAMPLE_CHARACTER_NAME
 
         with BackupContext.activate(context=ctx):
             manager = SceneManager.get_instance(backup_id=self.backup_id, base_path=self.backup_path)
             char_list = CharacterList.load()
-            ophelia_ids = char_list.get_all_character_ids("Ophelia")
-            self.assertGreater(len(ophelia_ids), 0)
+            sample_ids = char_list.get_all_character_ids(SAMPLE_CHARACTER_NAME)
+            self.assertGreater(len(sample_ids), 0)
 
-            filtered = manager.filter_scenes(character_ids=ophelia_ids)
+            filtered = manager.filter_scenes(character_ids=sample_ids, character_logic="OR")
             self.assertIsInstance(filtered, list)
-            self.assertGreater(len(filtered), 0, "Should find scenes for Ophelia in SQLite")
+            self.assertGreater(len(filtered), 0, f"Should find scenes for {SAMPLE_CHARACTER_NAME} in SQLite")
 
         t.log("console", "SceneManager successfully filtered character scenes from SQLite.")
 
@@ -596,8 +678,8 @@ class TestPipelineIntegration(unittest.TestCase):
         pre_backup = ServerBackup.load(scope="base", backup_id=self.backup_id, backup_path=self.backup_path)
         original_updated_at = pre_backup.updated_at
 
-        mock_discord = ElysiumMockDiscordServer(
-            DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+        mock_discord = DemoMockDiscordServer(
+            DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
             include_update=True,
         )
 
@@ -635,77 +717,136 @@ class TestPipelineIntegration(unittest.TestCase):
             # New thread 'Full Moon' must be saved in channels table
             full_moon_thread = session.query(ChannelModel).filter(
                 ChannelModel.backup_id == str(self.backup_id),
-                ChannelModel.discord_id == "1285969286808076360"
+                ChannelModel.discord_id == TH_FULL_MOON_ID
             ).first()
             self.assertIsNotNone(full_moon_thread, "New thread 'Full Moon' must be saved in ChannelModel")
-            self.assertEqual(full_moon_thread.name, "Full Moon")
+            self.assertEqual(full_moon_thread.name, TH_FULL_MOON_NAME)
             self.assertEqual(full_moon_thread.type, "GuildPublicThread")
 
-            # New event channel 'room-9' normalized to 'event-4' under real NSFW Events category
-            event4_chan = session.query(ChannelModel).filter(
+            # New long-running event thread 'Oh no, not you...' must be saved under student-union
+            oh_no_thread = session.query(ChannelModel).filter(
                 ChannelModel.backup_id == str(self.backup_id),
-                ChannelModel.discord_id == "1345360008409518121"
+                ChannelModel.discord_id == TH_OH_NO_ID,
             ).first()
-            self.assertIsNotNone(event4_chan, "New event channel 'event-4' must be saved in ChannelModel")
-            self.assertEqual(event4_chan.name, "event-4")
-            nsfw_cat = session.query(ChannelModel).filter(
-                ChannelModel.backup_id == str(self.backup_id),
-                ChannelModel.discord_id == "1345359342970343486"
-            ).one()
-            self.assertEqual(event4_chan.parent_pk, nsfw_cat.pk)
+            self.assertIsNotNone(oh_no_thread, "New thread 'Oh no, not you...' must be saved in ChannelModel")
+            self.assertEqual(oh_no_thread.name, TH_OH_NO_NAME)
+            self.assertEqual(oh_no_thread.type, "GuildPublicThread")
 
-            # Existing event channels reparented onto real GuildCategories while preserving event-1..3 names
+            # New Event-2-only channel 'east-quad-hall' normalized to event-5 under Current Event
+            east_quad_chan = session.query(ChannelModel).filter(
+                ChannelModel.backup_id == str(self.backup_id),
+                ChannelModel.discord_id == CH_EAST_QUAD_HALL_ID,
+            ).first()
+            self.assertIsNotNone(east_quad_chan, "New event channel 'east-quad-hall' must be saved in ChannelModel")
+            self.assertRegex(east_quad_chan.name, r"^event-\d+$")
             cur_ev_cat = session.query(ChannelModel).filter_by(
-                backup_id=str(self.backup_id), discord_id="1008065547155558431"
+                backup_id=str(self.backup_id), discord_id=CAT_CURRENT_EVENT_ID
             ).one()
             stor_ev_cat = session.query(ChannelModel).filter_by(
-                backup_id=str(self.backup_id), discord_id="987749861963214878"
+                backup_id=str(self.backup_id), discord_id=CAT_EVENT_STORAGE_ID
             ).one()
-            ev1 = session.query(ChannelModel).filter_by(
-                backup_id=str(self.backup_id), discord_id="1008065639467982868"
-            ).one()
-            ev2 = session.query(ChannelModel).filter_by(
-                backup_id=str(self.backup_id), discord_id="1008065664034025533"
-            ).one()
-            ev3 = session.query(ChannelModel).filter_by(
-                backup_id=str(self.backup_id), discord_id="1008065681998221352"
-            ).one()
-            self.assertEqual((ev1.name, ev1.parent_pk), ("event-1", cur_ev_cat.pk))
-            self.assertEqual((ev2.name, ev2.parent_pk), ("event-2", stor_ev_cat.pk))
-            self.assertEqual((ev3.name, ev3.parent_pk), ("event-3", cur_ev_cat.pk))
+            self.assertEqual(east_quad_chan.parent_pk, cur_ev_cat.pk)
 
-            # Scenes must be indexed in SQLite: 17 RP scenes (including Full Moon) and 121 chat sessions
+            # Event 1 -> Event 2 channel demotion: gala-lounge & main-auditorium moved to Event Storage;
+            # winter-gala-hall & student-union remain in Current Event with deterministic event-1..N names.
+            ev_winter = session.query(ChannelModel).filter_by(
+                backup_id=str(self.backup_id), discord_id=CH_WINTER_GALA_ID
+            ).one()
+            ev_gala_lounge = session.query(ChannelModel).filter_by(
+                backup_id=str(self.backup_id), discord_id=CH_GALA_LOUNGE_ID
+            ).one()
+            ev_student_union = session.query(ChannelModel).filter_by(
+                backup_id=str(self.backup_id), discord_id=CH_STUDENT_UNION_ID
+            ).one()
+            ev_main_aud = session.query(ChannelModel).filter_by(
+                backup_id=str(self.backup_id), discord_id=CH_MAIN_AUDITORIUM_ID
+            ).one()
+            self.assertEqual(ev_winter.parent_pk, cur_ev_cat.pk)
+            self.assertEqual(ev_student_union.parent_pk, cur_ev_cat.pk)
+            self.assertEqual(ev_gala_lounge.parent_pk, stor_ev_cat.pk)
+            self.assertEqual(ev_main_aud.parent_pk, stor_ev_cat.pk)
+            for ev_ch in (ev_winter, ev_gala_lounge, ev_student_union, ev_main_aud):
+                self.assertRegex(ev_ch.name, r"^event-\d+$")
+
+            # Scenes must be indexed in SQLite
             rp_count = session.query(SceneModel).filter(
                 SceneModel.backup_id == str(self.backup_id),
                 SceneModel.kind == SceneKind.SCENE.value
             ).count()
-            self.assertEqual(rp_count, 17, "RP scenes count must be 17 after Full Moon thread is added")
+            self.assertEqual(rp_count, UPDATE_RP_SCENES_COUNT, f"RP scenes count must be {UPDATE_RP_SCENES_COUNT} after Update")
 
             sessions_count = session.query(SceneModel).filter(
                 SceneModel.backup_id == str(self.backup_id),
                 SceneModel.kind == SceneKind.SESSION.value
             ).count()
-            self.assertEqual(sessions_count, 121, "Chat sessions count must remain 121 after update")
+            self.assertEqual(sessions_count, UPDATE_SESSIONS_COUNT, f"Chat sessions count must be {UPDATE_SESSIONS_COUNT} after Update")
 
-            # Events must be indexed in SQLite (4 base events + new event(s) from Update)
-            events_count = session.query(EventModel).filter(
+            events = session.query(EventModel).filter(
                 EventModel.backup_id == str(self.backup_id)
+            ).order_by(EventModel.start_at.asc()).all()
+            self.assertEqual(len(events), UPDATE_EVENTS_COUNT, f"Events count must be {UPDATE_EVENTS_COUNT} after Update")
+
+            event_segments_count = session.query(SceneModel).filter(
+                SceneModel.backup_id == str(self.backup_id),
+                SceneModel.kind == SceneKind.EVENT.value,
             ).count()
-            self.assertGreaterEqual(events_count, 5, "Events count must increase after merging new event channels")
+            self.assertEqual(event_segments_count, UPDATE_EVENT_SEGMENTS_COUNT)
+
+            # Long-running event thread ('Oh no, not you...', running into March 2024) must NOT stretch Event 2 bounds
+            ev1, ev2 = events[0], events[1]
+            ev2_start = ev2.start_at.replace(tzinfo=timezone.utc) if ev2.start_at.tzinfo is None else ev2.start_at
+            ev2_end = ev2.end_at.replace(tzinfo=timezone.utc) if ev2.end_at.tzinfo is None else ev2.end_at
+            self.assertEqual(ev2_start.isoformat(), UPDATE_EV2_START_AT_ISO)
+            self.assertEqual(ev2_end.isoformat(), UPDATE_EV2_END_AT_ISO)
+
+            # Event 1 contains demoted channels (absent in Event 2); Event 2 contains east-quad-hall (absent in Event 1)
+            ev1_ch_pks = {sc.channel_pk for sc in session.query(SceneModel).filter_by(event_pk=ev1.pk).all()}
+            ev2_ch_pks = {sc.channel_pk for sc in session.query(SceneModel).filter_by(event_pk=ev2.pk).all()}
+            self.assertIn(ev_gala_lounge.pk, ev1_ch_pks)
+            self.assertIn(ev_main_aud.pk, ev1_ch_pks)
+            self.assertNotIn(ev_gala_lounge.pk, ev2_ch_pks)
+            self.assertNotIn(east_quad_chan.pk, ev1_ch_pks)
+            self.assertIn(east_quad_chan.pk, ev2_ch_pks)
+            self.assertIn(oh_no_thread.pk, ev2_ch_pks)
+
+            # Update-only omitted Tupperbox character auto-discovered naturally
+            all_char_names = {
+                cn.name.lower()
+                for ch_row in session.query(CharacterModel).filter_by(backup_id=str(self.backup_id)).all()
+                for cn in ch_row.names
+            }
+            for expected_auto in AUTO_DISCOVERED_BASE_CHAR_NAMES + AUTO_DISCOVERED_UPDATE_CHAR_NAMES:
+                self.assertIn(expected_auto.lower(), all_char_names)
+
+        # Verify get_events() nested thread serialization for Event 2 after Update
+        from server import get_events
+        ev_res = get_events(str(self.backup_id), sort="asc")
+        self.assertEqual(ev_res["total_items"], UPDATE_EVENTS_COUNT)
+        ev2_api = ev_res["events"][1]
+        student_union_entry = next(
+            (ch for ch in ev2_api["channels"] if ch["channel_id"] == CH_STUDENT_UNION_ID),
+            None,
+        )
+        self.assertIsNotNone(student_union_entry, "Event 2 must include student-union channel entry")
+        oh_no_entries = [th for th in student_union_entry.get("threads", []) if th["channel_id"] == TH_OH_NO_ID]
+        self.assertEqual(len(oh_no_entries), 1, "Event 2 student-union must contain nested Oh no thread")
+        self.assertEqual(oh_no_entries[0]["channel_name"], TH_OH_NO_NAME)
+        self.assertEqual(oh_no_entries[0]["type"], "thread")
+        self.assertGreater(len(oh_no_entries[0]["participants"]), 0)
 
         # 3. Verify Filesystem state: newly added channels/threads get flat <id>.json while legacy files stay in place (F2)
         data_dir = Path(ctx.data_folder)
-        full_moon_file = data_dir / "1285969286808076360.json"
+        full_moon_file = data_dir / f"{TH_FULL_MOON_ID}.json"
         self.assertTrue(full_moon_file.exists(), f"Full Moon thread file must exist at flat path {full_moon_file}")
 
-        event4_file = data_dir / "1345360008409518121.json"
-        self.assertTrue(event4_file.exists(), f"Normalized event-4 file must exist at flat path {event4_file}")
+        east_quad_file = data_dir / f"{CH_EAST_QUAD_HALL_ID}.json"
+        self.assertTrue(east_quad_file.exists(), f"New east-quad-hall file must exist at flat path {east_quad_file}")
 
-        sand_dunes_file = data_dir / "1132744421587296397.json"
-        self.assertTrue(sand_dunes_file.exists(), f"Sand Dunes thread file must exist at flat path {sand_dunes_file}")
+        oh_no_file = data_dir / f"{TH_OH_NO_ID}.json"
+        self.assertTrue(oh_no_file.exists(), f"Oh no thread file must exist at flat path {oh_no_file}")
 
-        self.assertTrue((data_dir / "6# Events" / "1# event-1.json").exists(), "Legacy event-1 JSON must remain in place")
-        self.assertTrue((data_dir / "14# The Twisted Viper Bar" / "1# barside.json").exists(), "Legacy barside JSON must remain in place")
+        self.assertTrue((data_dir / CH_WINTER_GALA_PATH).exists(), "Legacy winter-gala-hall JSON must remain in place")
+        self.assertTrue((data_dir / CH_PUB_COUNTER_PATH).exists(), "Legacy pub-counter JSON must remain in place")
 
         # Update, Data_Old, and Merge folders should be cleaned up
         self.assertFalse(Path(ctx.update_folder).exists(), "Update folder should be cleaned up")
@@ -735,7 +876,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
     ) -> tuple[str, str]:
         backup_dir = Path(tmp_dir) / f"backup_{backup_id}"
         backup_dir.mkdir(parents=True, exist_ok=True)
-        clean_cfg_path = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean" / "backup_config.json"
+        clean_cfg_path = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME / "backup_config.json"
         cfg = json.loads(clean_cfg_path.read_text(encoding="utf-8"))
         cfg["admin"]["backupName"] = backup_dir.name
         cfg["admin"]["path"] = backup_dir.as_posix()
@@ -744,8 +885,8 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
         return backup_id, backup_dir.as_posix()
 
     def test_backupless_initial_sync_zero_json_files(self):
-        mock_discord = ElysiumMockDiscordServer(
-            DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+        mock_discord = DemoMockDiscordServer(
+            DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
             include_update=False,
         )
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -775,23 +916,23 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                     self.assertEqual(b_row.sync_status, "idle")
                     self.assertEqual(
                         session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(),
-                        13,
+                        BASE_RP_SCENES_COUNT,
                     )
                     self.assertEqual(
                         session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(),
-                        121,
+                        BASE_SESSIONS_COUNT,
                     )
-                    self.assertGreaterEqual(session.query(EventModel).filter_by(backup_id=bid).count(), 4)
+                    self.assertEqual(session.query(EventModel).filter_by(backup_id=bid).count(), BASE_EVENTS_COUNT)
                     self.assertGreater(session.query(SeenDiscordUserModel).filter_by(backup_id=bid).count(), 0)
 
                 with skeleton_db_session(backup_id=bid, backup_path=bpath) as skel_session:
-                    self.assertGreater(skel_session.query(MessageSkeletonModel).count(), 11000)
+                    self.assertEqual(skel_session.query(MessageSkeletonModel).count(), BASE_SKELETONS_COUNT)
             finally:
                 close_all_engines()
 
     def test_resumable_interrupted_sync_and_resume(self):
-        mock_discord = ElysiumMockDiscordServer(
-            DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+        mock_discord = DemoMockDiscordServer(
+            DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
             include_update=False,
         )
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -876,8 +1017,8 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 "timestamp": m1_dt.isoformat(),
                 "edited_timestamp": None,
                 "pinned": False,
-                "content": "Elise stepped quietly into the lantern-lit tavern and ordered spiced wine while scanning the corner booths for familiar faces.",
-                "author": {"id": "880000000000000001", "username": "Elise Rosenberg", "bot": True},
+                "content": "Hermione stepped quietly into the lantern-lit tavern and ordered spiced tea while scanning the corner booths for familiar faces.",
+                "author": {"id": "880000000000000001", "username": "Hermione Granger", "bot": True},
                 "attachments": [], "embeds": [], "sticker_items": [], "reactions": [], "mentions": [],
             },
             {
@@ -887,8 +1028,8 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 "timestamp": m2_dt.isoformat(),
                 "edited_timestamp": None,
                 "pinned": False,
-                "content": "Kaizer leaned back against the booth cushions, swirling his glass with an amused smirk at the newcomer.",
-                "author": {"id": "880000000000000002", "username": "Kaizer", "bot": True},
+                "content": "Remus leaned back against the booth cushions, swirling his mug with an amused smirk at the newcomer.",
+                "author": {"id": "880000000000000002", "username": "Remus Lupin", "bot": True},
                 "attachments": [], "embeds": [], "sticker_items": [], "reactions": [], "mentions": [],
             },
             {
@@ -899,7 +1040,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 "edited_timestamp": None,
                 "pinned": False,
                 "content": "Rain tapped steadily against the stained-glass windows outside as the tavern piano shifted into a slower melody.",
-                "author": {"id": "880000000000000001", "username": "Elise Rosenberg", "bot": True},
+                "author": {"id": "880000000000000001", "username": "Hermione Granger", "bot": True},
                 "attachments": [], "embeds": [], "sticker_items": [], "reactions": [], "mentions": [],
             },
         ]
@@ -915,8 +1056,8 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
             if p == f"/api/v10/guilds/{guild_id}/channels":
                 last_mid = channel_messages[-1]["id"] if channel_messages else None
                 return httpx.Response(200, json=[
-                    {"id": cat_id, "type": 4, "name": "The Twisted Viper Bar", "position": 0},
-                    {"id": ch_id, "type": 0, "parent_id": cat_id, "name": "barside", "position": 0, "last_message_id": last_mid},
+                    {"id": cat_id, "type": 4, "name": CAT_RP_BAR_NAME, "position": 0},
+                    {"id": ch_id, "type": 0, "parent_id": cat_id, "name": CH_PUB_COUNTER_NAME, "position": 0, "last_message_id": last_mid},
                 ])
             if p == f"/api/v10/guilds/{guild_id}/threads/active":
                 return httpx.Response(200, json={"threads": [], "has_more": False})
@@ -942,7 +1083,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                         "serverName": "LookbackGuild",
                         "serverId": guild_id,
                         "storageMode": "full",
-                        "categoriesToKeep": ["The Twisted Viper Bar"],
+                        "categoriesToKeep": [CAT_RP_BAR_NAME],
                         "keepMode": True,
                         "categoriesToIgnore": [],
                         "chatroomCategories": [],
@@ -1009,29 +1150,30 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
 
     def test_prefixed_category_names_match_discord_categories(self):
         """
-        Regression test: category selectors storing DCE position prefixes like '14# The Twisted Viper Bar'
-        must match raw Discord category names ('The Twisted Viper Bar') during topology filtering and indexing.
+        Regression test: category selectors storing DCE position prefixes like '14# The Three Broomsticks Pub'
+        must match raw Discord category names ('The Three Broomsticks Pub') during topology filtering and indexing.
         """
-        mock_discord = ElysiumMockDiscordServer(DATA_ROOT / "Backups" / "Elysium-sql-tests-clean", include_update=False)
+        mock_discord = DemoMockDiscordServer(DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME, include_update=False)
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
                 bid, bpath = self._create_isolated_backup(tmp_dir, storage_mode="backupless", backup_id="777000106")
                 cfg_path = Path(bpath) / "backup_config.json"
                 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
                 cfg["admin"]["categoriesToKeep"] = [
-                    "14# The Twisted Viper Bar",
-                    "7# Group Chats",
-                    "6# CURRENT EVENT",
-                    "28# EVENT STORAGE",
+                    CAT_RP_BAR_PATH,
+                    CAT_GROUP_CHATS_PATH,
+                    CAT_TEXT_AND_CALLS_PATH,
+                    CAT_CURRENT_EVENT_PATH,
+                    CAT_EVENT_STORAGE_PATH,
                 ]
-                cfg["admin"]["chatroomCategories"] = ["7# Group Chats"]
-                cfg["admin"]["eventCategories"] = ["6# CURRENT EVENT", "28# EVENT STORAGE"]
+                cfg["admin"]["chatroomCategories"] = [CAT_GROUP_CHATS_PATH]
+                cfg["admin"]["eventCategories"] = [CAT_CURRENT_EVENT_PATH, CAT_EVENT_STORAGE_PATH]
                 cfg["admin"]["keepMode"] = True
                 cfg_path.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
 
                 ctx = BackupContext.create(backup_id=bid, backup_path=bpath)
-                self.assertEqual(ctx.chatroom_categories, ["Group Chats"])
-                self.assertIn("The Twisted Viper Bar", ctx.categories_to_keep)
+                self.assertEqual(ctx.chatroom_categories, [CAT_GROUP_CHATS_NAME])
+                self.assertIn(CAT_RP_BAR_NAME, ctx.categories_to_keep)
 
                 with use_socket_free_asyncio():
                     with BackupContext.activate(context=ctx):
@@ -1048,9 +1190,9 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                     rp_cnt = session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count()
                     sess_cnt = session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count()
                     ev_cnt = session.query(EventModel).filter_by(backup_id=bid).count()
-                    self.assertEqual(rp_cnt, 13)
-                    self.assertEqual(sess_cnt, 121)
-                    self.assertGreater(ev_cnt, 0)
+                    self.assertEqual(rp_cnt, BASE_RP_SCENES_COUNT)
+                    self.assertEqual(sess_cnt, BASE_SESSIONS_COUNT)
+                    self.assertEqual(ev_cnt, BASE_EVENTS_COUNT)
             finally:
                 close_all_engines()
 
@@ -1064,7 +1206,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
         """
         import utils.exceptions as exc
 
-        mock_discord = ElysiumMockDiscordServer(DATA_ROOT / "Backups" / "Elysium-sql-tests-clean", include_update=False)
+        mock_discord = DemoMockDiscordServer(DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME, include_update=False)
 
         def _bad_token_handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(401, json={"message": "401: Unauthorized"})
@@ -1072,7 +1214,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
                 bid, bpath = self._create_isolated_backup(tmp_dir, storage_mode="full", backup_id="777000108")
-                stale_json = Path(bpath) / "Data" / "1013915163423932496.json"
+                stale_json = Path(bpath) / "Data" / f"{CH_PUB_COUNTER_ID}.json"
                 stale_json.parent.mkdir(parents=True, exist_ok=True)
                 stale_json.write_text(
                     json.dumps({
@@ -1136,9 +1278,9 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
             tmp_root = Path(tmp_dir)
             global_cfg = tmp_root / "global_config.json"
             global_cfg.write_text(json.dumps({"admin": {"storageMode": "full"}}), encoding="utf-8")
-            backup_dir = tmp_root / "Backups" / "Elysium-full"
+            backup_dir = tmp_root / "Backups" / "testing-codex-full"
 
-            clean_dir = tmp_root / "Backups" / "Elysium-sql-tests-clean"
+            clean_dir = tmp_root / "Backups" / TEST_SEED_DIR_NAME
             clean_dir.mkdir(parents=True, exist_ok=True)
             (clean_dir / "backup_config.json").write_text("{}", encoding="utf-8")
 
@@ -1160,7 +1302,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 )
 
                 self.assertTrue(reset_test_backup_dir(tmp_root))
-                self.assertTrue((tmp_root / "Backups" / "Elysium-sql-tests" / "backup_config.json").is_file())
+                self.assertTrue((tmp_root / "Backups" / TEST_BACKUP_NAME / "backup_config.json").is_file())
 
     def test_scene_persistence_across_channel_reorder_and_deletion(self):
         """Ensure channel reorders and deleted channels never raise IntegrityError when saving scenes."""
@@ -1297,13 +1439,13 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
         from utils.path_safety import SNOWFLAKE_RE, category_matches
 
         # 1. Unit assertions for category_matches
-        self.assertFalse(category_matches("1019770957172326470", "The Twisted Viper Bar", set()))
-        self.assertTrue(category_matches("1019770957172326470", "Renamed Bar", {"1019770957172326470"}))
-        self.assertTrue(category_matches(" 1019770957172326470 ", "Renamed Bar", {"1019770957172326470"}))
-        self.assertTrue(category_matches("999", "14# The Twisted Viper Bar", {"The Twisted Viper Bar"}))
-        self.assertFalse(category_matches("999", "Other", {"1019770957172326470", "The Twisted Viper Bar"}))
+        self.assertFalse(category_matches(CAT_RP_BAR_ID, CAT_RP_BAR_NAME, set()))
+        self.assertTrue(category_matches(CAT_RP_BAR_ID, "Renamed Pub", {CAT_RP_BAR_ID}))
+        self.assertTrue(category_matches(f" {CAT_RP_BAR_ID} ", "Renamed Pub", {CAT_RP_BAR_ID}))
+        self.assertTrue(category_matches("999", CAT_RP_BAR_PATH, {CAT_RP_BAR_NAME}))
+        self.assertFalse(category_matches("999", "Other", {CAT_RP_BAR_ID, CAT_RP_BAR_NAME}))
 
-        mock_discord = ElysiumMockDiscordServer(DATA_ROOT / "Backups" / "Elysium-sql-tests-clean", include_update=False)
+        mock_discord = DemoMockDiscordServer(DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME, include_update=False)
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
                 # 2. Pure SQLite config using Snowflake IDs (no backup_config.json on disk)
@@ -1312,19 +1454,20 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 Path(bpath).mkdir(parents=True, exist_ok=True)
                 sql_cfg = {
                     "admin": {
-                        "serverName": "(+18) Diabolik: Elysium",
-                        "serverId": ElysiumMockDiscordServer.GUILD_ID,
+                        "serverName": TEST_SERVER_NAME,
+                        "serverId": DemoMockDiscordServer.GUILD_ID,
                         "storageMode": "backupless",
                         "keepMode": True,
                         "categoriesToKeep": [
-                            "1019770957172326470",  # The Twisted Viper Bar
-                            "1106268351220678767",  # Group Chats
-                            "1008065547155558431",  # CURRENT EVENT
-                            "987749861963214878",   # EVENT STORAGE
+                            CAT_RP_BAR_ID,
+                            CAT_GROUP_CHATS_ID,
+                            CAT_TEXT_AND_CALLS_ID,
+                            CAT_CURRENT_EVENT_ID,
+                            CAT_EVENT_STORAGE_ID,
                         ],
                         "categoriesToIgnore": [],
-                        "chatroomCategories": ["1106268351220678767"],
-                        "eventCategories": ["1008065547155558431", "987749861963214878"],
+                        "chatroomCategories": [CAT_GROUP_CHATS_ID],
+                        "eventCategories": [CAT_CURRENT_EVENT_ID, CAT_EVENT_STORAGE_ID],
                         "backupName": f"backup_{bid}",
                         "path": bpath,
                         "verbosity": {"info": True, "debug": False, "console": False, "log": False, "debugFiles": False},
@@ -1350,32 +1493,32 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 self.assertEqual(res["status"], "idle")
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), 13)
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), 121)
-                    self.assertGreaterEqual(session.query(EventModel).filter_by(backup_id=bid).count(), 4)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), BASE_RP_SCENES_COUNT)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), BASE_SESSIONS_COUNT)
+                    self.assertEqual(session.query(EventModel).filter_by(backup_id=bid).count(), BASE_EVENTS_COUNT)
 
                 # Re-running index_scenes directly with Snowflake IDs in chatroom/event config must preserve counts
                 with BackupContext.activate(context=ctx):
                     index_scenes(backup_id=bid, backup_path=bpath, rescan_json=False)
                 with db_session(backup_id=bid, backup_path=bpath) as session:
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), 13)
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), 121)
-                    self.assertGreaterEqual(session.query(EventModel).filter_by(backup_id=bid).count(), 4)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), BASE_RP_SCENES_COUNT)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), BASE_SESSIONS_COUNT)
+                    self.assertEqual(session.query(EventModel).filter_by(backup_id=bid).count(), BASE_EVENTS_COUNT)
 
                 # 3. Legacy category names in config are auto-promoted to Snowflake IDs during sync_server()
                 bid2, bpath2 = self._create_isolated_backup(tmp_dir, storage_mode="backupless", backup_id="777000110")
                 cfg2_path = Path(bpath2) / "backup_config.json"
                 cfg2 = json.loads(cfg2_path.read_text(encoding="utf-8"))
                 cfg2["admin"]["categoriesToKeep"] = [
-                    "14# The Twisted Viper Bar",
-                    "Group Chats",
-                    "CURRENT EVENT",
+                    CAT_RP_BAR_PATH,
+                    CAT_GROUP_CHATS_NAME,
+                    CAT_TEXT_AND_CALLS_NAME,
                 ]
-                # Deliberately tag EVENT STORAGE as an event category even though it is NOT in categoriesToKeep:
-                # keepMode must strictly exclude EVENT STORAGE while still promoting its name -> Snowflake ID.
+                # Deliberately tag Current Event & Event Storage as event categories even though NOT in categoriesToKeep:
+                # keepMode must strictly exclude Current Event channels while still promoting names -> Snowflake IDs.
                 cfg2["admin"]["categoriesToIgnore"] = ["OOC"]
-                cfg2["admin"]["chatroomCategories"] = ["7# Group Chats"]
-                cfg2["admin"]["eventCategories"] = ["6# CURRENT EVENT", "28# EVENT STORAGE"]
+                cfg2["admin"]["chatroomCategories"] = [CAT_GROUP_CHATS_PATH]
+                cfg2["admin"]["eventCategories"] = [CAT_CURRENT_EVENT_PATH, CAT_EVENT_STORAGE_PATH]
                 cfg2["admin"]["keepMode"] = True
                 cfg2_path.write_text(json.dumps(cfg2, indent=4), encoding="utf-8")
 
@@ -1393,20 +1536,20 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 loaded2 = load_backup_config_dict(backup_id=bid2, backup_path=bpath2)
                 self.assertEqual(
                     loaded2["admin"]["categoriesToKeep"],
-                    ["1019770957172326470", "1106268351220678767", "1008065547155558431"],
+                    [CAT_RP_BAR_ID, CAT_GROUP_CHATS_ID, CAT_TEXT_AND_CALLS_ID],
                 )
-                self.assertEqual(loaded2["admin"]["chatroomCategories"], ["1106268351220678767"])
+                self.assertEqual(loaded2["admin"]["chatroomCategories"], [CAT_GROUP_CHATS_ID])
                 self.assertEqual(
                     loaded2["admin"]["eventCategories"],
-                    ["1008065547155558431", "987749861963214878"],
+                    [CAT_CURRENT_EVENT_ID, CAT_EVENT_STORAGE_ID],
                 )
                 with db_session(backup_id=bid2, backup_path=bpath2) as session:
                     cat_rows = session.query(BackupCategoryConfigModel).filter_by(backup_id=bid2).all()
                     for cr in cat_rows:
                         self.assertRegex(cr.category_ref, SNOWFLAKE_RE)
-                    # EVENT STORAGE was NOT in categoriesToKeep, so eventCategories must NOT bypass keepMode
+                    # Current Event was NOT in categoriesToKeep, so eventCategories must NOT bypass keepMode
                     self.assertIsNone(
-                        session.query(ChannelModel).filter_by(backup_id=bid2, discord_id="1008065664034025533").first()
+                        session.query(ChannelModel).filter_by(backup_id=bid2, discord_id=CH_WINTER_GALA_ID).first()
                     )
             finally:
                 close_all_engines()
@@ -1416,13 +1559,13 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
         Verifies:
         1. Incremental sync (rescan_discord=False) skips unselected categories/channels without marking
            them or their threads is_deleted=True, and preserves existing RP scenes and unselected
-           event categories' events (e.g. EVENT STORAGE alongside CURRENT EVENT).
+           event categories' events (e.g. Event Storage alongside Current Event).
         2. Full Discord Rescan (rescan_discord=True) resets strictly to the active keep/ignore config,
            marking unselected categories/channels/threads as is_deleted=True.
         """
         from db.config_service import load_backup_config_dict, save_backup_config_dict
 
-        mock_discord = ElysiumMockDiscordServer(DATA_ROOT / "Backups" / "Elysium-sql-tests-clean", include_update=False)
+        mock_discord = DemoMockDiscordServer(DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME, include_update=True)
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
                 bid = "777000112"
@@ -1430,19 +1573,20 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 Path(bpath).mkdir(parents=True, exist_ok=True)
                 initial_cfg = {
                     "admin": {
-                        "serverName": "(+18) Diabolik: Elysium",
-                        "serverId": ElysiumMockDiscordServer.GUILD_ID,
+                        "serverName": TEST_SERVER_NAME,
+                        "serverId": DemoMockDiscordServer.GUILD_ID,
                         "storageMode": "backupless",
                         "keepMode": True,
                         "categoriesToKeep": [
-                            "1019770957172326470",  # The Twisted Viper Bar
-                            "1106268351220678767",  # Group Chats
-                            "1008065547155558431",  # CURRENT EVENT
-                            "987749861963214878",   # EVENT STORAGE
+                            CAT_RP_BAR_ID,
+                            CAT_GROUP_CHATS_ID,
+                            CAT_TEXT_AND_CALLS_ID,
+                            CAT_CURRENT_EVENT_ID,
+                            CAT_EVENT_STORAGE_ID,
                         ],
                         "categoriesToIgnore": [],
-                        "chatroomCategories": ["1106268351220678767"],
-                        "eventCategories": ["1008065547155558431", "987749861963214878"],
+                        "chatroomCategories": [CAT_GROUP_CHATS_ID],
+                        "eventCategories": [CAT_CURRENT_EVENT_ID, CAT_EVENT_STORAGE_ID],
                         "backupName": f"backup_{bid}",
                         "path": bpath,
                         "verbosity": {"info": True, "debug": False, "console": False, "log": False, "debugFiles": False},
@@ -1455,7 +1599,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                     create_db_if_missing=True,
                 )
 
-                # 1. Initial full sync of all 4 categories
+                # 1. Initial full sync of all 5 categories
                 with use_socket_free_asyncio():
                     res1 = sync_server(
                         backup_id=bid,
@@ -1466,21 +1610,22 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 self.assertEqual(res1["status"], "idle")
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), 13)
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), 121)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), UPDATE_RP_SCENES_COUNT)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), UPDATE_SESSIONS_COUNT)
                     initial_ev_cnt = session.query(EventModel).filter_by(backup_id=bid).count()
-                    self.assertGreaterEqual(initial_ev_cnt, 4)
-                    med_tent = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1008065664034025533").one()
+                    self.assertEqual(initial_ev_cnt, UPDATE_EVENTS_COUNT)
+                    gala_lounge = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CH_GALA_LOUNGE_ID).one()
                     self.assertGreater(
-                        session.query(SceneModel).filter_by(backup_id=bid, channel_pk=med_tent.pk, kind=SceneKind.EVENT.value).count(),
+                        session.query(SceneModel).filter_by(backup_id=bid, channel_pk=gala_lounge.pk, kind=SceneKind.EVENT.value).count(),
                         0,
                     )
 
-                # 2. Unselect The Twisted Viper Bar and EVENT STORAGE in SQLite config
+                # 2. Unselect The Three Broomsticks Pub and Event Storage in SQLite config
                 updated_cfg = load_backup_config_dict(backup_id=bid, backup_path=bpath)
                 updated_cfg["admin"]["categoriesToKeep"] = [
-                    "1106268351220678767",  # Group Chats
-                    "1008065547155558431",  # CURRENT EVENT
+                    CAT_GROUP_CHATS_ID,
+                    CAT_TEXT_AND_CALLS_ID,
+                    CAT_CURRENT_EVENT_ID,
                 ]
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=updated_cfg)
 
@@ -1497,15 +1642,16 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 self.assertEqual(res2["status"], "idle")
 
                 unselected_ids = {
-                    "1019770957172326470",  # The Twisted Viper Bar (cat)
-                    "1013915163423932496",  # barside
-                    "1019771259896205382",  # back-of-bar
-                    "1019771317303644261",  # bar-tables
-                    "1141818382782574645",  # A Toast to Emnity thread
-                    "1158294831097970738",  # Conversation thread
-                    "987749861963214878",   # EVENT STORAGE (cat)
-                    "1008065664034025533",  # medical-tent (EVENT STORAGE)
-                    "1131989202465210569",  # Room 4 thread (EVENT STORAGE)
+                    CAT_RP_BAR_ID,
+                    CH_PUB_COUNTER_ID,
+                    CH_BACK_BOOTHS_ID,
+                    CH_PUB_TABLES_ID,
+                    TH_TOAST_RIVALRY_ID,
+                    TH_LATE_NIGHT_STUDY_ID,
+                    TH_FULL_MOON_ID,
+                    CAT_EVENT_STORAGE_ID,
+                    CH_GALA_LOUNGE_ID,
+                    CH_MAIN_AUDITORIUM_ID,
                 }
                 for uid in unselected_ids:
                     self.assertNotIn(uid, mock_discord.fetched_channel_history_ids)
@@ -1515,22 +1661,22 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                         session.query(ChannelModel).filter_by(backup_id=bid, discord_id="events_category").first(),
                         "Synthetic events_category must never be created in new backups",
                     )
-                    for did in unselected_ids | {"1008065547155558431"}:
+                    for did in unselected_ids | {CAT_CURRENT_EVENT_ID}:
                         ch_row = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=did).one()
                         self.assertFalse(ch_row.is_deleted, f"Channel {did} must stay is_deleted=False on incremental sync")
 
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), 13)
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), UPDATE_RP_SCENES_COUNT)
                     self.assertEqual(session.query(EventModel).filter_by(backup_id=bid).count(), initial_ev_cnt)
-                    med_tent = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1008065664034025533").one()
+                    gala_lounge = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CH_GALA_LOUNGE_ID).one()
                     self.assertGreater(
-                        session.query(SceneModel).filter_by(backup_id=bid, channel_pk=med_tent.pk, kind=SceneKind.EVENT.value).count(),
+                        session.query(SceneModel).filter_by(backup_id=bid, channel_pk=gala_lounge.pk, kind=SceneKind.EVENT.value).count(),
                         0,
                     )
 
                 # 3b. Genuinely deleting an unselected channel on Discord during incremental sync (rescan_discord=False)
                 # must mark that channel is_deleted=True while keeping live unselected sibling channels/threads intact.
                 mock_discord.channels = [
-                    ch for ch in mock_discord.channels if str(ch.get("id")) != "1019771317303644261"
+                    ch for ch in mock_discord.channels if str(ch.get("id")) != CH_PUB_TABLES_ID
                 ]
                 with use_socket_free_asyncio():
                     res2b = sync_server(
@@ -1543,11 +1689,15 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 self.assertEqual(res2b["status"], "idle")
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
-                    deleted_bar_tables = session.query(ChannelModel).filter_by(
-                        backup_id=bid, discord_id="1019771317303644261"
+                    deleted_pub_tables = session.query(ChannelModel).filter_by(
+                        backup_id=bid, discord_id=CH_PUB_TABLES_ID
                     ).one()
-                    self.assertTrue(deleted_bar_tables.is_deleted)
-                    for still_live_did in (unselected_ids - {"1019771317303644261"}) | {"1008065547155558431"}:
+                    self.assertTrue(deleted_pub_tables.is_deleted)
+                    deleted_full_moon = session.query(ChannelModel).filter_by(
+                        backup_id=bid, discord_id=TH_FULL_MOON_ID
+                    ).one()
+                    self.assertTrue(deleted_full_moon.is_deleted)
+                    for still_live_did in (unselected_ids - {CH_PUB_TABLES_ID, TH_FULL_MOON_ID}) | {CAT_CURRENT_EVENT_ID}:
                         ch_row = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=still_live_did).one()
                         self.assertFalse(ch_row.is_deleted, f"Live channel {still_live_did} must stay is_deleted=False")
 
@@ -1567,30 +1717,30 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                     self.assertNotIn(uid, mock_discord.fetched_channel_history_ids)
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
-                    deleted_bar_tables = session.query(ChannelModel).filter_by(
-                        backup_id=bid, discord_id="1019771317303644261"
+                    deleted_pub_tables = session.query(ChannelModel).filter_by(
+                        backup_id=bid, discord_id=CH_PUB_TABLES_ID
                     ).one()
-                    self.assertTrue(deleted_bar_tables.is_deleted)
-                    for did in (unselected_ids - {"1019771317303644261"}) | {
-                        "1106268351220678767",
-                        "858215486272962581",
-                        "1008065547155558431",
-                        "1008065681998221352",
-                        "1008065639467982868",
+                    self.assertTrue(deleted_pub_tables.is_deleted)
+                    for did in (unselected_ids - {CH_PUB_TABLES_ID, TH_FULL_MOON_ID}) | {
+                        CAT_GROUP_CHATS_ID,
+                        CH_DORM_CHAT_ID,
+                        CAT_CURRENT_EVENT_ID,
+                        CH_WINTER_GALA_ID,
+                        CH_STUDENT_UNION_ID,
                     }:
                         ch_row = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=did).one()
                         self.assertFalse(ch_row.is_deleted, f"Live channel {did} must remain is_deleted=False on Full History Refresh")
-                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), 13)
-                    med_tent = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1008065664034025533").one()
+                    self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SCENE.value).count(), UPDATE_RP_SCENES_COUNT)
+                    gala_lounge = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CH_GALA_LOUNGE_ID).one()
                     self.assertGreater(
-                        session.query(SceneModel).filter_by(backup_id=bid, channel_pk=med_tent.pk, kind=SceneKind.EVENT.value).count(),
+                        session.query(SceneModel).filter_by(backup_id=bid, channel_pk=gala_lounge.pk, kind=SceneKind.EVENT.value).count(),
                         0,
                     )
 
-                # 5. Unselecting CURRENT EVENT from categoriesToKeep preserves live category & archived events;
+                # 5. Unselecting Current Event from categoriesToKeep preserves live category & archived events;
                 #    clearing eventCategories reclassifies them out of event role cleanly.
                 no_events_cfg = load_backup_config_dict(backup_id=bid, backup_path=bpath)
-                no_events_cfg["admin"]["categoriesToKeep"] = ["1106268351220678767"]
+                no_events_cfg["admin"]["categoriesToKeep"] = [CAT_GROUP_CHATS_ID]
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=no_events_cfg)
 
                 with use_socket_free_asyncio():
@@ -1604,7 +1754,7 @@ class TestNativeDiscordExtractorAndSyncModes(unittest.TestCase):
                 self.assertEqual(res4["status"], "idle")
 
                 with db_session(backup_id=bid, backup_path=bpath) as session:
-                    ev_cat = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1008065547155558431").one()
+                    ev_cat = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CAT_CURRENT_EVENT_ID).one()
                     self.assertFalse(ev_cat.is_deleted)
                     self.assertEqual(session.query(EventModel).filter_by(backup_id=bid).count(), initial_ev_cnt)
 
@@ -2818,7 +2968,7 @@ class TestArchiveModeSyncAndCancel(unittest.TestCase):
                     backup_path=bpath,
                     config_data={
                         "admin": {
-                            "serverId": "857848490683269161",
+                            "serverId": TEST_SERVER_ID,
                             "backupName": "OfflineExcerptGuard",
                             "storageMode": "offline",
                         }

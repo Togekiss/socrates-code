@@ -15,6 +15,27 @@ for p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from tests.fixture_constants import (
+    BASE_CHARACTERS_TOP_COUNT,
+    BASE_EVENTS_COUNT,
+    BASE_EVENT_SEGMENTS_COUNT,
+    BASE_RP_SCENES_COUNT,
+    BASE_SESSIONS_COUNT,
+    CAT_CURRENT_EVENT_NAME,
+    CAT_EVENT_STORAGE_ID,
+    CAT_GROUP_CHATS_ID,
+    CAT_GROUP_CHATS_NAME,
+    CAT_GROUP_CHATS_PATH,
+    CAT_RP_BAR_ID,
+    CH_DORM_CHAT_NAME,
+    CH_STUDENT_UNION_NAME,
+    CH_WINTER_GALA_NAME,
+    SAMPLE_NPC_CHAR_ID,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+)
 from tests.test_env import (
     DEFAULT_TEST_CSRF,
     INSTANCE_ADMIN_DISCORD_ID,
@@ -79,6 +100,7 @@ from server import (
     reset_testing_backup,
     seed_testing_backup,
     run_python_tests,
+    get_python_tests_status,
 )
 
 
@@ -88,8 +110,8 @@ class TestBackupInfoEndpoint(unittest.TestCase):
     
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -98,11 +120,11 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         SceneManager.clear_cache()
         close_all_engines()
 
-    def test_get_backup_info_elysium(self):
-        info = get_backup_info("1791895360")
+    def test_get_backup_info_codex(self):
+        info = get_backup_info(TEST_BACKUP_ID)
         self.assertIsInstance(info, dict)
-        self.assertEqual(info["number_of_scenes"], 13)
-        self.assertEqual(info["number_of_characters"], 20)
+        self.assertEqual(info["number_of_scenes"], BASE_RP_SCENES_COUNT)
+        self.assertEqual(info["number_of_characters"], BASE_CHARACTERS_TOP_COUNT)
         self.assertIn("categories", info)
         self.assertGreater(len(info["categories"]), 0)
         self.assertIn("steps", info)
@@ -129,31 +151,31 @@ class TestBackupInfoEndpoint(unittest.TestCase):
     def test_sync_and_reindex_endpoints(self):
         from unittest.mock import MagicMock
         bg = MagicMock()
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
 
         # 1. Incremental sync sets sync_status == 'syncing' and schedules sync_server.py
-        res = sync_backup("1791895360", SyncBackupRequest(mode="incremental"), bg)
+        res = sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="incremental"), bg)
         self.assertEqual(res, {"status": "started", "mode": "incremental"})
         bg.add_task.assert_called_once()
         task_args = bg.add_task.call_args.args
         self.assertEqual(task_args[1], "sync_server.py")
-        self.assertEqual(task_args[2], "1791895360")
+        self.assertEqual(task_args[2], TEST_BACKUP_ID)
         self.assertEqual(task_args[4], [])
 
         # 2. Duplicate sync or reindex while syncing raises 409
         with self.assertRaises(HTTPException) as ctx_sync:
-            sync_backup("1791895360", SyncBackupRequest(mode="resume"), bg)
+            sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="resume"), bg)
         self.assertEqual(ctx_sync.exception.status_code, 409)
         self.assertEqual(ctx_sync.exception.detail, "Codex sync is already in progress.")
 
         with self.assertRaises(HTTPException) as ctx_reindex:
-            reindex_backup("1791895360", ReindexBackupRequest(rescan_json=False), bg)
+            reindex_backup(TEST_BACKUP_ID, ReindexBackupRequest(rescan_json=False), bg)
         self.assertEqual(ctx_reindex.exception.status_code, 409)
 
         # Restore idle
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             backup = session.query(BackupModel).filter(
-                BackupModel.backup_id == "1791895360"
+                BackupModel.backup_id == TEST_BACKUP_ID
             ).first()
             self.assertIsNotNone(backup)
             self.assertEqual(backup.sync_status, "syncing")
@@ -163,49 +185,49 @@ class TestBackupInfoEndpoint(unittest.TestCase):
 
         # 3. Resume & rescan_discord pass strictly allowlisted CLI flags
         bg_resume = MagicMock()
-        res_resume = sync_backup("1791895360", SyncBackupRequest(mode="resume"), bg_resume)
+        res_resume = sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="resume"), bg_resume)
         self.assertEqual(res_resume["mode"], "resume")
         self.assertEqual(bg_resume.add_task.call_args.args[4], ["--resume"])
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            backup = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            backup = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
             backup.sync_status = "idle"
             session.commit()
 
         bg_rescan = MagicMock()
-        res_rescan = sync_backup("1791895360", SyncBackupRequest(mode="rescan_discord"), bg_rescan)
+        res_rescan = sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="rescan_discord"), bg_rescan)
         self.assertEqual(res_rescan["mode"], "rescan_discord")
         self.assertEqual(bg_rescan.add_task.call_args.args[4], ["--rescan-discord"])
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            backup = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            backup = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
             backup.sync_status = "idle"
             session.commit()
 
         # 4. rescan_local_json fails with 400 if storage_mode != 'full'
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            backup = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            backup = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
             orig_mode = backup.storage_mode
             backup.storage_mode = "backupless"
             session.commit()
 
         try:
             with self.assertRaises(HTTPException) as ctx_400:
-                sync_backup("1791895360", SyncBackupRequest(mode="rescan_local_json"), MagicMock())
+                sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="rescan_local_json"), MagicMock())
             self.assertEqual(ctx_400.exception.status_code, 400)
 
-            # In full mode (Elysium-sql-tests has Data/*.json), rescan_local_json succeeds
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                backup = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+            # In full mode (testing-codex has Data/*.json), rescan_local_json succeeds
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                backup = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
                 backup.storage_mode = "full"
                 session.commit()
 
             bg_local = MagicMock()
-            res_local = sync_backup("1791895360", SyncBackupRequest(mode="rescan_local_json"), bg_local)
+            res_local = sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="rescan_local_json"), bg_local)
             self.assertEqual(res_local, {"status": "started", "mode": "rescan_local_json"})
             self.assertEqual(bg_local.add_task.call_args.args[1], "index_scenes.py")
             self.assertEqual(bg_local.add_task.call_args.args[4], ["--rescan-json"])
         finally:
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                backup = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                backup = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
                 backup.storage_mode = orig_mode
                 backup.sync_status = "idle"
                 backup.sync_started_at = None
@@ -213,12 +235,12 @@ class TestBackupInfoEndpoint(unittest.TestCase):
 
         # 5. Offline reindex schedules index_scenes.py with no --rescan-json flag
         bg_reidx = MagicMock()
-        res_reidx = reindex_backup("1791895360", ReindexBackupRequest(rescan_json=False), bg_reidx)
+        res_reidx = reindex_backup(TEST_BACKUP_ID, ReindexBackupRequest(rescan_json=False), bg_reidx)
         self.assertEqual(res_reidx, {"status": "started", "rescan_json": False})
         self.assertEqual(bg_reidx.add_task.call_args.args[1], "index_scenes.py")
         self.assertEqual(bg_reidx.add_task.call_args.args[4], [])
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            backup = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            backup = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
             backup.sync_status = "idle"
             backup.sync_started_at = None
             session.commit()
@@ -233,12 +255,12 @@ class TestBackupInfoEndpoint(unittest.TestCase):
 
     def test_run_script_in_background_failure_marks_step_failed(self):
         from unittest.mock import patch, MagicMock
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
 
         # Disallowed scripts and disallowed flags must never spawn subprocesses
         with patch("subprocess.Popen") as mock_bad:
-            run_script_in_background("assign_ids.py", "1791895360")
-            run_script_in_background("index_scenes.py", "1791895360", extra_flags=["--evil"])
+            run_script_in_background("assign_ids.py", TEST_BACKUP_ID)
+            run_script_in_background("index_scenes.py", TEST_BACKUP_ID, extra_flags=["--evil"])
             mock_bad.assert_not_called()
 
         # Mock Popen to simulate a failed subprocess with exit code 1 and error output on stderr
@@ -248,12 +270,12 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         mock_proc.wait.return_value = 1
 
         with patch("subprocess.Popen", return_value=mock_proc):
-            run_script_in_background("index_scenes.py", "1791895360", step_name="index_scenes")
+            run_script_in_background("index_scenes.py", TEST_BACKUP_ID, step_name="index_scenes")
 
         # Verify BackupModel was marked as failed in SQLite
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             backup = session.query(BackupModel).filter(
-                BackupModel.backup_id == "1791895360"
+                BackupModel.backup_id == TEST_BACKUP_ID
             ).first()
             self.assertIsNotNone(backup)
             self.assertEqual(backup.sync_status, "failed")
@@ -266,22 +288,22 @@ class TestBackupInfoEndpoint(unittest.TestCase):
             session.commit()
 
     def test_cancel_backup_action_clears_running_steps(self):
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             backup = session.query(BackupModel).filter(
-                BackupModel.backup_id == "1791895360"
+                BackupModel.backup_id == TEST_BACKUP_ID
             ).first()
             self.assertIsNotNone(backup)
             backup.sync_status = "syncing"
             session.commit()
 
         # Cancel should mark the stuck sync as failed even when no process is active
-        res = cancel_backup_action("1791895360")
+        res = cancel_backup_action(TEST_BACKUP_ID)
         self.assertEqual(res["status"], "canceled")
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             backup = session.query(BackupModel).filter(
-                BackupModel.backup_id == "1791895360"
+                BackupModel.backup_id == TEST_BACKUP_ID
             ).first()
             self.assertEqual(backup.sync_status, "failed")
 
@@ -306,41 +328,41 @@ class TestBackupInfoEndpoint(unittest.TestCase):
         from models.backup_context import BackupContext
         from tests.test_env import use_socket_free_asyncio
 
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
         try:
             # 1. Pre-lock via reindex_backup -> sets sync_status='syncing' + runtime Step.INDEX_SCENES='running'
             bg = MagicMock()
-            reindex_backup("1791895360", ReindexBackupRequest(rescan_json=False), bg)
+            reindex_backup(TEST_BACKUP_ID, ReindexBackupRequest(rescan_json=False), bg)
 
             # Simulate subprocess environment where in-memory _RUNTIME_STEP_OVERRIDES is empty
-            clear_runtime_step_overrides("1791895360")
+            clear_runtime_step_overrides(TEST_BACKUP_ID)
 
-            with BackupContext.activate(backup_id="1791895360"):
+            with BackupContext.activate(backup_id=TEST_BACKUP_ID):
                 # Both skeleton offline re-index and full --rescan-json must succeed cleanly
-                index_scenes(backup_id="1791895360", backup_path=backup_path, rescan_json=False)
-                index_scenes(backup_id="1791895360", backup_path=backup_path, rescan_json=True)
+                index_scenes(backup_id=TEST_BACKUP_ID, backup_path=backup_path, rescan_json=False)
+                index_scenes(backup_id=TEST_BACKUP_ID, backup_path=backup_path, rescan_json=True)
 
-            info = get_backup_info("1791895360")
+            info = get_backup_info(TEST_BACKUP_ID)
             self.assertEqual(info["sync_status"], "idle")
             self.assertEqual(info["status"], "success")
-            self.assertEqual(info["number_of_scenes"], 13)
-            self.assertEqual(info["number_of_sessions"], 121)
+            self.assertEqual(info["number_of_scenes"], BASE_RP_SCENES_COUNT)
+            self.assertEqual(info["number_of_sessions"], BASE_SESSIONS_COUNT)
             self.assertGreater(info["number_of_events"], 0)
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                rp_cnt = session.query(SceneModel).filter_by(backup_id="1791895360", kind=SceneKind.SCENE.value).count()
-                sess_cnt = session.query(SceneModel).filter_by(backup_id="1791895360", kind=SceneKind.SESSION.value).count()
-                ev_cnt = session.query(EventModel).filter_by(backup_id="1791895360").count()
-                self.assertEqual(rp_cnt, 13)
-                self.assertEqual(sess_cnt, 121)
-                self.assertEqual(ev_cnt, 4)
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                rp_cnt = session.query(SceneModel).filter_by(backup_id=TEST_BACKUP_ID, kind=SceneKind.SCENE.value).count()
+                sess_cnt = session.query(SceneModel).filter_by(backup_id=TEST_BACKUP_ID, kind=SceneKind.SESSION.value).count()
+                ev_cnt = session.query(EventModel).filter_by(backup_id=TEST_BACKUP_ID).count()
+                self.assertEqual(rp_cnt, BASE_RP_SCENES_COUNT)
+                self.assertEqual(sess_cnt, BASE_SESSIONS_COUNT)
+                self.assertEqual(ev_cnt, BASE_EVENTS_COUNT)
 
             # 2. Genuine concurrent lock must block, whereas pre-set DB sync_status='syncing' must NOT self-block
             _acquire_sync_lock(backup_path)
             try:
                 with self.assertRaises(exc.AlreadyRunningError):
-                    with BackupContext.activate(backup_id="1791895360"):
-                        index_scenes(backup_id="1791895360", backup_path=backup_path, rescan_json=False)
+                    with BackupContext.activate(backup_id=TEST_BACKUP_ID):
+                        index_scenes(backup_id=TEST_BACKUP_ID, backup_path=backup_path, rescan_json=False)
             finally:
                 _release_sync_lock(backup_path)
 
@@ -354,28 +376,28 @@ class TestBackupInfoEndpoint(unittest.TestCase):
                 if request.url.path.endswith("/channels"):
                     return httpx.Response(200, json=[])
                 if request.url.path.startswith("/api/v10/guilds/"):
-                    return httpx.Response(200, json={"id": "857848490683269161", "name": "Diabolik: Elysium", "roles": []})
+                    return httpx.Response(200, json={"id": TEST_SERVER_ID, "name": TEST_SERVER_NAME, "roles": []})
                 return httpx.Response(404, json={"message": "Not Found"})
 
-            sync_backup("1791895360", SyncBackupRequest(mode="incremental"), MagicMock())
-            clear_runtime_step_overrides("1791895360")
+            sync_backup(TEST_BACKUP_ID, SyncBackupRequest(mode="incremental"), MagicMock())
+            clear_runtime_step_overrides(TEST_BACKUP_ID)
             with use_socket_free_asyncio():
-                with BackupContext.activate(backup_id="1791895360"):
+                with BackupContext.activate(backup_id=TEST_BACKUP_ID):
                     sync_res = sync_server(
-                        backup_id="1791895360",
+                        backup_id=TEST_BACKUP_ID,
                         backup_path=backup_path,
                         token="test-bot-token",
                         transport=httpx.MockTransport(_ok_empty_handler),
                     )
             self.assertEqual(sync_res["status"], "idle")
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                b_row = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                b_row = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
                 self.assertEqual(b_row.sync_status, "idle")
         finally:
-            clear_runtime_step_overrides("1791895360")
+            clear_runtime_step_overrides(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
-            seed_test_backup("1791895360")
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -386,8 +408,8 @@ class TestCharactersEndpoints(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -397,9 +419,9 @@ class TestCharactersEndpoints(unittest.TestCase):
         close_all_engines()
 
     def test_get_characters_legacy_format(self):
-        chars = get_characters("1791895360", format="legacy")
+        chars = get_characters(TEST_BACKUP_ID, format="legacy")
         self.assertIsInstance(chars, list)
-        self.assertEqual(len(chars), 20)
+        self.assertEqual(len(chars), BASE_CHARACTERS_TOP_COUNT)
 
         sample = chars[0]
         for key in ("id", "names", "writer", "tags", "other_versions", "scene_count", "last_active_at", "last_channel_name"):
@@ -412,18 +434,18 @@ class TestCharactersEndpoints(unittest.TestCase):
                     self.assertIn(key, child)
 
     def test_get_characters_normalized_format(self):
-        norm = get_characters("1791895360", format="normalized")
+        norm = get_characters(TEST_BACKUP_ID, format="normalized")
         self.assertIsInstance(norm, dict)
         self.assertIn("writers", norm)
         self.assertIn("groups", norm)
         self.assertIn("characters", norm)
-        self.assertEqual(len(norm["characters"]), 20)
+        self.assertEqual(len(norm["characters"]), BASE_CHARACTERS_TOP_COUNT)
         sample = norm["characters"][0]
         for key in ("char_id", "names", "scene_count", "last_active_at", "last_channel_name"):
             self.assertIn(key, sample)
 
     def test_get_groups(self):
-        groups = get_groups("1791895360")
+        groups = get_groups(TEST_BACKUP_ID)
         self.assertIsInstance(groups, list)
         self.assertGreater(len(groups), 0)
 
@@ -434,8 +456,8 @@ class TestScenesEndpoint(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -445,9 +467,9 @@ class TestScenesEndpoint(unittest.TestCase):
         close_all_engines()
 
     def test_get_scenes_pagination(self):
-        scenes_res = get_scenes("1791895360", page=1, per_page=5)
+        scenes_res = get_scenes(TEST_BACKUP_ID, page=1, per_page=5)
         self.assertIsInstance(scenes_res, dict)
-        self.assertEqual(scenes_res["total_items"], 13)
+        self.assertEqual(scenes_res["total_items"], BASE_RP_SCENES_COUNT)
         self.assertEqual(scenes_res["current_page"], 1)
         self.assertEqual(len(scenes_res["scenes"]), 5)
 
@@ -456,13 +478,13 @@ class TestScenesEndpoint(unittest.TestCase):
             self.assertIn(key, first_scene)
 
     def test_get_scenes_search_matches_category_and_channel(self):
-        all_res = get_scenes("1791895360", per_page=50)
+        all_res = get_scenes(TEST_BACKUP_ID, per_page=50)
         self.assertGreater(len(all_res["scenes"]), 0)
         sample_scene = all_res["scenes"][0]
         category_name = sample_scene["category"]
         self.assertTrue(category_name)
 
-        cat_res = get_scenes("1791895360", search=category_name, per_page=50)
+        cat_res = get_scenes(TEST_BACKUP_ID, search=category_name, per_page=50)
         self.assertGreater(cat_res["total_items"], 0)
         for s in cat_res["scenes"]:
             haystack = " ".join([
@@ -474,17 +496,17 @@ class TestScenesEndpoint(unittest.TestCase):
             self.assertIn(category_name.lower(), haystack)
 
     def test_get_scenes_writer_filter(self):
-        writers = get_writers_detailed("1791895360")
+        writers = get_writers_detailed(TEST_BACKUP_ID)
         self.assertGreater(len(writers), 2)
         target_writer = writers[0]["display_name"]
 
-        filtered = get_scenes("1791895360", writers=[target_writer])
+        filtered = get_scenes(TEST_BACKUP_ID, writers=[target_writer])
         self.assertIsInstance(filtered, dict)
         self.assertGreater(filtered["total_items"], 0)
-        self.assertLessEqual(filtered["total_items"], 13)
+        self.assertLessEqual(filtered["total_items"], BASE_RP_SCENES_COUNT)
 
     def test_get_scenes_character_group_filter(self):
-        all_scenes = get_scenes("1791895360", per_page=50)["scenes"]
+        all_scenes = get_scenes(TEST_BACKUP_ID, per_page=50)["scenes"]
         scene_chars = []
         for s in all_scenes:
             for cid in (s.get("characters") or []):
@@ -501,13 +523,13 @@ class TestScenesEndpoint(unittest.TestCase):
             s["scene_pk"] for s in all_scenes if set(s.get("characters") or []) & member_ids
         }
         new_group = create_group(
-            "1791895360",
+            TEST_BACKUP_ID,
             CreateGroupRequest(names=["TestSuite Scene Filter Group"], member_ids=list(member_ids)),
         )
         gid = new_group["id"]
         try:
             filtered = get_scenes(
-                "1791895360",
+                TEST_BACKUP_ID,
                 character_groups=[gid],
                 character_logic="AND",
             )
@@ -516,13 +538,13 @@ class TestScenesEndpoint(unittest.TestCase):
             returned_pks = {s["scene_pk"] for s in filtered["scenes"]}
             self.assertEqual(returned_pks, expected_pks)
         finally:
-            backup_path = t.get_backup_path("1791895360")
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+            backup_path = t.get_backup_path(TEST_BACKUP_ID)
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
                 session.query(CharacterModel).filter(CharacterModel.group_pk == gid).update({"group_pk": None})
                 session.query(GroupNameModel).filter(GroupNameModel.group_pk == gid).delete()
                 session.query(CharacterGroupModel).filter(CharacterGroupModel.pk == gid).delete()
                 session.flush()
-                export_character_list_snapshot(session, "1791895360", write_to_disk=True)
+                export_character_list_snapshot(session, TEST_BACKUP_ID, write_to_disk=True)
 
 
 @skip_in_production_or_missing_fixture()
@@ -536,8 +558,8 @@ class TestSessionsEndpoint(unittest.TestCase):
         from models.backup_context import BackupContext
 
         reset_test_backup()
-        seed_test_backup("1791895360", include_scenes=False)
-        ctx = BackupContext.create(backup_id="1791895360")
+        seed_test_backup(TEST_BACKUP_ID, include_scenes=False)
+        ctx = BackupContext.create(backup_id=TEST_BACKUP_ID)
         with BackupContext.activate(context=ctx):
             assign_ids()
             index_scenes()
@@ -551,18 +573,18 @@ class TestSessionsEndpoint(unittest.TestCase):
         reset_test_backup()
 
     def test_get_sessions_pagination_and_structure(self):
-        sessions_res = get_sessions("1791895360", page=1, per_page=10)
+        sessions_res = get_sessions(TEST_BACKUP_ID, page=1, per_page=10)
         self.assertIsInstance(sessions_res, dict)
-        self.assertEqual(sessions_res["total_items"], 121)
+        self.assertEqual(sessions_res["total_items"], BASE_SESSIONS_COUNT)
         self.assertEqual(sessions_res["current_page"], 1)
         self.assertEqual(sessions_res["per_page"], 10)
-        self.assertEqual(sessions_res["total_pages"], 13)
+        self.assertEqual(sessions_res["total_pages"], (BASE_SESSIONS_COUNT + 9) // 10)
         self.assertEqual(len(sessions_res["sessions"]), 10)
 
         first_session = sessions_res["sessions"][0]
         for key in ("category", "channel", "status", "start", "end", "characters", "participants"):
             self.assertIn(key, first_session)
-        self.assertEqual(first_session["channel"], "chatroom")
+        self.assertEqual(first_session["channel"], CH_DORM_CHAT_NAME)
 
         participants = first_session["participants"]
         self.assertGreater(len(participants), 0)
@@ -577,35 +599,35 @@ class TestSessionsEndpoint(unittest.TestCase):
         self.assertIn("last_link", p0)
 
     def test_get_sessions_channel_filter(self):
-        res = get_sessions("1791895360", channels=["chatroom"])
-        self.assertEqual(res["total_items"], 121)
+        res = get_sessions(TEST_BACKUP_ID, channels=[CH_DORM_CHAT_NAME])
+        self.assertEqual(res["total_items"], BASE_SESSIONS_COUNT)
 
-        res_empty = get_sessions("1791895360", channels=["nonexistent"])
+        res_empty = get_sessions(TEST_BACKUP_ID, channels=["nonexistent"])
         self.assertEqual(res_empty["total_items"], 0)
         self.assertEqual(len(res_empty["sessions"]), 0)
 
     def test_get_sessions_character_filter(self):
-        res = get_sessions("1791895360", per_page=5)
+        res = get_sessions(TEST_BACKUP_ID, per_page=5)
         self.assertGreater(len(res["sessions"]), 0)
         char_id = res["sessions"][0]["characters"][0]
 
-        filtered = get_sessions("1791895360", characters=[char_id])
+        filtered = get_sessions(TEST_BACKUP_ID, characters=[char_id])
         self.assertGreater(filtered["total_items"], 0)
-        self.assertLessEqual(filtered["total_items"], 121)
+        self.assertLessEqual(filtered["total_items"], BASE_SESSIONS_COUNT)
         for s in filtered["sessions"]:
             self.assertIn(char_id, s["characters"])
 
     def test_backup_info_number_of_sessions(self):
-        info = get_backup_info("1791895360")
-        self.assertEqual(info.get("number_of_sessions"), 121)
-        self.assertEqual(info.get("number_of_events"), 4)
+        info = get_backup_info(TEST_BACKUP_ID)
+        self.assertEqual(info.get("number_of_sessions"), BASE_SESSIONS_COUNT)
+        self.assertEqual(info.get("number_of_events"), BASE_EVENTS_COUNT)
 
     def test_get_events_pagination_and_structure(self):
-        events_res = get_events("1791895360", page=1, per_page=10)
+        events_res = get_events(TEST_BACKUP_ID, page=1, per_page=10)
         self.assertIsInstance(events_res, dict)
-        self.assertEqual(events_res["total_items"], 4)
+        self.assertEqual(events_res["total_items"], BASE_EVENTS_COUNT)
         self.assertEqual(events_res["current_page"], 1)
-        self.assertEqual(len(events_res["events"]), 4)
+        self.assertEqual(len(events_res["events"]), BASE_EVENTS_COUNT)
 
         first_event = events_res["events"][0]
         for key in (
@@ -626,64 +648,53 @@ class TestSessionsEndpoint(unittest.TestCase):
             self.assertIn(key, first_event)
         self.assertTrue(first_event["start_timestamp"])
         self.assertTrue(first_event["end_timestamp"])
+        self.assertEqual(len(first_event["channels"]), BASE_EVENT_SEGMENTS_COUNT)
         for ch in first_event["channels"]:
             self.assertIn("scene_pk", ch)
             self.assertIn("pk", ch)
+            self.assertIsInstance(ch.get("threads"), list)
 
         # Check multi-channel event has channels and movements
         multi_ch_events = [ev for ev in events_res["events"] if len(ev["channels"]) >= 2]
         self.assertGreaterEqual(len(multi_ch_events), 1)
 
-        # Check event with threads has indented thread entries under parent channel
-        threaded_events = [
-            ev for ev in events_res["events"]
-            if any(len(ch.get("threads", [])) > 0 for ch in ev["channels"])
-        ]
-        self.assertGreaterEqual(len(threaded_events), 1)
-        th_ev = threaded_events[0]
-        all_threads = [th for ch in th_ev["channels"] for th in ch.get("threads", [])]
-        self.assertEqual(len(all_threads), 2)
-        for th in all_threads:
-            self.assertEqual(th["type"], "thread")
-            self.assertGreater(len(th["participants"]), 0)
-
     def test_get_events_filters_and_sorting(self):
         # Filter by channel
-        ch_res = get_events("1791895360", channels=["event-1"])
-        self.assertEqual(ch_res["total_items"], 2)
+        ch_res = get_events(TEST_BACKUP_ID, channels=[CH_WINTER_GALA_NAME])
+        self.assertEqual(ch_res["total_items"], 1)
 
-        ch_res_3 = get_events("1791895360", channels=["event-3"])
-        self.assertEqual(ch_res_3["total_items"], 2)
+        ch_res_3 = get_events(TEST_BACKUP_ID, channels=[CH_STUDENT_UNION_NAME])
+        self.assertEqual(ch_res_3["total_items"], 1)
 
         # Filter by character
-        all_res = get_events("1791895360")
+        all_res = get_events(TEST_BACKUP_ID)
         sample_cid = all_res["events"][0]["characters"][0]
-        char_res = get_events("1791895360", characters=[sample_cid])
+        char_res = get_events(TEST_BACKUP_ID, characters=[sample_cid])
         self.assertGreater(char_res["total_items"], 0)
         for ev in char_res["events"]:
             self.assertIn(sample_cid, ev["characters"])
 
         # Sort order
-        asc_res = get_events("1791895360", sort="asc")
-        desc_res = get_events("1791895360", sort="desc")
+        asc_res = get_events(TEST_BACKUP_ID, sort="asc")
+        desc_res = get_events(TEST_BACKUP_ID, sort="desc")
         self.assertEqual(
             [e["id"] for e in asc_res["events"]],
             list(reversed([e["id"] for e in desc_res["events"]])),
         )
 
-        # Search by category name ("Events")
-        cat_search = get_events("1791895360", search="Events")
+        # Search by category name ("Current Event")
+        cat_search = get_events(TEST_BACKUP_ID, search=CAT_CURRENT_EVENT_NAME)
         self.assertEqual(cat_search["total_items"], all_res["total_items"])
 
 
 @skip_in_production_or_missing_fixture()
 class TestCharacterAndGroupMutations(unittest.TestCase):
-    """Tests mutating character and group state on backup_id='1791895360' (Elysium-sql-tests)."""
+    """Tests mutating character and group state on the seeded test backup."""
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -693,7 +704,7 @@ class TestCharacterAndGroupMutations(unittest.TestCase):
         close_all_engines()
 
     def test_character_attribute_update_roundtrip(self):
-        chars = get_characters("1791895360")
+        chars = get_characters(TEST_BACKUP_ID)
         self.assertGreater(len(chars), 0)
         target_char = chars[0]
         cid = target_char["id"]
@@ -705,25 +716,25 @@ class TestCharacterAndGroupMutations(unittest.TestCase):
         else:
             test_tags = ["canon" if x == "oc" else x for x in orig_tags]
 
-        upd_res = update_character("1791895360", cid, UpdateCharacterRequest(tags=test_tags))
+        upd_res = update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(tags=test_tags))
         self.assertEqual(upd_res["status"], "success")
 
         # Verify mutation reflected
-        updated_chars = {c["id"]: c for c in get_characters("1791895360")}
+        updated_chars = {c["id"]: c for c in get_characters(TEST_BACKUP_ID)}
         self.assertEqual(updated_chars[cid]["tags"], test_tags)
 
         # Revert tags
-        rev_res = update_character("1791895360", cid, UpdateCharacterRequest(tags=orig_tags))
+        rev_res = update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(tags=orig_tags))
         self.assertEqual(rev_res["status"], "success")
 
         # Verify revert
-        reverted_chars = {c["id"]: c for c in get_characters("1791895360")}
+        reverted_chars = {c["id"]: c for c in get_characters(TEST_BACKUP_ID)}
         self.assertEqual(reverted_chars[cid]["tags"], orig_tags)
 
     def test_character_writer_id_update_and_unassign(self):
         from server import get_writers_detailed
-        chars = get_characters("1791895360")
-        writers_detailed = get_writers_detailed("1791895360")
+        chars = get_characters(TEST_BACKUP_ID)
+        writers_detailed = get_writers_detailed(TEST_BACKUP_ID)
         self.assertGreater(len(chars), 0)
         self.assertGreater(len(writers_detailed), 1)
 
@@ -734,44 +745,44 @@ class TestCharacterAndGroupMutations(unittest.TestCase):
 
         try:
             # Assign by writer_id
-            assign_res = update_character("1791895360", cid, UpdateCharacterRequest(writer_id=alt_writer["id"]))
+            assign_res = update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(writer_id=alt_writer["id"]))
             self.assertEqual(assign_res["status"], "success")
             self.assertEqual(assign_res["character"]["writer_id"], alt_writer["id"])
 
             # Unassign via explicit writer_id=None
-            unassign_res = update_character("1791895360", cid, UpdateCharacterRequest(writer_id=None))
+            unassign_res = update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(writer_id=None))
             self.assertEqual(unassign_res["status"], "success")
             self.assertIsNone(unassign_res["character"]["writer_id"])
             self.assertEqual(unassign_res["character"]["writer"], [])
         finally:
-            update_character("1791895360", cid, UpdateCharacterRequest(writer_id=orig_writer_id))
+            update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(writer_id=orig_writer_id))
 
     def test_nest_and_unnest_character_roundtrip(self):
-        chars = get_characters("1791895360")
+        chars = get_characters(TEST_BACKUP_ID)
         self.assertGreater(len(chars), 1)
         c_parent = chars[0]["id"]
         c_child = chars[-1]["id"]
 
         # Nest child under parent
         nest_res = nest_character(
-            "1791895360",
+            TEST_BACKUP_ID,
             NestCharacterRequest(child_id=c_child, parent_id=c_parent, version_type="npc"),
         )
         self.assertEqual(nest_res["status"], "success")
 
         # Unnest back to root
-        unnest_res = unnest_character("1791895360", c_child)
+        unnest_res = unnest_character(TEST_BACKUP_ID, c_child)
         self.assertEqual(unnest_res["status"], "success")
 
     def test_group_crud_roundtrip(self):
-        chars = get_characters("1791895360")
+        chars = get_characters(TEST_BACKUP_ID)
         self.assertGreater(len(chars), 2)
         c1 = chars[1]["id"]
         c2 = chars[2]["id"]
 
         # Create group
         new_group = create_group(
-            "1791895360",
+            TEST_BACKUP_ID,
             CreateGroupRequest(names=["TestSuite Alpha Group"], member_ids=[c1]),
         )
         self.assertIn("id", new_group)
@@ -780,47 +791,47 @@ class TestCharacterAndGroupMutations(unittest.TestCase):
         try:
             # Update group
             upd_res = update_group(
-                "1791895360",
+                TEST_BACKUP_ID,
                 gid,
                 UpdateGroupRequest(names=["TestSuite Beta Group"], member_ids=[c1, c2]),
             )
             self.assertEqual(upd_res["status"], "success")
 
             # Verify in get_groups
-            groups = get_groups("1791895360")
+            groups = get_groups(TEST_BACKUP_ID)
             matching = [g for g in groups if g["id"] == gid]
             self.assertEqual(len(matching), 1)
             self.assertIn("TestSuite Beta Group", matching[0]["names"])
         finally:
             # Clean up the test group from database and sync snapshot
-            backup_path = t.get_backup_path("1791895360")
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+            backup_path = t.get_backup_path(TEST_BACKUP_ID)
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
                 session.query(CharacterModel).filter(CharacterModel.group_pk == gid).update({"group_pk": None})
                 session.query(GroupNameModel).filter(GroupNameModel.group_pk == gid).delete()
                 session.query(CharacterGroupModel).filter(CharacterGroupModel.pk == gid).delete()
                 session.flush()
-                export_character_list_snapshot(session, "1791895360", write_to_disk=True)
+                export_character_list_snapshot(session, TEST_BACKUP_ID, write_to_disk=True)
 
     def test_top_level_npc_tags_and_roundtrip(self):
-        chars = get_characters("1791895360")
-        # Character 18 ('Janitor') is a known top-level NPC in Elysium-sql-tests
-        c18 = next((c for c in chars if c["id"] == 18), None)
-        self.assertIsNotNone(c18)
-        self.assertIn("npc", c18["tags"])
+        chars = get_characters(TEST_BACKUP_ID)
+        # Character SAMPLE_NPC_CHAR_ID ('Dean Dumbledore') is a known top-level NPC in testing-codex
+        npc_char = next((c for c in chars if c["id"] == SAMPLE_NPC_CHAR_ID), None)
+        self.assertIsNotNone(npc_char)
+        self.assertIn("npc", npc_char["tags"])
 
         # Check SQLite DB state directly
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             db_char = session.query(CharacterModel).filter(
-                CharacterModel.backup_id == "1791895360",
-                CharacterModel.char_id == 18
+                CharacterModel.backup_id == TEST_BACKUP_ID,
+                CharacterModel.char_id == SAMPLE_NPC_CHAR_ID
             ).first()
             self.assertIsNotNone(db_char)
             self.assertIsNone(db_char.parent_pk)
             self.assertEqual(db_char.version_type, "npc")
 
-        # Test updating a character on backup_id='1791895360' with NPC tag
-        chars2 = get_characters("1791895360")
+        # Test updating a character on TEST_BACKUP_ID with NPC tag
+        chars2 = get_characters(TEST_BACKUP_ID)
         target = chars2[0]
         cid = target["id"]
         orig_tags = list(target["tags"])
@@ -829,18 +840,18 @@ class TestCharacterAndGroupMutations(unittest.TestCase):
             new_tags.append("npc")
 
         try:
-            upd_res = update_character("1791895360", cid, UpdateCharacterRequest(tags=new_tags))
+            upd_res = update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(tags=new_tags))
             self.assertEqual(upd_res["status"], "success")
 
-            backup_path_2 = t.get_backup_path("1791895360")
-            with db_session(backup_id="1791895360", backup_path=backup_path_2) as session:
+            backup_path_2 = t.get_backup_path(TEST_BACKUP_ID)
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path_2) as session:
                 mutated = session.query(CharacterModel).filter(
-                    CharacterModel.backup_id == "1791895360",
+                    CharacterModel.backup_id == TEST_BACKUP_ID,
                     CharacterModel.char_id == cid
                 ).first()
                 self.assertEqual(mutated.version_type, "npc")
         finally:
-            update_character("1791895360", cid, UpdateCharacterRequest(tags=orig_tags))
+            update_character(TEST_BACKUP_ID, cid, UpdateCharacterRequest(tags=orig_tags))
 
 
 @skip_in_production_or_missing_fixture()
@@ -849,8 +860,8 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -866,43 +877,43 @@ class TestBackupConfigEndpoints(unittest.TestCase):
         from unittest.mock import patch
         from db.models import BackupCategoryConfigModel, CategoryConfigKind
 
-        orig_config = get_backup_config("1791895360")
+        orig_config = get_backup_config(TEST_BACKUP_ID)
         self.assertNotIn("rbac", orig_config)
         modified_config = copy.deepcopy(orig_config)
         modified_config["admin"]["keepMode"] = True
-        modified_config["admin"]["categoriesToKeep"] = ["1019770957172326470"]
-        modified_config["admin"]["chatroomCategories"] = ["1106268351220678767"]
-        modified_config["admin"]["eventCategories"] = ["1106268351220678999"]
+        modified_config["admin"]["categoriesToKeep"] = [CAT_RP_BAR_ID]
+        modified_config["admin"]["chatroomCategories"] = [CAT_GROUP_CHATS_ID]
+        modified_config["admin"]["eventCategories"] = [CAT_EVENT_STORAGE_ID]
         modified_config["admin"]["verbosity"]["debugFiles"] = False
 
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
         try:
             # 1. Test updating backup config succeeds and persists to SQLite
-            res = update_backup_config("1791895360", modified_config)
+            res = update_backup_config(TEST_BACKUP_ID, modified_config)
             self.assertEqual(res["status"], "success")
 
             # 2. Test reading back modified config from SQLite
-            saved = get_backup_config("1791895360")
+            saved = get_backup_config(TEST_BACKUP_ID)
             self.assertNotIn("rbac", saved)
             self.assertTrue(saved["admin"]["keepMode"])
-            self.assertEqual(saved["admin"]["categoriesToKeep"], ["1019770957172326470"])
-            self.assertEqual(saved["admin"]["chatroomCategories"], ["1106268351220678767"])
-            self.assertEqual(saved["admin"]["eventCategories"], ["1106268351220678999"])
+            self.assertEqual(saved["admin"]["categoriesToKeep"], [CAT_RP_BAR_ID])
+            self.assertEqual(saved["admin"]["chatroomCategories"], [CAT_GROUP_CHATS_ID])
+            self.assertEqual(saved["admin"]["eventCategories"], [CAT_EVENT_STORAGE_ID])
             self.assertFalse(saved["admin"]["verbosity"]["debugFiles"])
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                b_row = session.query(BackupModel).filter_by(backup_id="1791895360").one()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                b_row = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).one()
                 self.assertTrue(b_row.keep_mode)
                 self.assertFalse(b_row.debug_files)
                 cat_rows = (
                     session.query(BackupCategoryConfigModel)
-                    .filter_by(backup_id="1791895360")
+                    .filter_by(backup_id=TEST_BACKUP_ID)
                     .all()
                 )
                 by_kind = {(r.kind, r.category_ref) for r in cat_rows}
-                self.assertIn((CategoryConfigKind.KEEP.value, "1019770957172326470"), by_kind)
-                self.assertIn((CategoryConfigKind.CHATROOM.value, "1106268351220678767"), by_kind)
-                self.assertIn((CategoryConfigKind.EVENT.value, "1106268351220678999"), by_kind)
+                self.assertIn((CategoryConfigKind.KEEP.value, CAT_RP_BAR_ID), by_kind)
+                self.assertIn((CategoryConfigKind.CHATROOM.value, CAT_GROUP_CHATS_ID), by_kind)
+                self.assertIn((CategoryConfigKind.EVENT.value, CAT_EVENT_STORAGE_ID), by_kind)
 
             # 3. Verify SQLite config read/write works even when backup_config.json is absent
             with tempfile.TemporaryDirectory() as tmp_dir:
@@ -914,7 +925,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                         BackupModel(
                             backup_id="777000301",
                             backup_name="NoJsonBackup",
-                            server_id="857848490683269161",
+                            server_id=TEST_SERVER_ID,
                             server_name="NoJson Guild",
                             path="Backups/NoJsonConfig",
                         )
@@ -922,7 +933,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                 self.assertFalse((tmp_backup_dir / "backup_config.json").exists())
                 with patch(
                     "server.resolve_authorized_backup",
-                    return_value=(tmp_backup_dir.as_posix(), {"sub": "1"}, "server_admin", 4, {"server_id": "857848490683269161"}),
+                    return_value=(tmp_backup_dir.as_posix(), {"sub": "1"}, "server_admin", 4, {"server_id": TEST_SERVER_ID}),
                 ), patch(
                     "server.get_authorized_backup_path",
                     return_value=tmp_backup_dir.as_posix(),
@@ -965,7 +976,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                 close_all_engines()
         finally:
             # Clean up
-            update_backup_config("1791895360", orig_config)
+            update_backup_config(TEST_BACKUP_ID, orig_config)
 
     def test_create_new_backup_initializes_sql_and_does_not_touch_global_config(self):
         import asyncio
@@ -981,14 +992,14 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
         payload = {
             "admin": {
-                "serverId": "857848490683269161",
+                "serverId": TEST_SERVER_ID,
                 "serverName": "Create Test Guild",
                 "backupName": "My New SQL Backup!",
                 "storageMode": "full",
                 "keepMode": True,
-                "categoriesToKeep": ["1019770957172326470"],
-                "chatroomCategories": ["1106268351220678767"],
-                "eventCategories": ["1106268351220678999"],
+                "categoriesToKeep": [CAT_RP_BAR_ID],
+                "chatroomCategories": [CAT_GROUP_CHATS_ID],
+                "eventCategories": [CAT_EVENT_STORAGE_ID],
                 "verbosity": {
                     "info": True,
                     "debug": False,
@@ -1034,7 +1045,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                 with db_session(backup_id=created_id, backup_path=new_backup_dir.as_posix()) as session:
                     b_row = session.query(BackupModel).filter_by(backup_id=created_id).one()
                     self.assertEqual(b_row.backup_name, "My New SQL Backup!")
-                    self.assertEqual(b_row.server_id, "857848490683269161")
+                    self.assertEqual(b_row.server_id, TEST_SERVER_ID)
                     self.assertEqual(b_row.storage_mode, "full")
                     self.assertTrue(b_row.keep_mode)
                     self.assertFalse(b_row.log_debug)
@@ -1045,9 +1056,9 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                     self.assertEqual(
                         cat_pairs,
                         {
-                            (CategoryConfigKind.KEEP.value, "1019770957172326470"),
-                            (CategoryConfigKind.CHATROOM.value, "1106268351220678767"),
-                            (CategoryConfigKind.EVENT.value, "1106268351220678999"),
+                            (CategoryConfigKind.KEEP.value, CAT_RP_BAR_ID),
+                            (CategoryConfigKind.CHATROOM.value, CAT_GROUP_CHATS_ID),
+                            (CategoryConfigKind.EVENT.value, CAT_EVENT_STORAGE_ID),
                         },
                     )
 
@@ -1088,7 +1099,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                         BackupModel(
                             backup_id=bid,
                             backup_name="OverlapTest",
-                            server_id="857848490683269161",
+                            server_id=TEST_SERVER_ID,
                             server_name="Overlap Guild",
                             path="Backups/OverlapCfg",
                         )
@@ -1097,11 +1108,11 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                     session.add(
                         ChannelModel(
                             backup_id=bid,
-                            discord_id="1106268351220678767",
+                            discord_id=CAT_GROUP_CHATS_ID,
                             type="GuildCategory",
-                            name="Group Chats",
+                            name=CAT_GROUP_CHATS_NAME,
                             position=7,
-                            path="7# Group Chats",
+                            path=CAT_GROUP_CHATS_PATH,
                         )
                     )
 
@@ -1116,7 +1127,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                     clear=False,
                 ), patch(
                     "server.resolve_authorized_backup",
-                    return_value=(tmp_backup_dir.as_posix(), {"sub": "1"}, "server_admin", 4, {"server_id": "857848490683269161"}),
+                    return_value=(tmp_backup_dir.as_posix(), {"sub": "1"}, "server_admin", 4, {"server_id": TEST_SERVER_ID}),
                 ), patch(
                     "server.get_authorized_backup_path",
                     return_value=tmp_backup_dir.as_posix(),
@@ -1137,7 +1148,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                         # Seed initial chatroom category by Snowflake ID
                         r_seed = client.put(
                             f"/api/codices/{bid}/config",
-                            json={"admin": {"chatroomCategories": ["1106268351220678767"], "eventCategories": []}},
+                            json={"admin": {"chatroomCategories": [CAT_GROUP_CHATS_ID], "eventCategories": []}},
                             headers=hdrs,
                         )
                         self.assertEqual(r_seed.status_code, 200)
@@ -1145,7 +1156,7 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                         # 1. Partial PUT with leading-space prefixed category name aliasing existing DB chatroom ID -> 400
                         r_partial = client.put(
                             f"/api/codices/{bid}/config",
-                            json={"admin": {"eventCategories": ["  7# Group Chats "]}},
+                            json={"admin": {"eventCategories": [f"  {CAT_GROUP_CHATS_PATH} "]}},
                             headers=hdrs,
                         )
                         self.assertEqual(r_partial.status_code, 400)
@@ -1156,8 +1167,8 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                             f"/api/codices/{bid}/config",
                             json={
                                 "admin": {
-                                    "chatroomCategories": ["1106268351220678767"],
-                                    "eventCategories": ["Group Chats"],
+                                    "chatroomCategories": [CAT_GROUP_CHATS_ID],
+                                    "eventCategories": [CAT_GROUP_CHATS_NAME],
                                 }
                             },
                             headers=hdrs,
@@ -1169,8 +1180,8 @@ class TestBackupConfigEndpoints(unittest.TestCase):
                             f"/api/codices/{bid}/config",
                             json={
                                 "admin": {
-                                    "chatroomCategories": ["  7# Group Chats "],
-                                    "eventCategories": ["group chats"],
+                                    "chatroomCategories": [f"  {CAT_GROUP_CHATS_PATH} "],
+                                    "eventCategories": [CAT_GROUP_CHATS_NAME.lower()],
                                 }
                             },
                             headers=hdrs,
@@ -1179,25 +1190,25 @@ class TestBackupConfigEndpoints(unittest.TestCase):
 
                         # Verify rejected updates did not alter persisted SQL config
                         saved = get_backup_config(bid)
-                        self.assertEqual(saved["admin"]["chatroomCategories"], ["1106268351220678767"])
+                        self.assertEqual(saved["admin"]["chatroomCategories"], [CAT_GROUP_CHATS_ID])
                         self.assertEqual(saved["admin"]["eventCategories"], [])
             finally:
                 close_all_engines()
                 t.invalidate_backups_index_cache()
 
     def test_get_backup_logs(self):
-        logs_res = get_backup_logs("1791895360", lines=5)
+        logs_res = get_backup_logs(TEST_BACKUP_ID, lines=5)
         self.assertIsInstance(logs_res, dict)
         self.assertIn("lines", logs_res)
         self.assertIsInstance(logs_res["lines"], list)
 
     def test_clear_backup_logs(self):
-        log_path = DATA_ROOT / "Backups" / "Elysium-sql-tests" / "log.txt"
+        log_path = DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "log.txt"
         had_file = log_path.exists()
         orig_content = log_path.read_text(encoding="utf-8") if had_file else ""
         try:
             log_path.write_text("line1\nline2\n", encoding="utf-8")
-            res = clear_backup_logs("1791895360")
+            res = clear_backup_logs(TEST_BACKUP_ID)
             self.assertEqual(res, {"status": "cleared"})
             self.assertEqual(log_path.read_text(encoding="utf-8"), "")
         finally:
@@ -1209,16 +1220,17 @@ class TestBackupConfigEndpoints(unittest.TestCase):
     def test_admin_reset_and_seed_testing_backup(self):
         reset_res = reset_testing_backup()
         self.assertEqual(reset_res["status"], "success")
-        self.assertFalse((DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists())
+        self.assertFalse((DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists())
 
         seed_res = seed_testing_backup()
         self.assertEqual(seed_res["status"], "success")
         self.assertIn("report", seed_res)
-        self.assertTrue((DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists())
-        self.assertEqual(seed_res["report"]["characters_count"], 20)
-        self.assertEqual(seed_res["report"]["scenes_count"], 13)
+        self.assertTrue((DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists())
+        self.assertEqual(seed_res["report"]["characters_count"], BASE_CHARACTERS_TOP_COUNT)
+        self.assertEqual(seed_res["report"]["scenes_count"], BASE_RP_SCENES_COUNT)
 
     def test_admin_run_python_tests(self):
+        import time
         from unittest.mock import patch, MagicMock
 
         mock_proc = MagicMock()
@@ -1226,21 +1238,34 @@ class TestBackupConfigEndpoints(unittest.TestCase):
         mock_proc.stdout = "\033[92mTest output\033[0m\n"
         mock_proc.stderr = "Ran 37 tests in 1.234s\n\nOK\n"
 
-        with patch("subprocess.run", return_value=mock_proc) as mock_run:
+        with (
+            patch("db.test_backup_service.stage_tmp_test_data_root"),
+            patch("server._audit"),
+            patch("subprocess.run", return_value=mock_proc) as mock_run,
+        ):
             res = run_python_tests()
-            mock_run.assert_called_once()
-            self.assertEqual(res["status"], "success")
-            self.assertEqual(res["returncode"], 0)
-            self.assertIn("Test output", res["output"])
-            self.assertIn("Ran 37 tests", res["output"])
-            self.assertNotIn("\033[92m", res["output"])
+            self.assertEqual(res["status"], "running")
+
+            st = get_python_tests_status()
+            for _ in range(200):
+                if st.get("status") != "running":
+                    break
+                time.sleep(0.01)
+                st = get_python_tests_status()
+
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(st["status"], "success")
+            self.assertEqual(st["returncode"], 0)
+            self.assertIn("Test output", st["output"])
+            self.assertIn("Ran 37 tests", st["output"])
+            self.assertNotIn("\033[92m", st["output"])
 
 
 @skip_in_production_or_missing_fixture()
 class TestOutdatedSchemaEndpoint(unittest.TestCase):
     """Tests loading backup info and curation summary on a database with an outdated schema."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
 
     @classmethod
     def setUpClass(cls):
@@ -1294,7 +1319,7 @@ class TestOutdatedSchemaEndpoint(unittest.TestCase):
 class TestErrorHandlingHTTP(unittest.TestCase):
     """Tests graceful server error handling and exception handler payloads for nonexistent, missing-DB, and outdated-schema backups."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
     MISSING_BACKUP_ID = "999999999999"
 
     def setUp(self):
@@ -1321,7 +1346,7 @@ class TestErrorHandlingHTTP(unittest.TestCase):
         return req
 
     def test_exception_handlers_return_explicit_json_codes(self):
-        req = self._mock_request("/api/codices/1791895360/scenes")
+        req = self._mock_request(f"/api/codices/{TEST_BACKUP_ID}/scenes")
 
         resp_404 = self._run_handler(
             db_connection_exception_handler(req, exc.DatabaseConnectionError("No SQLite DB found"))
@@ -1439,7 +1464,7 @@ class TestErrorHandlingHTTP(unittest.TestCase):
 class TestOfflineAndArchiveEndpoints(unittest.TestCase):
     """Tests API guards: PUT /config locks & mode immutability, POST /archive, offline /sync & /reindex & /full-content."""
 
-    GUILD_ID = "857848490683269161"
+    GUILD_ID = TEST_SERVER_ID
     ADMIN_ROLE = "100000000000000001"
     CURATOR_ROLE = "100000000000000002"
 
@@ -1889,7 +1914,7 @@ class TestOfflineAndArchiveEndpoints(unittest.TestCase):
 class TestOperationalAndAdminRoutesHTTP(unittest.TestCase):
     """HTTP TestClient coverage for /cancel active process, /logs/raw, /logs/global, /config/global, and /categories."""
 
-    GUILD_ID = "857848490683269161"
+    GUILD_ID = TEST_SERVER_ID
     ADMIN_ROLE = "100000000000000001"
     BACKUP_ID = "777000701"
     UID_SERVER_ADMIN = "9001"

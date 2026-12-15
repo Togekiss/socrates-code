@@ -38,7 +38,7 @@ At any point:
 """
 
 BACKUP_ID = "1"
-BACKUP_PATH = "Backups/Elysium"
+BACKUP_PATH = "Backups/testing-codex"
 CATEGORY_NAME = "Events"
 IS_EVENT = True  # Set to True when injecting an event category (e.g. EVENT, EVENT STORAGE, NSFW Events, Events)
 

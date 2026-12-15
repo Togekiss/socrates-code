@@ -27,7 +27,7 @@ Main function: on_message()
 ################# Functions #################
 
 TOKEN = tokens.DISCORD_BOT
-GUILD = 857848490683269161
+GUILD = int(os.environ.get("GUILD_ID", "0"))
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -41,9 +41,6 @@ async def on_ready():
         f'{client.user} is connected to the following guild:\n'
         f'{guild.name}(id: {guild.id})'
     )
-
-    # trolling in the crack channel
-    # await client.get_channel(867144416023543829).send("yet i see everything. i'm in elysium's walls")
 
 
 @client.event

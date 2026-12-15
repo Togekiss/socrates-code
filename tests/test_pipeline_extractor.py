@@ -37,7 +37,29 @@ def tearDownModule():
     if _virtual_clock_cm is not None:
         _virtual_clock_cm.__exit__(None, None, None)
         _virtual_clock_cm = None
-from tests.test_pipeline_sync import ElysiumMockDiscordServer  # noqa: E402
+from tests.test_pipeline_sync import DemoMockDiscordServer  # noqa: E402
+from tests.fixture_constants import (  # noqa: E402
+    CAT_CURRENT_EVENT_ID,
+    CAT_CURRENT_EVENT_PATH,
+    CAT_EVENT_STORAGE_ID,
+    CAT_GROUP_CHATS_ID,
+    CAT_RP_BAR_ID,
+    CAT_RP_BAR_PATH,
+    CH_BACK_BOOTHS_ID,
+    CH_BACK_BOOTHS_PATH,
+    CH_DORM_CHAT_ID,
+    CH_DORM_CHAT_PATH,
+    CH_PUB_COUNTER_ID,
+    CH_PUB_COUNTER_PATH,
+    CH_PUB_TABLES_ID,
+    CH_WINTER_GALA_ID,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+    TH_LATE_NIGHT_STUDY_ID,
+    TH_TOAST_RIVALRY_ID,
+    TH_TOAST_RIVALRY_PATH,
+)
 
 DATA_ROOT = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
 
@@ -92,7 +114,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
     ) -> tuple[str, str]:
         backup_dir = Path(tmp_dir) / f"backup_{backup_id}"
         backup_dir.mkdir(parents=True, exist_ok=True)
-        clean_cfg_path = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean" / "backup_config.json"
+        clean_cfg_path = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME / "backup_config.json"
         cfg = json.loads(clean_cfg_path.read_text(encoding="utf-8"))
         cfg["admin"]["backupName"] = backup_dir.name
         cfg["admin"]["path"] = backup_dir.as_posix()
@@ -103,8 +125,8 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
     @skip_in_production_or_missing_fixture()
     def test_fail_fast_invalid_bot_token(self):
         for bad_mode in ("user", "unauthorized"):
-            mock_discord = ElysiumMockDiscordServer(
-                DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+            mock_discord = DemoMockDiscordServer(
+                DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
                 include_update=False,
                 bot_token_mode=bad_mode,
             )
@@ -130,8 +152,8 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
 
     @skip_in_production_or_missing_fixture()
     def test_guild_members_403_fallback_and_429_rate_limit_retry(self):
-        mock_discord = ElysiumMockDiscordServer(
-            DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+        mock_discord = DemoMockDiscordServer(
+            DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
             include_update=False,
             members_403=True,
             rate_limit_once_429=True,
@@ -219,7 +241,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
         }
         ser = serialize_message(
             raw_msg,
-            guild_id="857848490683269161",
+            guild_id=TEST_SERVER_ID,
             channels_by_id=channels_by_id,
             roles_by_id=roles_by_id,
             members_by_id=members_by_id,
@@ -259,10 +281,10 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
                         "X-RateLimit-Reset-After": "0.25",
                     },
                 )
-            if path == "/api/v10/guilds/857848490683269161":
+            if path == f"/api/v10/guilds/{TEST_SERVER_ID}":
                 if call_seq.count(path) == 1:
                     return httpx.Response(502, json={"message": "Bad Gateway"})
-                return httpx.Response(200, json={"id": "857848490683269161", "name": "Elysium", "roles": []})
+                return httpx.Response(200, json={"id": TEST_SERVER_ID, "name": TEST_SERVER_NAME, "roles": []})
             return httpx.Response(404, json={"message": "Not Found"})
 
         logged_notices = []
@@ -278,7 +300,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
                 await ext.verify_bot_token()
                 ext._bot_verified = False
                 await ext.verify_bot_token()
-                await ext._request_json("GET", "guilds/857848490683269161")
+                await ext._request_json("GET", f"guilds/{TEST_SERVER_ID}")
                 return ext.get_telemetry(), ext.format_wait_summary()
 
         with use_socket_free_asyncio():
@@ -298,7 +320,7 @@ class TestDiscordExtractorUnitAndTelemetry(unittest.TestCase):
         self.assertEqual(logged_notices[0][0], "warning")
         self.assertIn("[Throttle notice]", logged_notices[0][1])
 
-        mock_discord = ElysiumMockDiscordServer(DATA_ROOT / "Backups" / "Elysium-sql-tests-clean", include_update=False)
+        mock_discord = DemoMockDiscordServer(DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME, include_update=False)
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
                 bid, bpath = self._create_isolated_backup(tmp_dir, storage_mode="backupless", backup_id="777000107")
@@ -443,8 +465,8 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
 
     @skip_in_production_or_missing_fixture()
     def test_flat_vs_human_friendly_paths_and_legacy_f2_preservation(self):
-        mock_discord = ElysiumMockDiscordServer(
-            DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+        mock_discord = DemoMockDiscordServer(
+            DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
             include_update=False,
         )
 
@@ -454,11 +476,11 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 transport=mock_discord.make_transport(),
             ) as ext:
                 keep_cats = {
-                    "1019770957172326470",
-                    "1008065547155558431",
-                    "987749861963214878",
+                    CAT_RP_BAR_ID,
+                    CAT_CURRENT_EVENT_ID,
+                    CAT_EVENT_STORAGE_ID,
                 }
-                event_cats = ["1008065547155558431", "987749861963214878"]
+                event_cats = [CAT_CURRENT_EVENT_ID, CAT_EVENT_STORAGE_ID]
 
                 topo_flat = await ext.fetch_server_topology(
                     mock_discord.GUILD_ID,
@@ -476,17 +498,17 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                     data_dir=data_dir,
                 )
 
-                legacy_barside = data_dir / "14# The Twisted Viper Bar" / "1# barside.json"
-                legacy_barside.parent.mkdir(parents=True, exist_ok=True)
-                legacy_barside.write_text("{}", encoding="utf-8")
+                legacy_pub_counter = data_dir / CH_PUB_COUNTER_PATH
+                legacy_pub_counter.parent.mkdir(parents=True, exist_ok=True)
+                legacy_pub_counter.write_text("{}", encoding="utf-8")
 
                 outside_secret = data_dir.parent / "outside_secret.json"
                 outside_secret.write_text("{}", encoding="utf-8")
 
                 existing_map = {
-                    "1013915163423932496": {"path": r"14# The Twisted Viper Bar\1# barside.json", "type": "GuildTextChat"},
-                    "1019771259896205382": {"path": "14# The Twisted Viper Bar/2# back-of-bar.json", "type": "GuildTextChat"},
-                    "1019771317303644261": {"path": "../outside_secret.json", "type": "GuildTextChat"},
+                    CH_PUB_COUNTER_ID: {"path": CH_PUB_COUNTER_PATH.replace("/", "\\"), "type": "GuildTextChat"},
+                    CH_BACK_BOOTHS_ID: {"path": CH_BACK_BOOTHS_PATH, "type": "GuildTextChat"},
+                    CH_PUB_TABLES_ID: {"path": "../outside_secret.json", "type": "GuildTextChat"},
                 }
                 topo_f2 = await ext.fetch_server_topology(
                     mock_discord.GUILD_ID,
@@ -521,37 +543,29 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 topo_flat, topo_hf, topo_f2, topo_missing_dir, topo_none_dir = asyncio.run(_run_cases(data_dir))
 
         flat_by_id = {it.discord_id: it for it in topo_flat.syncable_items}
-        self.assertEqual(flat_by_id["1013915163423932496"].path, "1013915163423932496.json")
-        self.assertEqual(flat_by_id["1141818382782574645"].path, "1141818382782574645.json")
-        self.assertEqual(flat_by_id["1008065639467982868"].path, "1008065639467982868.json")
-        self.assertEqual(flat_by_id["1132200643776487524"].path, "1132200643776487524.json")
+        self.assertEqual(flat_by_id[CH_PUB_COUNTER_ID].path, f"{CH_PUB_COUNTER_ID}.json")
+        self.assertEqual(flat_by_id[TH_TOAST_RIVALRY_ID].path, f"{TH_TOAST_RIVALRY_ID}.json")
+        self.assertEqual(flat_by_id[CH_WINTER_GALA_ID].path, f"{CH_WINTER_GALA_ID}.json")
         cat_paths = {c.id: c.path for c in topo_flat.categories}
-        self.assertEqual(cat_paths["1019770957172326470"], "14# The Twisted Viper Bar")
-        self.assertEqual(cat_paths["1008065547155558431"], "6# CURRENT EVENT")
+        self.assertEqual(cat_paths[CAT_RP_BAR_ID], CAT_RP_BAR_PATH)
+        self.assertEqual(cat_paths[CAT_CURRENT_EVENT_ID], CAT_CURRENT_EVENT_PATH)
 
         hf_by_id = {it.discord_id: it for it in topo_hf.syncable_items}
-        self.assertEqual(hf_by_id["1013915163423932496"].path, "14# The Twisted Viper Bar/1# barside.json")
-        self.assertEqual(
-            hf_by_id["1141818382782574645"].path,
-            "14# The Twisted Viper Bar/Threads/2-1# A Toast to Emnity (Shin_Rin).json",
-        )
-        self.assertEqual(hf_by_id["1008065639467982868"].path, "6# CURRENT EVENT/2# event-1.json")
-        self.assertEqual(
-            hf_by_id["1132200643776487524"].path,
-            "6# CURRENT EVENT/Threads/2-1# Tamina Freaky Hours~.json",
-        )
+        self.assertEqual(hf_by_id[CH_PUB_COUNTER_ID].path, CH_PUB_COUNTER_PATH)
+        self.assertEqual(hf_by_id[TH_TOAST_RIVALRY_ID].path, TH_TOAST_RIVALRY_PATH)
+        self.assertEqual(hf_by_id[CH_WINTER_GALA_ID].path, f"{CAT_CURRENT_EVENT_PATH}/1# event-1.json")
 
         f2_by_id = {it.discord_id: it for it in topo_f2.syncable_items}
-        self.assertEqual(f2_by_id["1013915163423932496"].path, "14# The Twisted Viper Bar/1# barside.json")
-        self.assertEqual(f2_by_id["1019771259896205382"].path, "1019771259896205382.json")
-        self.assertEqual(f2_by_id["1019771317303644261"].path, "1019771317303644261.json")
-        self.assertEqual(f2_by_id["1008065639467982868"].path, "1008065639467982868.json")
+        self.assertEqual(f2_by_id[CH_PUB_COUNTER_ID].path, CH_PUB_COUNTER_PATH)
+        self.assertEqual(f2_by_id[CH_BACK_BOOTHS_ID].path, f"{CH_BACK_BOOTHS_ID}.json")
+        self.assertEqual(f2_by_id[CH_PUB_TABLES_ID].path, f"{CH_PUB_TABLES_ID}.json")
+        self.assertEqual(f2_by_id[CH_WINTER_GALA_ID].path, f"{CH_WINTER_GALA_ID}.json")
 
         missing_dir_by_id = {it.discord_id: it for it in topo_missing_dir.syncable_items}
-        self.assertEqual(missing_dir_by_id["1013915163423932496"].path, "1013915163423932496.json")
+        self.assertEqual(missing_dir_by_id[CH_PUB_COUNTER_ID].path, f"{CH_PUB_COUNTER_ID}.json")
 
         none_dir_by_id = {it.discord_id: it for it in topo_none_dir.syncable_items}
-        self.assertEqual(none_dir_by_id["1013915163423932496"].path, "1013915163423932496.json")
+        self.assertEqual(none_dir_by_id[CH_PUB_COUNTER_ID].path, f"{CH_PUB_COUNTER_ID}.json")
 
     def test_real_category_events_slot_preservation_across_moves_and_deletions(self):
         guild_id = "810000000000000001"
@@ -797,12 +811,12 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
 
     @skip_in_production_or_missing_fixture()
     def test_discover_all_threads_sync_server_e2e_and_standalone_cli(self):
-        args_default = _parse_cli_args(["--guild-id", "857848490683269161"])
+        args_default = _parse_cli_args(["--guild-id", TEST_SERVER_ID])
         self.assertFalse(args_default.human_friendly_paths)
         self.assertTrue(args_default.discover_all_threads)
 
         args_custom = _parse_cli_args([
-            "--guild-id", "857848490683269161",
+            "--guild-id", TEST_SERVER_ID,
             "--human-friendly-paths",
             "--no-discover-all-threads",
         ])
@@ -810,19 +824,19 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
         self.assertFalse(args_custom.discover_all_threads)
 
         args_explicit = _parse_cli_args([
-            "--guild-id", "857848490683269161",
+            "--guild-id", TEST_SERVER_ID,
             "--discover-all-threads",
         ])
         self.assertTrue(args_explicit.discover_all_threads)
 
-        mock_discord = ElysiumMockDiscordServer(
-            DATA_ROOT / "Backups" / "Elysium-sql-tests-clean",
+        mock_discord = DemoMockDiscordServer(
+            DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME,
             include_update=False,
         )
         base_transport = mock_discord.make_transport()
 
-        forbidden_tid = "1141818382782574645"
-        deleted_tid = "1158294831097970738"
+        forbidden_tid = TH_TOAST_RIVALRY_ID
+        deleted_tid = TH_LATE_NIGHT_STUDY_ID
 
         def _e2e_handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == f"/api/v10/channels/{forbidden_tid}":
@@ -836,13 +850,13 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 Path(bpath).mkdir(parents=True, exist_ok=True)
                 cfg = {
                     "admin": {
-                        "serverName": "(+18) Diabolik: Elysium",
-                        "serverId": ElysiumMockDiscordServer.GUILD_ID,
+                        "serverName": TEST_SERVER_NAME,
+                        "serverId": DemoMockDiscordServer.GUILD_ID,
                         "storageMode": "backupless",
                         "keepMode": True,
-                        "categoriesToKeep": ["1019770957172326470", "1106268351220678767"],
+                        "categoriesToKeep": [CAT_RP_BAR_ID, CAT_GROUP_CHATS_ID],
                         "categoriesToIgnore": [],
-                        "chatroomCategories": ["1106268351220678767"],
+                        "chatroomCategories": [CAT_GROUP_CHATS_ID],
                         "eventCategories": [],
                         "backupName": f"backup_{bid}",
                         "path": bpath,
@@ -861,7 +875,7 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 self.assertEqual(res1["status"], "idle")
 
                 updated_cfg = load_backup_config_dict(backup_id=bid, backup_path=bpath)
-                updated_cfg["admin"]["categoriesToKeep"] = ["1106268351220678767"]
+                updated_cfg["admin"]["categoriesToKeep"] = [CAT_GROUP_CHATS_ID]
                 save_backup_config_dict(backup_id=bid, backup_path=bpath, config_data=updated_cfg)
                 mock_discord.threads = [
                     th for th in mock_discord.threads if str(th.get("id")) not in {forbidden_tid, deleted_tid}
@@ -887,11 +901,11 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                 with use_socket_free_asyncio():
                     asyncio.run(
                         run_standalone_export(
-                            ElysiumMockDiscordServer.GUILD_ID,
+                            DemoMockDiscordServer.GUILD_ID,
                             output_dir=cli_out_flat,
                             token="test-bot-token",
                             transport=mock_discord.make_transport(),
-                            categories_to_keep={"1106268351220678767"},
+                            categories_to_keep={CAT_GROUP_CHATS_ID},
                             keep_mode=True,
                             human_friendly_paths=False,
                             discover_all_threads=True,
@@ -899,18 +913,18 @@ class TestDiscordExtractorPathsEventsAndThreads(unittest.TestCase):
                     )
                     asyncio.run(
                         run_standalone_export(
-                            ElysiumMockDiscordServer.GUILD_ID,
+                            DemoMockDiscordServer.GUILD_ID,
                             output_dir=cli_out_hf,
                             token="test-bot-token",
                             transport=mock_discord.make_transport(),
-                            categories_to_keep={"1106268351220678767"},
+                            categories_to_keep={CAT_GROUP_CHATS_ID},
                             keep_mode=True,
                             human_friendly_paths=True,
                             discover_all_threads=False,
                         )
                     )
-                self.assertTrue((cli_out_flat / "858215486272962581.json").is_file())
-                self.assertTrue((cli_out_hf / "7# Group Chats" / "1# chatroom.json").is_file())
+                self.assertTrue((cli_out_flat / f"{CH_DORM_CHAT_ID}.json").is_file())
+                self.assertTrue((cli_out_hf / CH_DORM_CHAT_PATH).is_file())
             finally:
                 close_all_engines()
 
@@ -1104,7 +1118,7 @@ class TestOfflineScannerAndImmediateArchive(unittest.TestCase):
                 save_backup_config_dict(
                     backup_id=bid_imm,
                     backup_path=bpath_imm,
-                    config_data={"admin": {"serverId": "857848490683269161", "storageMode": "full"}},
+                    config_data={"admin": {"serverId": TEST_SERVER_ID, "storageMode": "full"}},
                     create_db_if_missing=True,
                 )
                 with db_session(backup_id=bid_imm, backup_path=bpath_imm) as session:
@@ -1135,7 +1149,7 @@ class TestOfflineScannerAndImmediateArchive(unittest.TestCase):
 
                 def _dce_doc(cid: str, ctype: str, cat_id, cat_name: str, cname: str, msgs: list) -> str:
                     return json.dumps({
-                        "guild": {"id": "857848490683269161", "name": "Scanned Offline Guild"},
+                        "guild": {"id": TEST_SERVER_ID, "name": "Scanned Offline Guild"},
                         "channel": {"id": cid, "type": ctype, "categoryId": cat_id, "category": cat_name, "name": cname, "topic": None},
                         "messages": msgs,
                     })
@@ -1244,7 +1258,7 @@ class TestOfflineScannerAndImmediateArchive(unittest.TestCase):
                     self.assertEqual(b.storage_mode, "offline")
                     self.assertIsNone(b.active_sync_mode)
                     self.assertEqual(b.backup_name, "My Offline Archive")
-                    self.assertEqual(b.server_id, "857848490683269161")
+                    self.assertEqual(b.server_id, TEST_SERVER_ID)
                     self.assertEqual(b.server_name, "Scanned Offline Guild")
                     self.assertEqual(b.path, "Backups/LocalScan")
                     rp_cats = session.query(ChannelModel).filter_by(backup_id=bid_scan, type="GuildCategory", name="Roleplay").all()

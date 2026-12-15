@@ -22,6 +22,15 @@ if SRC_DIR.as_posix() not in sys.path:
 if PROJECT_ROOT.as_posix() not in sys.path:
     sys.path.insert(0, PROJECT_ROOT.as_posix())
 
+from tests.fixture_constants import (  # noqa: E402
+    OTHER_BACKUP_ID,
+    OTHER_SERVER_ID,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+)
 from tests.test_env import (  # noqa: E402
     DEFAULT_TEST_CSRF,
     INSTANCE_ADMIN_DISCORD_ID,
@@ -35,10 +44,10 @@ from tests.test_env import (  # noqa: E402
 import server  # noqa: E402
 
 
-GUILD_ELYSIUM = "857848490683269161"
-GUILD_OTHER = "442481942794076161"
-BACKUP_ELYSIUM = "1791895360"
-BACKUP_OTHER = "1789899843"
+GUILD_ELYSIUM = TEST_SERVER_ID
+GUILD_OTHER = OTHER_SERVER_ID
+BACKUP_ELYSIUM = TEST_BACKUP_ID
+BACKUP_OTHER = OTHER_BACKUP_ID
 REGULAR_USER_DISCORD_ID = "111222333444555666"
 
 
@@ -349,7 +358,7 @@ class TestOAuthAndGuildVerification(unittest.TestCase):
                     return FakeResp(200, {"id": REGULAR_USER_DISCORD_ID, "username": "Alice", "avatar": None})
                 if url.endswith("/users/@me/guilds") and auth == "Bearer tok_123":
                     # User is in GUILD_ELYSIUM, which exists in backups_index.json
-                    return FakeResp(200, [{"id": GUILD_ELYSIUM, "name": "Elysium"}])
+                    return FakeResp(200, [{"id": GUILD_ELYSIUM, "name": TEST_SERVER_NAME}])
                 if url.endswith("/users/@me/guilds") and auth == "Bot test_bot_token":
                     # Bot is NOT in GUILD_ELYSIUM (only in some unrelated guild)
                     return FakeResp(200, [{"id": "777777777777777777", "name": "OtherBotGuild"}])
@@ -409,7 +418,7 @@ class TestOAuthAndGuildVerification(unittest.TestCase):
                 if url.endswith("/users/@me/guilds") and auth == "Bearer tok_admin":
                     return FakeResp(200, [])
                 if url.endswith("/users/@me/guilds") and auth == "Bot test_bot_token":
-                    return FakeResp(200, [{"id": GUILD_ELYSIUM, "name": "Elysium"}])
+                    return FakeResp(200, [{"id": GUILD_ELYSIUM, "name": TEST_SERVER_NAME}])
                 return FakeResp(404, {})
 
         with patch.dict(
@@ -485,14 +494,14 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         root = Path(self.tmpdir.name)
         (root / "out").mkdir(parents=True, exist_ok=True)
-        (root / "Backups" / "Elysium-sql-tests-clean").mkdir(parents=True, exist_ok=True)
-        (root / "Backups" / "Elysium-sql-tests").mkdir(parents=True, exist_ok=True)
+        (root / "Backups" / TEST_SEED_DIR_NAME).mkdir(parents=True, exist_ok=True)
+        (root / "Backups" / TEST_BACKUP_NAME).mkdir(parents=True, exist_ok=True)
         (root / "Backups" / "el_meu_server").mkdir(parents=True, exist_ok=True)
-        (root / "Backups" / "Elysium-sql-tests-clean" / "backup_config.json").write_text(
-            json.dumps({"name": "Elysium"}), encoding="utf-8"
+        (root / "Backups" / TEST_SEED_DIR_NAME / "backup_config.json").write_text(
+            json.dumps({"name": TEST_SERVER_NAME}), encoding="utf-8"
         )
-        (root / "Backups" / "Elysium-sql-tests" / "backup_config.json").write_text(
-            json.dumps({"name": "Elysium"}), encoding="utf-8"
+        (root / "Backups" / TEST_BACKUP_NAME / "backup_config.json").write_text(
+            json.dumps({"name": TEST_SERVER_NAME}), encoding="utf-8"
         )
         (root / "Backups" / "el_meu_server" / "backup_config.json").write_text(
             json.dumps({"name": "Other"}), encoding="utf-8"
@@ -500,10 +509,10 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
         self.index_entries = [
             {
                 "backup_id": BACKUP_ELYSIUM,
-                "backup_name": "Elysium-sql-tests",
+                "backup_name": TEST_BACKUP_NAME,
                 "server_id": GUILD_ELYSIUM,
-                "server_name": "Elysium",
-                "path": "Backups/Elysium-sql-tests",
+                "server_name": TEST_SERVER_NAME,
+                "path": f"Backups/{TEST_BACKUP_NAME}",
             },
             {
                 "backup_id": BACKUP_OTHER,
@@ -647,7 +656,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                     "username": "Alice",
                     "auth_method": "discord",
                     "authorized_guilds": [
-                        {"id": GUILD_ELYSIUM, "name": "Elysium", "permissions": 0x8}
+                        {"id": GUILD_ELYSIUM, "name": TEST_SERVER_NAME, "permissions": 0x8}
                     ],
                 }
             )
@@ -728,7 +737,7 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
             captured["env"] = child_env
             captured["staged_exists"] = bool(data_dir) and Path(data_dir).exists()
             captured["staged_clean_exists"] = bool(data_dir) and (
-                Path(data_dir) / "Backups" / "Elysium-sql-tests-clean" / "backup_config.json"
+                Path(data_dir) / "Backups" / TEST_SEED_DIR_NAME / "backup_config.json"
             ).exists()
             return mock_proc
 
@@ -880,13 +889,13 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
     def test_production_admin_test_endpoints_do_not_hijack_data_dir_or_import_unittest(self):
         with tempfile.TemporaryDirectory() as tmp_root_str:
             tmp_root = Path(tmp_root_str)
-            clean_dir = tmp_root / "Backups" / "Elysium-sql-tests-clean"
+            clean_dir = tmp_root / "Backups" / TEST_SEED_DIR_NAME
             (clean_dir / "Info").mkdir(parents=True, exist_ok=True)
             (clean_dir / "backup_config.json").write_text("{}", encoding="utf-8")
             (clean_dir / "Info" / "backup_info.json").write_text(
                 json.dumps({
                     "id": GUILD_ELYSIUM,
-                    "name": "Elysium",
+                    "name": TEST_SERVER_NAME,
                     "updated_at": "2026-01-01T00:00:00Z",
                     "categories": [],
                 }),
@@ -897,15 +906,15 @@ class TestRouteAuthAndBOLA(unittest.TestCase):
                 json.dumps([
                     {
                         "backup_id": BACKUP_ELYSIUM,
-                        "backup_name": "Elysium-sql-tests",
+                        "backup_name": TEST_BACKUP_NAME,
                         "server_id": GUILD_ELYSIUM,
-                        "server_name": "Elysium",
-                        "path": "Backups/Elysium-sql-tests",
+                        "server_name": TEST_SERVER_NAME,
+                        "path": f"Backups/{TEST_BACKUP_NAME}",
                     }
                 ]),
                 encoding="utf-8",
             )
-            stale_dir = tmp_root / "Backups" / "Elysium-sql-tests"
+            stale_dir = tmp_root / "Backups" / TEST_BACKUP_NAME
             stale_dir.mkdir(parents=True, exist_ok=True)
             (stale_dir / "stale.txt").write_text("old", encoding="utf-8")
 

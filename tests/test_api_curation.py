@@ -11,6 +11,28 @@ for p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from tests.fixture_constants import (
+    BASE_EVENTS_COUNT,
+    BASE_EVENT_SEGMENTS_COUNT,
+    CAT_RP_BAR_ID,
+    CH_DORM_CHAT_ID,
+    CH_PUB_COUNTER_ID,
+    CH_PUB_COUNTER_NAME,
+    PUB_COUNTER_FIRST_MSG_ID,
+    PUB_COUNTER_MANUAL_FLAGGED_MSG_ID,
+    PUB_COUNTER_MANUAL_ISSUE_CANDIDATE_MSG_ID,
+    PUB_COUNTER_OVERRIDE_MSG_ID,
+    PUB_TABLES_RESOLVED_SPLIT_CANDIDATE_MSG_ID,
+    SAMPLE_CHARACTER_ID,
+    SAMPLE_CHARACTER_NAME,
+    SAMPLE_WRITER_ALIAS,
+    SAMPLE_WRITER_DISCORD_ID,
+    SAMPLE_WRITER_DISPLAY_NAME,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+)
 from tests.test_env import skip_in_production_or_missing_fixture
 DATA_ROOT = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
 from tests.reset_test_backup import reset_test_backup
@@ -74,8 +96,8 @@ class TestWritersCuration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -85,7 +107,7 @@ class TestWritersCuration(unittest.TestCase):
         close_all_engines()
 
     def test_get_writers_detailed(self):
-        writers = get_writers_detailed("1791895360")
+        writers = get_writers_detailed(TEST_BACKUP_ID)
         self.assertIsInstance(writers, list)
         self.assertGreater(len(writers), 0)
 
@@ -94,9 +116,9 @@ class TestWritersCuration(unittest.TestCase):
             self.assertIn(key, sample)
 
     def test_writer_crud_roundtrip(self):
-        # Create writer on backup 'Elysium-sql-tests'
+        # Create writer on seeded test backup
         new_w = create_writer(
-            "1791895360",
+            TEST_BACKUP_ID,
             CreateWriterRequest(
                 display_name="TestSuite Author X",
                 aliases=["AuthorX", "ax_alias"],
@@ -109,7 +131,7 @@ class TestWritersCuration(unittest.TestCase):
         try:
             # Update writer
             upd_w = update_writer(
-                "1791895360",
+                TEST_BACKUP_ID,
                 wid,
                 UpdateWriterRequest(
                     display_name="TestSuite Author Y",
@@ -122,14 +144,14 @@ class TestWritersCuration(unittest.TestCase):
             self.assertEqual(upd_w["discord_user_id"], "999888777555")
 
             # Verify in detailed list
-            detailed = get_writers_detailed("1791895360")
+            detailed = get_writers_detailed(TEST_BACKUP_ID)
             matching = [w for w in detailed if w["id"] == wid]
             self.assertEqual(len(matching), 1)
             self.assertEqual(matching[0]["display_name"], "TestSuite Author Y")
 
             # Omitting discord_user_id leaves existing link intact
             upd_omit = update_writer(
-                "1791895360",
+                TEST_BACKUP_ID,
                 wid,
                 UpdateWriterRequest(display_name="TestSuite Author Z"),
             )
@@ -138,33 +160,33 @@ class TestWritersCuration(unittest.TestCase):
 
             # Explicitly sending null unlinks discord_user_id
             upd_unlink = update_writer(
-                "1791895360",
+                TEST_BACKUP_ID,
                 wid,
                 UpdateWriterRequest.model_validate({"discord_user_id": None}),
             )
             self.assertIsNone(upd_unlink["discord_user_id"])
-            detailed_unlinked = get_writers_detailed("1791895360")
+            detailed_unlinked = get_writers_detailed(TEST_BACKUP_ID)
             matching_unlinked = [w for w in detailed_unlinked if w["id"] == wid]
             self.assertEqual(len(matching_unlinked), 1)
             self.assertIsNone(matching_unlinked[0]["discord_user_id"])
         finally:
             # Delete writer
-            del_res = delete_writer("1791895360", wid)
+            del_res = delete_writer(TEST_BACKUP_ID, wid)
             self.assertEqual(del_res["status"], "success")
 
             # Verify writer is gone
-            detailed_after = get_writers_detailed("1791895360")
+            detailed_after = get_writers_detailed(TEST_BACKUP_ID)
             self.assertFalse(any(w["id"] == wid for w in detailed_after))
 
     def test_writer_link_suggestions(self):
-        backup_path = t.get_backup_path("1791895360")
-        # Temporarily ensure Tera is unlinked so suggestions can be tested deterministically
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        # Temporarily ensure sample writer is unlinked so suggestions can be tested deterministically
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             target_writer = (
                 session.query(WriterModel)
                 .filter(
-                    WriterModel.backup_id == "1791895360",
-                    WriterModel.display_name.in_(["Tera"]),
+                    WriterModel.backup_id == TEST_BACKUP_ID,
+                    WriterModel.display_name.in_([SAMPLE_WRITER_DISPLAY_NAME]),
                 )
                 .first()
             )
@@ -175,7 +197,7 @@ class TestWritersCuration(unittest.TestCase):
             session.commit()
 
         try:
-            suggestions = get_writer_link_suggestions("1791895360")
+            suggestions = get_writer_link_suggestions(TEST_BACKUP_ID)
             self.assertIsInstance(suggestions, list)
             self.assertGreater(len(suggestions), 0)
 
@@ -190,48 +212,48 @@ class TestWritersCuration(unittest.TestCase):
             ):
                 self.assertIn(key, sample)
 
-            # Verify known suggestion (e.g. Maca or Slothy)
+            # Verify known suggestion
             suggested_names = {s["display_name"] for s in suggestions}
-            self.assertTrue("Tera" in suggested_names)
+            self.assertTrue(SAMPLE_WRITER_DISPLAY_NAME in suggested_names)
         finally:
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
                 session.query(WriterModel).filter(
-                    WriterModel.backup_id == "1791895360",
+                    WriterModel.backup_id == TEST_BACKUP_ID,
                     WriterModel.display_name == target_name,
                 ).update({"discord_user_id": orig_discord_id})
                 session.commit()
 
     def test_seen_discord_users_accept_all_and_create_writers(self):
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
         synthetic_uids = [
             "888000111222333001",
             "888000111222333002",
             "888000111222333003",
             "888000111222333004",
         ]
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             initial_writer_links = {
                 w.pk: w.discord_user_id
-                for w in session.query(WriterModel).filter(WriterModel.backup_id == "1791895360").all()
+                for w in session.query(WriterModel).filter(WriterModel.backup_id == TEST_BACKUP_ID).all()
             }
-            target_tera = (
+            target_sample_writer = (
                 session.query(WriterModel)
                 .filter(
-                    WriterModel.backup_id == "1791895360",
-                    WriterModel.display_name == "Tera",
+                    WriterModel.backup_id == TEST_BACKUP_ID,
+                    WriterModel.display_name == SAMPLE_WRITER_DISPLAY_NAME,
                 )
                 .first()
             )
-            self.assertIsNotNone(target_tera)
-            target_tera.discord_user_id = None
+            self.assertIsNotNone(target_sample_writer)
+            target_sample_writer.discord_user_id = None
 
             sugg_writer = WriterModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 display_name="SynthSuggestedWriter",
                 discord_user_id=None,
             )
             already_linked_writer = WriterModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 display_name="SynthLinkedWriter",
                 discord_user_id=synthetic_uids[3],
             )
@@ -242,7 +264,7 @@ class TestWritersCuration(unittest.TestCase):
 
             session.add_all([
                 SeenDiscordUserModel(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     discord_user_id=synthetic_uids[0],
                     username="synthsugguser",
                     global_name="Synth Sugg Global",
@@ -251,7 +273,7 @@ class TestWritersCuration(unittest.TestCase):
                     message_count=5,
                 ),
                 SeenDiscordUserModel(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     discord_user_id=synthetic_uids[1],
                     username="brandnewuser",
                     global_name="Brand New Global",
@@ -260,7 +282,7 @@ class TestWritersCuration(unittest.TestCase):
                     message_count=3,
                 ),
                 SeenDiscordUserModel(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     discord_user_id=synthetic_uids[2],
                     username="nullnickuser",
                     global_name="Only Global Name",
@@ -269,7 +291,7 @@ class TestWritersCuration(unittest.TestCase):
                     message_count=1,
                 ),
                 SeenDiscordUserModel(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     discord_user_id=synthetic_uids[3],
                     username="alreadylinkeduser",
                     global_name="Linked Global",
@@ -282,7 +304,7 @@ class TestWritersCuration(unittest.TestCase):
 
         try:
             # 1. Seen Discord users endpoint reports linked and unlinked users
-            seen_list = get_seen_discord_users("1791895360")
+            seen_list = get_seen_discord_users(TEST_BACKUP_ID)
             by_uid = {u["discord_user_id"]: u for u in seen_list}
             self.assertIn(synthetic_uids[0], by_uid)
             self.assertIn(synthetic_uids[1], by_uid)
@@ -291,14 +313,14 @@ class TestWritersCuration(unittest.TestCase):
             self.assertIsNone(by_uid[synthetic_uids[1]]["linked_writer_id"])
             self.assertEqual(by_uid[synthetic_uids[3]]["linked_writer_name"], "SynthLinkedWriter")
 
-            # Verify suggestions include SynthSuggestedWriter -> synthetic_uids[0] and Tera
-            suggestions_before = get_writer_link_suggestions("1791895360")
+            # Verify suggestions include SynthSuggestedWriter -> synthetic_uids[0] and sample writer
+            suggestions_before = get_writer_link_suggestions(TEST_BACKUP_ID)
             sugg_writer_names = {s["display_name"] for s in suggestions_before}
-            self.assertIn("Tera", sugg_writer_names)
+            self.assertIn(SAMPLE_WRITER_DISPLAY_NAME, sugg_writer_names)
             self.assertIn("SynthSuggestedWriter", sugg_writer_names)
 
             # 2. Create writers from Discord users skips users with active suggestions & linked users
-            create_res = create_writers_from_discord_users("1791895360")
+            create_res = create_writers_from_discord_users(TEST_BACKUP_ID)
             self.assertEqual(create_res["status"], "success")
             created_by_uid = {w["discord_user_id"]: w for w in create_res["writers"]}
             self.assertNotIn(synthetic_uids[0], created_by_uid)  # has active suggestion
@@ -317,28 +339,28 @@ class TestWritersCuration(unittest.TestCase):
             self.assertEqual(sorted(w_null_nick["aliases"]), ["Only Global Name", "nullnickuser"])
 
             # 3. Accept all suggestions links remaining suggested writers in batch
-            accept_res = accept_all_writer_link_suggestions("1791895360")
+            accept_res = accept_all_writer_link_suggestions(TEST_BACKUP_ID)
             self.assertEqual(accept_res["status"], "success")
             self.assertGreaterEqual(accept_res["linked_count"], 2)
             linked_names = {item["display_name"] for item in accept_res["linked"]}
-            self.assertIn("Tera", linked_names)
+            self.assertIn(SAMPLE_WRITER_DISPLAY_NAME, linked_names)
             self.assertIn("SynthSuggestedWriter", linked_names)
 
-            suggestions_after = get_writer_link_suggestions("1791895360")
+            suggestions_after = get_writer_link_suggestions(TEST_BACKUP_ID)
             self.assertEqual(suggestions_after, [])
 
             # Repeating create_writers_from_discord_users creates nothing once all seen users are covered
-            create_again = create_writers_from_discord_users("1791895360")
+            create_again = create_writers_from_discord_users(TEST_BACKUP_ID)
             self.assertEqual(create_again["created_count"], 0)
         finally:
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                for w in session.query(WriterModel).filter(WriterModel.backup_id == "1791895360").all():
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                for w in session.query(WriterModel).filter(WriterModel.backup_id == TEST_BACKUP_ID).all():
                     if w.pk not in initial_writer_links:
                         session.delete(w)
                     else:
                         w.discord_user_id = initial_writer_links[w.pk]
                 session.query(SeenDiscordUserModel).filter(
-                    SeenDiscordUserModel.backup_id == "1791895360",
+                    SeenDiscordUserModel.backup_id == TEST_BACKUP_ID,
                     SeenDiscordUserModel.discord_user_id.in_(synthetic_uids),
                 ).delete(synchronize_session=False)
                 session.commit()
@@ -350,8 +372,8 @@ class TestCharacterWriterAssignment(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -361,12 +383,12 @@ class TestCharacterWriterAssignment(unittest.TestCase):
         close_all_engines()
 
     def test_assign_character_writer(self):
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
 
-        # Pick a character in backup 'Elysium-sql-tests' and temporarily unassign their writer
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        # Pick a character in the seeded test backup and temporarily unassign their writer
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             char = session.query(CharacterModel).filter(
-                CharacterModel.backup_id == "1791895360",
+                CharacterModel.backup_id == TEST_BACKUP_ID,
                 CharacterModel.writer_pk.isnot(None),
             ).first()
             self.assertIsNotNone(char)
@@ -377,29 +399,29 @@ class TestCharacterWriterAssignment(unittest.TestCase):
             session.commit()
 
         try:
-            chars_before = get_characters("1791895360")
+            chars_before = get_characters(TEST_BACKUP_ID)
             unassigned_match = [c for c in chars_before if c["id"] == target_cid]
             self.assertEqual(len(unassigned_match), 1)
             self.assertIsNone(unassigned_match[0].get("writer_id"))
 
             # Assign writer back
             assign_res = assign_character_writer(
-                "1791895360",
+                TEST_BACKUP_ID,
                 target_cid,
                 AssignCharacterWriterRequest(writer_id=orig_writer_pk),
             )
             self.assertEqual(assign_res["status"], "success")
             self.assertEqual(assign_res["char_id"], target_cid)
 
-            chars_after = get_characters("1791895360")
+            chars_after = get_characters(TEST_BACKUP_ID)
             assigned_match = [c for c in chars_after if c["id"] == target_cid]
             self.assertEqual(len(assigned_match), 1)
             self.assertEqual(assigned_match[0].get("writer_id"), orig_writer_pk)
         finally:
             # Restore writer just in case
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
                 session.query(CharacterModel).filter(
-                    CharacterModel.backup_id == "1791895360",
+                    CharacterModel.backup_id == TEST_BACKUP_ID,
                     CharacterModel.char_id == target_cid,
                 ).update({"writer_pk": orig_writer_pk})
                 session.commit()
@@ -411,8 +433,8 @@ class TestCharacterGroupsCuration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -422,26 +444,26 @@ class TestCharacterGroupsCuration(unittest.TestCase):
         close_all_engines()
 
     def test_group_create_and_delete(self):
-        chars = get_characters("1791895360")
+        chars = get_characters(TEST_BACKUP_ID)
         self.assertGreater(len(chars), 1)
         c1 = chars[0]["id"]
 
         # Create group
         new_g = create_group(
-            "1791895360",
+            TEST_BACKUP_ID,
             CreateGroupRequest(names=["Group To Delete Test"], member_ids=[c1]),
         )
         gid = new_g["id"]
 
         # Delete group
-        del_res = delete_group("1791895360", gid)
+        del_res = delete_group(TEST_BACKUP_ID, gid)
         self.assertEqual(del_res["status"], "success")
 
         # Verify character no longer associated with the deleted group
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             c_check = session.query(CharacterModel).filter(
-                CharacterModel.backup_id == "1791895360",
+                CharacterModel.backup_id == TEST_BACKUP_ID,
                 CharacterModel.char_id == c1,
             ).first()
             self.assertIsNone(c_check.group_pk)
@@ -453,22 +475,22 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
         from datetime import datetime, timezone
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            count = session.query(SceneIssueModel).filter_by(backup_id="1791895360").count()
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            count = session.query(SceneIssueModel).filter_by(backup_id=TEST_BACKUP_ID).count()
             if count == 0:
-                scenes = session.query(SceneModel).filter_by(backup_id="1791895360").order_by(SceneModel.pk).all()
+                scenes = session.query(SceneModel).filter_by(backup_id=TEST_BACKUP_ID).order_by(SceneModel.pk).all()
                 if len(scenes) >= 2:
                     now = datetime.now(timezone.utc)
                     session.add_all([
                         SceneIssueModel(
-                            backup_id="1791895360",
+                            backup_id=TEST_BACKUP_ID,
                             scene_pk=scenes[0].pk,
                             next_scene_pk=scenes[1].pk,
                             kind="auto_split",
@@ -481,7 +503,7 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
                             created_at=now,
                         ),
                         SceneIssueModel(
-                            backup_id="1791895360",
+                            backup_id=TEST_BACKUP_ID,
                             scene_pk=scenes[0].pk,
                             next_scene_pk=None,
                             kind="soft_boundary",
@@ -494,7 +516,7 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
                             created_at=now,
                         ),
                         SceneIssueModel(
-                            backup_id="1791895360",
+                            backup_id=TEST_BACKUP_ID,
                             scene_pk=scenes[1].pk,
                             next_scene_pk=None,
                             kind="soft_boundary",
@@ -514,7 +536,7 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
         close_all_engines()
 
     def test_get_scene_issues_pagination_and_structure(self):
-        issues_res = get_scene_issues("1791895360", status="all", per_page=2)
+        issues_res = get_scene_issues(TEST_BACKUP_ID, status="all", per_page=2)
         self.assertIsInstance(issues_res, dict)
         self.assertGreater(issues_res["total_items"], 2)
         self.assertEqual(len(issues_res["issues"]), 2)
@@ -556,23 +578,23 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
         self.assertIsInstance(first_issue["next_char_names"], list)
 
     def test_get_scene_issues_filtering_by_scene_type(self):
-        scene_res = get_scene_issues("1791895360", status="all", scene_type="scene")
+        scene_res = get_scene_issues(TEST_BACKUP_ID, status="all", scene_type="scene")
         self.assertIsInstance(scene_res, dict)
         for iss in scene_res["issues"]:
             self.assertEqual(iss["scene_kind"], "scene")
 
-        empty_res = get_scene_issues("1791895360", status="all", scene_type="nonexistent_type")
+        empty_res = get_scene_issues(TEST_BACKUP_ID, status="all", scene_type="nonexistent_type")
         self.assertEqual(empty_res["total_items"], 0)
         self.assertEqual(len(empty_res["issues"]), 0)
         self.assertEqual(empty_res["status_counts"]["all"], 0)
 
     def test_resolve_and_reopen_issue_roundtrip(self):
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             target_row = (
                 session.query(SceneIssueModel)
                 .filter(
-                    SceneIssueModel.backup_id == "1791895360",
+                    SceneIssueModel.backup_id == TEST_BACKUP_ID,
                     SceneIssueModel.resolved_at.is_(None),
                     SceneIssueModel.scene_pk.isnot(None),
                     SceneIssueModel.next_scene_pk.isnot(None),
@@ -584,7 +606,7 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
 
         # Resolve issue
         res_res = resolve_scene_issue(
-            "1791895360",
+            TEST_BACKUP_ID,
             iid,
             ResolveIssueRequest(resolution="merged", note="Verified intentional gap in automated test"),
         )
@@ -593,40 +615,40 @@ class TestSceneIssuesReviewQueue(unittest.TestCase):
         self.assertEqual(res_res["resolved_note"], "Verified intentional gap in automated test")
 
         # Reopen issue
-        reopen_res = reopen_scene_issue("1791895360", iid)
+        reopen_res = reopen_scene_issue(TEST_BACKUP_ID, iid)
         self.assertEqual(reopen_res["status"], "success")
         self.assertTrue(reopen_res["reopened"])
 
         # Verify reopened issue is unresolved
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             issue_check = session.query(SceneIssueModel).filter_by(pk=iid).first()
             self.assertIsNone(issue_check.resolved_at)
             self.assertIsNone(issue_check.resolved_note)
 
     def test_reason_filter_count_badges(self):
         """Test that filtering scene issues by reason updates status_counts appropriately."""
-        all_res = get_scene_issues("1791895360", status="all", per_page=100)
+        all_res = get_scene_issues(TEST_BACKUP_ID, status="all", per_page=100)
         total_all = all_res["status_counts"]["all"]
 
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             existing_issue = session.query(SceneIssueModel).filter(
-                SceneIssueModel.backup_id == "1791895360"
+                SceneIssueModel.backup_id == TEST_BACKUP_ID
             ).first()
 
             if existing_issue:
                 reason = existing_issue.reason
                 expected_count = session.query(SceneIssueModel).filter(
-                    SceneIssueModel.backup_id == "1791895360",
+                    SceneIssueModel.backup_id == TEST_BACKUP_ID,
                     SceneIssueModel.reason == reason,
                 ).count()
 
-                reason_res = get_scene_issues("1791895360", reason=reason, status="all")
+                reason_res = get_scene_issues(TEST_BACKUP_ID, reason=reason, status="all")
                 self.assertEqual(reason_res["status_counts"]["all"], expected_count)
                 self.assertLessEqual(reason_res["status_counts"]["all"], total_all)
 
-        non_existent_res = get_scene_issues("1791895360", reason="non_existent_reason_xyz")
+        non_existent_res = get_scene_issues(TEST_BACKUP_ID, reason="non_existent_reason_xyz")
         self.assertEqual(non_existent_res["status_counts"]["all"], 0)
         self.assertEqual(non_existent_res["status_counts"]["unresolved"], 0)
         self.assertEqual(non_existent_res["status_counts"]["resolved"], 0)
@@ -638,8 +660,8 @@ class TestFlaggedMessagesAndOverrides(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -649,7 +671,7 @@ class TestFlaggedMessagesAndOverrides(unittest.TestCase):
         close_all_engines()
 
     def test_get_flagged_messages_pagination(self):
-        flagged_res = get_flagged_messages("1791895360", per_page=10)
+        flagged_res = get_flagged_messages(TEST_BACKUP_ID, per_page=10)
         self.assertIsInstance(flagged_res, dict)
         self.assertGreater(flagged_res["total_items"], 0)
         self.assertEqual(len(flagged_res["messages"]), flagged_res["total_items"])
@@ -669,15 +691,61 @@ class TestFlaggedMessagesAndOverrides(unittest.TestCase):
         self.assertEqual(first_msg["scene_type"], "scene")
 
     def test_get_flagged_messages_filtering_by_scene_type(self):
-        scene_res = get_flagged_messages("1791895360", scene_type="scene")
+        scene_res = get_flagged_messages(TEST_BACKUP_ID, scene_type="scene")
         self.assertIsInstance(scene_res, dict)
         self.assertGreater(scene_res["total_items"], 0)
         for msg in scene_res["messages"]:
             self.assertEqual(msg["scene_type"], "scene")
 
-        empty_res = get_flagged_messages("1791895360", scene_type="session")
+        empty_res = get_flagged_messages(TEST_BACKUP_ID, scene_type="session")
         self.assertEqual(empty_res["total_items"], 0)
         self.assertEqual(len(empty_res["messages"]), 0)
+
+    def test_seed_curation_precurated_state(self):
+        """Verifies pre-curated overrides, manual flagged, manual scene issue, and resolved split from seed_curation.json."""
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            overrides = (
+                session.query(FlaggedMessageModel)
+                .filter_by(backup_id=TEST_BACKUP_ID, resolution=FlaggedResolution.OVERRIDE.value)
+                .all()
+            )
+            self.assertEqual(len(overrides), 2)
+            self.assertIn(PUB_COUNTER_OVERRIDE_MSG_ID, {o.message_id for o in overrides})
+
+            manual_flagged = (
+                session.query(FlaggedMessageModel)
+                .filter_by(backup_id=TEST_BACKUP_ID, message_id=PUB_COUNTER_MANUAL_FLAGGED_MSG_ID)
+                .first()
+            )
+            self.assertIsNotNone(manual_flagged)
+            self.assertEqual(manual_flagged.kind, FlaggedKind.MANUAL.value)
+            self.assertIsNone(manual_flagged.resolution)
+
+            manual_issue = (
+                session.query(SceneIssueModel)
+                .filter_by(
+                    backup_id=TEST_BACKUP_ID,
+                    candidate_message_id=PUB_COUNTER_MANUAL_ISSUE_CANDIDATE_MSG_ID,
+                )
+                .first()
+            )
+            self.assertIsNotNone(manual_issue)
+            self.assertEqual(manual_issue.kind, "soft_boundary")
+            self.assertEqual(manual_issue.reason, "manual")
+            self.assertIsNone(manual_issue.resolved_at)
+
+            resolved_split = (
+                session.query(SceneIssueModel)
+                .filter_by(
+                    backup_id=TEST_BACKUP_ID,
+                    candidate_message_id=PUB_TABLES_RESOLVED_SPLIT_CANDIDATE_MSG_ID,
+                )
+                .first()
+            )
+            self.assertIsNotNone(resolved_split)
+            self.assertEqual(resolved_split.resolution, "split")
+            self.assertIsNotNone(resolved_split.resolved_at)
 
 
 @skip_in_production_or_missing_fixture()
@@ -686,8 +754,8 @@ class TestByMeFiltering(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -697,43 +765,42 @@ class TestByMeFiltering(unittest.TestCase):
         close_all_engines()
 
     def test_get_my_writer(self):
-        # Prim has discord_user_id = '200668852713947137' in Elysium-sql-tests
         # pyrefly: ignore [missing-import]
         from db.curation_service import get_my_writer as cs_get_my_writer
-        writer_prim = cs_get_my_writer("1791895360", t.get_backup_path("1791895360"), "200668852713947137")
-        self.assertIsNotNone(writer_prim)
-        self.assertEqual(writer_prim["display_name"], "Prim")
-        self.assertIn("cureprimulas", writer_prim["aliases"])
+        writer_sample = cs_get_my_writer(TEST_BACKUP_ID, t.get_backup_path(TEST_BACKUP_ID), SAMPLE_WRITER_DISCORD_ID)
+        self.assertIsNotNone(writer_sample)
+        self.assertEqual(writer_sample["display_name"], SAMPLE_WRITER_DISPLAY_NAME)
+        self.assertIn(SAMPLE_WRITER_ALIAS, writer_sample["aliases"])
 
     def test_get_scenes_by_me(self):
-        # Prim's scenes
-        scenes_all = get_scenes("1791895360", per_page=10)
+        # Sample writer's scenes
+        scenes_all = get_scenes(TEST_BACKUP_ID, per_page=10)
         self.assertGreater(scenes_all["total_items"], 0)
 
-        # Mock request with Prim's cookie
+        # Mock request with sample writer's cookie
         import jwt
         # pyrefly: ignore [missing-import]
         from server import get_auth_config
         jwt_secret = get_auth_config()["jwt_secret"]
         token = jwt.encode(
-            {"sub": "200668852713947137", "username": "Prim", "iss": "socrates", "typ": "session"},
+            {"sub": SAMPLE_WRITER_DISCORD_ID, "username": SAMPLE_WRITER_DISPLAY_NAME, "iss": "socrates", "typ": "session"},
             jwt_secret,
             algorithm="HS256",
         )
         mock_req = MagicMock()
         mock_req.cookies = {"__session": token}
 
-        scenes_by_prim = get_scenes("1791895360", by_me=True, request=mock_req)
-        self.assertGreater(scenes_by_prim["total_items"], 0)
-        self.assertLess(scenes_by_prim["total_items"], scenes_all["total_items"])
+        scenes_by_me = get_scenes(TEST_BACKUP_ID, by_me=True, request=mock_req)
+        self.assertGreater(scenes_by_me["total_items"], 0)
+        self.assertLess(scenes_by_me["total_items"], scenes_all["total_items"])
 
         # Also test get_characters by_me
-        chars_by_prim = get_characters("1791895360", by_me=True, request=mock_req)
-        self.assertIsInstance(chars_by_prim, list)
-        self.assertGreater(len(chars_by_prim), 0)
+        chars_by_me = get_characters(TEST_BACKUP_ID, by_me=True, request=mock_req)
+        self.assertIsInstance(chars_by_me, list)
+        self.assertGreater(len(chars_by_me), 0)
 
     def test_get_curation_summary(self):
-        summary = get_curation_summary("1791895360")
+        summary = get_curation_summary(TEST_BACKUP_ID)
         self.assertIn("unresolved_issues", summary)
         self.assertIn("unassigned_characters", summary)
         self.assertIn("flagged_messages", summary)
@@ -757,8 +824,8 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if not (DATA_ROOT / "Backups" / "Elysium-sql-tests" / "backup.sqlite").exists():
-            seed_test_backup("1791895360")
+        if not (DATA_ROOT / "Backups" / TEST_BACKUP_NAME / "backup.sqlite").exists():
+            seed_test_backup(TEST_BACKUP_ID)
             SceneManager.clear_cache()
             close_all_engines()
 
@@ -787,30 +854,30 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
 
     def test_suggest_character_for_non_tupper_priorities(self):
         from db.curation_service import suggest_character_for_non_tupper
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             # 1. Priority 1 (name_prefix)
             sug_prefix = suggest_character_for_non_tupper(
                 session=session,
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 discord_user_id="111222333444",
-                content="Ophelia: How nice to see you!",
+                content=f"{SAMPLE_CHARACTER_NAME}: How nice to see you!",
             )
             self.assertIsNotNone(sug_prefix)
             self.assertEqual(sug_prefix["reason"], "name_prefix")
-            self.assertIn("Ophelia", sug_prefix["name"])
+            self.assertIn(SAMPLE_CHARACTER_NAME, sug_prefix["name"])
 
             # 2. Priority 2 (active_in_scene) & Priority 3 (only_character)
             writer = session.query(WriterModel).filter(
-                WriterModel.backup_id == "1791895360",
+                WriterModel.backup_id == TEST_BACKUP_ID,
                 WriterModel.discord_user_id.isnot(None)
             ).first()
             if writer and writer.characters:
                 char_ids = [c.char_id for c in writer.characters]
                 sug_active = suggest_character_for_non_tupper(
                     session=session,
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     discord_user_id=writer.discord_user_id,
                     content="Hello everyone",
                     scene_tupper_char_ids=[char_ids[0]],
@@ -820,7 +887,7 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
                 self.assertEqual(sug_active["char_id"], char_ids[0])
 
     def test_flagged_messages_suggested_character_enrichment(self):
-        res = get_flagged_messages("1791895360", per_page=10)
+        res = get_flagged_messages(TEST_BACKUP_ID, per_page=10)
         self.assertIsInstance(res, dict)
         self.assertIn("messages", res)
         for msg in res["messages"]:
@@ -830,12 +897,12 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
     def test_resolved_map_preserves_multiple_issues_across_reindexing(self):
         from datetime import datetime, timezone
         from db.scene_service import save_indexed_scenes
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
 
         # Create simulated scene with 2 soft_boundarie issues and 1 auto_split issue
         raw_scenes = [
             {
-                "channelId": "1019771317303644261",
+                "channelId": CH_PUB_COUNTER_ID,
                 "status": "no_end_tag",
                 "start": {"id": "999001", "index": 0, "timestamp": "2026-01-01T12:00:00Z"},
                 "end": {"id": "999050", "index": 50, "timestamp": "2026-01-01T13:00:00Z"},
@@ -870,13 +937,13 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         ]
 
         try:
-            save_indexed_scenes("1791895360", backup_path, raw_scenes)
+            save_indexed_scenes(TEST_BACKUP_ID, backup_path, raw_scenes)
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                issues = session.query(SceneIssueModel).filter(SceneIssueModel.backup_id == "1791895360").all()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                issues = session.query(SceneIssueModel).filter(SceneIssueModel.backup_id == TEST_BACKUP_ID).all()
                 cand_a_iss = next(i for i in issues if i.candidate_message_id == "cand_A")
                 cand_b_iss = next(i for i in issues if i.candidate_message_id == "cand_B")
-                split_iss = next(i for i in issues if i.kind == "auto_split")
+                split_iss = next(i for i in issues if i.candidate_message_id == "cand_split")
 
                 # Resolve cand_A, leave cand_B and auto_split unresolved
                 cand_a_iss.resolved_at = datetime.now(timezone.utc)
@@ -885,13 +952,13 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
                 session.commit()
 
             # Re-index the same raw scenes
-            save_indexed_scenes("1791895360", backup_path, raw_scenes)
+            save_indexed_scenes(TEST_BACKUP_ID, backup_path, raw_scenes)
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                issues_after = session.query(SceneIssueModel).filter(SceneIssueModel.backup_id == "1791895360").all()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                issues_after = session.query(SceneIssueModel).filter(SceneIssueModel.backup_id == TEST_BACKUP_ID).all()
                 cand_a_after = next(i for i in issues_after if i.candidate_message_id == "cand_A")
                 cand_b_after = next(i for i in issues_after if i.candidate_message_id == "cand_B")
-                split_after = next(i for i in issues_after if i.kind == "auto_split")
+                split_after = next(i for i in issues_after if i.candidate_message_id == "cand_split")
 
                 # Cand A must be resolved, Cand B must remain unresolved!
                 self.assertIsNotNone(cand_a_after.resolved_at)
@@ -904,18 +971,18 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
             # Restore test DB to clean migration state
             SceneManager.clear_cache()
             close_all_engines()
-            seed_test_backup("1791895360")
+            seed_test_backup(TEST_BACKUP_ID)
 
     def test_resolve_flagged_message_author_formatting(self):
         from datetime import datetime, timezone
         import server as server_mod
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
         test_msg_id = "777888999111"
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_msg_id).delete()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_msg_id).delete()
             session.add(FlaggedMessageModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 message_id=test_msg_id,
                 kind=FlaggedKind.FAILED_TUPPER.value,
                 content="Bob: *drinks coffee*",
@@ -924,28 +991,28 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
             ))
             session.commit()
 
-        # Resolve as override with integer character ID and updated name
+        # Resolve as override with integer character ID and canonical name
         res = server_mod.resolve_flagged_message(
-            "1791895360",
+            TEST_BACKUP_ID,
             test_msg_id,
             server_mod.ResolveFlaggedMessageRequest(
                 resolution="override",
                 override_content="*drinks coffee*",
-                override_author={"id": 25, "name": "Bob"},
+                override_author={"id": SAMPLE_CHARACTER_ID, "name": SAMPLE_CHARACTER_NAME},
             ),
         )
         self.assertEqual(res["status"], "success")
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             flagged = session.query(FlaggedMessageModel).filter_by(
-                backup_id="1791895360", message_id=test_msg_id
+                backup_id=TEST_BACKUP_ID, message_id=test_msg_id
             ).first()
             self.assertIsNotNone(flagged)
             self.assertEqual(flagged.resolution, FlaggedResolution.OVERRIDE.value)
             self.assertEqual(flagged.override_content, "*drinks coffee*")
-            self.assertEqual(flagged.override_author["id"], "25")
-            self.assertEqual(flagged.override_author["name"], "Bob")
-            self.assertEqual(flagged.override_author["nickname"], "Bob")
+            self.assertEqual(flagged.override_author["id"], str(SAMPLE_CHARACTER_ID))
+            self.assertEqual(flagged.override_author["name"], SAMPLE_CHARACTER_NAME)
+            self.assertEqual(flagged.override_author["nickname"], SAMPLE_CHARACTER_NAME)
             self.assertTrue(flagged.override_author["isBot"])
 
             # Clean up
@@ -986,13 +1053,13 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
     def test_resolve_flagged_message_lifecycle_and_reopen(self):
         """Tests resolving a flagged message as ignored and kept, then reopening it."""
         from datetime import datetime, timezone
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
         test_mid = "999000111222"
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_mid).delete()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_mid).delete()
             session.add(FlaggedMessageModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 message_id=test_mid,
                 kind=FlaggedKind.OOC_MESSAGE.value,
                 content="OOC: brb dinner",
@@ -1005,46 +1072,46 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
 
         # 1. Resolve as ignored
         res_ignored = curation_service.resolve_flagged_message(
-            "1791895360", backup_path, message_id=test_mid, resolution="ignored", note="OOC banter"
+            TEST_BACKUP_ID, backup_path, message_id=test_mid, resolution="ignored", note="OOC banter"
         )
         self.assertEqual(res_ignored["status"], "success")
         self.assertEqual(res_ignored["resolution"], "ignored")
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            flagged = session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_mid).first()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            flagged = session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_mid).first()
             self.assertEqual(flagged.resolution, "ignored")
             self.assertIsNotNone(flagged.resolved_at)
 
         # 2. Reopen
-        res_reopen = curation_service.reopen_flagged_message("1791895360", backup_path, message_id=test_mid)
+        res_reopen = curation_service.reopen_flagged_message(TEST_BACKUP_ID, backup_path, message_id=test_mid)
         self.assertEqual(res_reopen["status"], "success")
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            flagged = session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_mid).first()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            flagged = session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_mid).first()
             self.assertIsNone(flagged.resolution)
             self.assertIsNone(flagged.resolved_at)
 
         # 3. Resolve as kept
         res_kept = curation_service.resolve_flagged_message(
-            "1791895360", backup_path, message_id=test_mid, resolution="kept", note="Benign non-tupper"
+            TEST_BACKUP_ID, backup_path, message_id=test_mid, resolution="kept", note="Benign non-tupper"
         )
         self.assertEqual(res_kept["resolution"], "kept")
 
         # Cleanup
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_mid).delete()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_mid).delete()
             session.commit()
 
     def test_manual_flagged_message_and_reindexing_persistence(self):
         """Tests that manually added flagged messages persist across save_flagged_messages even when unresolved."""
         from datetime import datetime, timezone
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
         test_manual_mid = "999111222333"
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_manual_mid).delete()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_manual_mid).delete()
             session.add(FlaggedMessageModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 message_id=test_manual_mid,
                 kind=FlaggedKind.MANUAL.value,
                 content="Manual entry from user link",
@@ -1057,13 +1124,13 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
 
         # Run save_flagged_messages with empty items (simulating a re-index scan)
         curation_service.save_flagged_messages(
-            backup_id="1791895360",
+            backup_id=TEST_BACKUP_ID,
             base_path=backup_path,
             flagged_items=[],
         )
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            flagged = session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_manual_mid).first()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            flagged = session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_manual_mid).first()
             self.assertIsNotNone(flagged, "Unresolved manual flagged message must survive re-indexing!")
             self.assertEqual(flagged.kind, FlaggedKind.MANUAL.value)
 
@@ -1079,27 +1146,27 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         from datetime import datetime, timezone
         from db.models import BackupModel
 
-        backup_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            b = session.query(BackupModel).filter_by(backup_id="1791895360").first()
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            b = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).first()
             server_id = str(b.server_id)
 
         # 1. Invalid link format
         with self.assertRaises(HTTPException) as ctx:
-            create_manual_scene_split("1791895360", ManualSplitRequest(discord_link="https://not-discord.com/bad"))
+            create_manual_scene_split(TEST_BACKUP_ID, ManualSplitRequest(discord_link="https://not-discord.com/bad"))
         self.assertEqual(ctx.exception.status_code, 400)
 
         # 2. Mismatched server ID
         with self.assertRaises(HTTPException) as ctx:
-            create_manual_scene_split("1791895360", ManualSplitRequest(discord_link="https://discord.com/channels/999999999999/1013915163423932496/1018678482202542151"))
+            create_manual_scene_split(TEST_BACKUP_ID, ManualSplitRequest(discord_link=f"https://discord.com/channels/999999999999/{CH_PUB_COUNTER_ID}/{PUB_COUNTER_FIRST_MSG_ID}"))
         self.assertEqual(ctx.exception.status_code, 400)
 
         # 3. Message marked as ignored rejects split
-        test_mid = "1018678482202542151"
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_mid).delete()
+        test_mid = PUB_COUNTER_FIRST_MSG_ID
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_mid).delete()
             session.add(FlaggedMessageModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 message_id=test_mid,
                 kind=FlaggedKind.OOC_MESSAGE.value,
                 content="Ignored message",
@@ -1113,14 +1180,14 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         try:
             with self.assertRaises(HTTPException) as ctx:
                 create_manual_scene_split(
-                    "1791895360",
-                    ManualSplitRequest(discord_link=f"https://discord.com/channels/{server_id}/1013915163423932496/{test_mid}")
+                    TEST_BACKUP_ID,
+                    ManualSplitRequest(discord_link=f"https://discord.com/channels/{server_id}/{CH_PUB_COUNTER_ID}/{test_mid}")
                 )
             self.assertEqual(ctx.exception.status_code, 400)
             self.assertIn("Ignored (OOC)", str(ctx.exception.detail))
         finally:
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=test_mid).delete()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=test_mid).delete()
                 session.commit()
 
     def test_ignored_boundary_shrinking_and_reopening_lifecycle(self):
@@ -1128,14 +1195,14 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         from datetime import datetime, timezone
         from db import curation_service
         from db.models import ChannelModel, IssueKind
-        backup_path = t.get_backup_path("1791895360")
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
 
-        # Find barside scenes
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+        # Find pub-counter scenes
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
             scene2 = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == "1791895360", ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == TEST_BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .order_by(SceneModel.start_index)
                 .offset(1)
                 .first()
@@ -1150,9 +1217,9 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
             sc2_pk = scene2.pk
 
             # Add flagged message for orig_s2_mid
-            session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=orig_s2_mid).delete()
+            session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=orig_s2_mid).delete()
             session.add(FlaggedMessageModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 message_id=orig_s2_mid,
                 channel_pk=chan_pk,
                 kind=FlaggedKind.OOC_BOUNDARY.value,
@@ -1163,7 +1230,7 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
 
             # Also create an issue anchoring on scene2 start
             iss = SceneIssueModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 scene_pk=sc2_pk,
                 kind=IssueKind.AUTO_SPLIT.value,
                 reason="separate_roster",
@@ -1179,11 +1246,11 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         try:
             # 1. Resolve as ignored
             curation_service.resolve_flagged_message(
-                "1791895360", backup_path, message_id=orig_s2_mid, resolution="ignored"
+                TEST_BACKUP_ID, backup_path, message_id=orig_s2_mid, resolution="ignored"
             )
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                sc2_after = session.query(SceneModel).filter_by(backup_id="1791895360", pk=sc2_pk).first()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                sc2_after = session.query(SceneModel).filter_by(backup_id=TEST_BACKUP_ID, pk=sc2_pk).first()
                 iss_after = session.query(SceneIssueModel).filter_by(pk=iss_pk).first()
 
                 # Boundary shrunk forward via Snowflake ordering
@@ -1194,10 +1261,10 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
                 self.assertEqual(iss_after.candidate_message_id, sc2_after.start_message_id)
 
             # 2. Reopen flagged message
-            curation_service.reopen_flagged_message("1791895360", backup_path, message_id=orig_s2_mid)
+            curation_service.reopen_flagged_message(TEST_BACKUP_ID, backup_path, message_id=orig_s2_mid)
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                sc2_restored = session.query(SceneModel).filter_by(backup_id="1791895360", pk=sc2_pk).first()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                sc2_restored = session.query(SceneModel).filter_by(backup_id=TEST_BACKUP_ID, pk=sc2_pk).first()
                 iss_restored = session.query(SceneIssueModel).filter_by(pk=iss_pk).first()
 
                 # Boundary and issue anchor restored!
@@ -1206,8 +1273,8 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
                 self.assertEqual(iss_restored.candidate_message_id, orig_s2_mid)
 
         finally:
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-                session.query(FlaggedMessageModel).filter_by(backup_id="1791895360", message_id=orig_s2_mid).delete()
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+                session.query(FlaggedMessageModel).filter_by(backup_id=TEST_BACKUP_ID, message_id=orig_s2_mid).delete()
                 session.query(SceneIssueModel).filter_by(pk=iss_pk).delete()
                 session.commit()
 
@@ -1219,25 +1286,25 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         from models.backup_context import BackupContext
         from db.models import BackupModel, ChannelModel, SceneModel, SceneParticipantModel, SceneIssueModel, SceneKind
 
-        backup_path = t.get_backup_path("1791895360")
-        ctx = BackupContext.create(backup_id="1791895360", backup_path=backup_path)
+        backup_path = t.get_backup_path(TEST_BACKUP_ID)
+        ctx = BackupContext.create(backup_id=TEST_BACKUP_ID, backup_path=backup_path)
         with BackupContext.activate(context=ctx):
             assign_ids()
             index_scenes()
-        SceneManager.clear_cache("1791895360")
+        SceneManager.clear_cache(TEST_BACKUP_ID)
         close_all_engines()
 
-        with db_session(backup_id="1791895360", backup_path=backup_path) as session:
-            b = session.query(BackupModel).filter_by(backup_id="1791895360").first()
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
+            b = session.query(BackupModel).filter_by(backup_id=TEST_BACKUP_ID).first()
             server_id = str(b.server_id)
-            chatroom_chan = session.query(ChannelModel).filter(ChannelModel.discord_id == "858215486272962581").first()
+            chatroom_chan = session.query(ChannelModel).filter(ChannelModel.discord_id == CH_DORM_CHAT_ID).first()
             self.assertIsNotNone(chatroom_chan)
 
             # Find a session with more than 10 messages
             session_to_split = (
                 session.query(SceneModel)
                 .filter(
-                    SceneModel.backup_id == "1791895360",
+                    SceneModel.backup_id == TEST_BACKUP_ID,
                     SceneModel.channel_pk == chatroom_chan.pk,
                     SceneModel.kind == SceneKind.SESSION.value,
                     SceneModel.message_count > 10,
@@ -1253,11 +1320,11 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
         # Pick a middle message from skeletons.sqlite via Snowflake bounds
         from db.session import skeleton_db_session
         from db.skeleton_models import MessageSkeletonModel
-        with skeleton_db_session(backup_id="1791895360", backup_path=backup_path) as skel_sess:
+        with skeleton_db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as skel_sess:
             range_skels = (
                 skel_sess.query(MessageSkeletonModel)
                 .filter(
-                    MessageSkeletonModel.channel_discord_id == int("858215486272962581"),
+                    MessageSkeletonModel.channel_discord_id == int(CH_DORM_CHAT_ID),
                     MessageSkeletonModel.message_id >= int(orig_start_mid),
                     MessageSkeletonModel.message_id <= int(orig_end_mid),
                 )
@@ -1266,16 +1333,16 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
             )
             split_mid = str(range_skels[len(range_skels) // 2].message_id)
 
-        link = f"https://discord.com/channels/{server_id}/858215486272962581/{split_mid}"
+        link = f"https://discord.com/channels/{server_id}/{CH_DORM_CHAT_ID}/{split_mid}"
 
         try:
             # 1. Create manual split
-            res_split = create_manual_scene_split("1791895360", ManualSplitRequest(discord_link=link, note="Manual chat session split"))
+            res_split = create_manual_scene_split(TEST_BACKUP_ID, ManualSplitRequest(discord_link=link, note="Manual chat session split"))
             self.assertEqual(res_split["action"], "split")
             self.assertEqual(res_split["status"], "success")
             issue_id = res_split["issue_id"]
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
                 s1 = session.query(SceneModel).filter_by(pk=res_split["scene_pk"]).first()
                 s2 = session.query(SceneModel).filter_by(pk=res_split["next_scene_pk"]).first()
 
@@ -1302,10 +1369,10 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
                     self.assertIsNotNone(p.last_at)
 
             # 2. Reopen the issue (undo split)
-            res_reopen = reopen_scene_issue("1791895360", issue_id)
+            res_reopen = reopen_scene_issue(TEST_BACKUP_ID, issue_id)
             self.assertEqual(res_reopen["status"], "success")
 
-            with db_session(backup_id="1791895360", backup_path=backup_path) as session:
+            with db_session(backup_id=TEST_BACKUP_ID, backup_path=backup_path) as session:
                 restored = session.query(SceneModel).filter_by(pk=target_scene_pk).first()
                 self.assertIsNotNone(restored)
                 self.assertEqual(restored.kind, SceneKind.SESSION.value)
@@ -1315,10 +1382,10 @@ class TestNewSceneIndexingAndSuggestions(unittest.TestCase):
 
         finally:
             # Clean up test DB
-            SceneManager.clear_cache("1791895360")
+            SceneManager.clear_cache(TEST_BACKUP_ID)
             close_all_engines()
             reset_test_backup()
-            seed_test_backup("1791895360")
+            seed_test_backup(TEST_BACKUP_ID)
 
 
 @skip_in_production_or_missing_fixture()
@@ -1330,7 +1397,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         SceneManager.clear_cache()
         close_all_engines()
         reset_test_backup()
-        seed_test_backup("1791895360")
+        seed_test_backup(TEST_BACKUP_ID)
 
     def test_event_engine_segmentation_and_movements(self):
         from index_events import detect_event_channel_segments, _smooth_character_runs
@@ -1407,7 +1474,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         self.assertEqual(smoothed_tail[1]["channel_name"], "event-2")
 
         # 2. Verify moderator END vs tupper [END], 1-msg setup banner merge, and delayed cleanup END
-        ctx = BackupContext.create(backup_id="1791895360")
+        ctx = BackupContext.create(backup_id=TEST_BACKUP_ID)
         with BackupContext.activate(context=ctx):
             synthetic_data = {
                 "channel": {
@@ -1468,22 +1535,22 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         )
 
         reset_test_backup()
-        seed_test_backup("1791895360")
+        seed_test_backup(TEST_BACKUP_ID)
         SceneManager.clear_cache()
         close_all_engines()
 
-        ctx = BackupContext.create(backup_id="1791895360")
+        ctx = BackupContext.create(backup_id=TEST_BACKUP_ID)
         with BackupContext.activate(context=ctx):
             assign_ids()
             index_scenes()
-        SceneManager.clear_cache("1791895360")
+        SceneManager.clear_cache(TEST_BACKUP_ID)
         close_all_engines()
 
-        # 1. Verify initial 4 events
-        res0 = get_events("1791895360", sort="asc")
-        self.assertEqual(res0["total_items"], 4)
+        # 1. Verify initial event count and channels
+        res0 = get_events(TEST_BACKUP_ID, sort="asc")
+        self.assertEqual(res0["total_items"], BASE_EVENTS_COUNT)
         ev1 = res0["events"][0]
-        self.assertEqual(len(ev1["channels"]), 2)
+        self.assertEqual(len(ev1["channels"]), BASE_EVENT_SEGMENTS_COUNT)
         ev1_pk = ev1["pk"]
         ch1_id = ev1["channels"][0]["channel_id"]
         ch2_id = ev1["channels"][1]["channel_id"]
@@ -1491,7 +1558,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         # 2. Update event name and channel custom names (including scene_pk key used by frontend)
         ch1_scene_pk = ev1["channels"][0]["scene_pk"]
         upd_res = update_event(
-            "1791895360",
+            TEST_BACKUP_ID,
             ev1_pk,
             UpdateEventMetadataRequest(
                 name="Grand Opening Gala",
@@ -1516,29 +1583,29 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         # 3. Split ch2 into its own event using scene_pks (matching frontend payload)
         ch2_scene_pk = ch_by_id[ch2_id]["scene_pk"]
         split_res = split_event(
-            "1791895360",
+            TEST_BACKUP_ID,
             ev1_pk,
             SplitEventRequest(scene_pks=[ch2_scene_pk], new_event_name="Medical Tent Aftermath"),
         )
         self.assertEqual(split_res["status"], "success")
         rem_ev = split_res["remaining_event"]
         new_ev = split_res["new_event"]
-        self.assertEqual(len(rem_ev["channels"]), 1)
+        self.assertEqual(len(rem_ev["channels"]), BASE_EVENT_SEGMENTS_COUNT - 1)
         self.assertEqual(len(new_ev["channels"]), 1)
         self.assertTrue(rem_ev["is_curated"])
         self.assertTrue(new_ev["is_curated"])
         self.assertEqual(new_ev["name"], "Medical Tent Aftermath")
 
-        res_after_split = get_events("1791895360", sort="asc")
-        self.assertEqual(res_after_split["total_items"], 5)
+        res_after_split = get_events(TEST_BACKUP_ID, sort="asc")
+        self.assertEqual(res_after_split["total_items"], BASE_EVENTS_COUNT + 1)
 
         # 4. Re-run index_scenes() and verify curated split & names survive re-indexing!
         with BackupContext.activate(context=ctx):
             index_scenes()
-        SceneManager.clear_cache("1791895360")
+        SceneManager.clear_cache(TEST_BACKUP_ID)
 
-        res_reindexed = get_events("1791895360", sort="asc")
-        self.assertEqual(res_reindexed["total_items"], 5)
+        res_reindexed = get_events(TEST_BACKUP_ID, sort="asc")
+        self.assertEqual(res_reindexed["total_items"], BASE_EVENTS_COUNT + 1)
         names_reindexed = {ev["name"] for ev in res_reindexed["events"] if ev.get("name")}
         self.assertIn("Grand Opening Gala", names_reindexed)
         self.assertIn("Medical Tent Aftermath", names_reindexed)
@@ -1551,25 +1618,25 @@ class TestEventsEngineAndCuration(unittest.TestCase):
 
         # 5. Merge the two events back together (using target_event_pk / source_event_pk matching frontend payload)
         merge_res = merge_events(
-            "1791895360",
+            TEST_BACKUP_ID,
             MergeEventsRequest(target_event_pk=gala_ev["pk"], source_event_pk=tent_ev["pk"], name="Reunited Gala"),
         )
         self.assertEqual(merge_res["status"], "success")
         merged_ev = merge_res["event"]
         self.assertEqual(merged_ev["name"], "Reunited Gala")
         self.assertTrue(merged_ev["is_curated"])
-        self.assertEqual(len(merged_ev["channels"]), 2)
+        self.assertEqual(len(merged_ev["channels"]), BASE_EVENT_SEGMENTS_COUNT)
 
-        res_after_merge = get_events("1791895360", sort="asc")
-        self.assertEqual(res_after_merge["total_items"], 4)
+        res_after_merge = get_events(TEST_BACKUP_ID, sort="asc")
+        self.assertEqual(res_after_merge["total_items"], BASE_EVENTS_COUNT)
 
         # 6. Re-run index_scenes() and verify merged event survives re-indexing!
         with BackupContext.activate(context=ctx):
             index_scenes()
-        SceneManager.clear_cache("1791895360")
+        SceneManager.clear_cache(TEST_BACKUP_ID)
 
-        res_final = get_events("1791895360", sort="asc")
-        self.assertEqual(res_final["total_items"], 4)
+        res_final = get_events(TEST_BACKUP_ID, sort="asc")
+        self.assertEqual(res_final["total_items"], BASE_EVENTS_COUNT)
         self.assertEqual(res_final["events"][0]["name"], "Reunited Gala")
         self.assertTrue(res_final["events"][0]["is_curated"])
     def test_event_issue_flagging_auto_split_and_soft_boundary(self):
@@ -1660,24 +1727,24 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         from models.backup_context import BackupContext
 
         reset_test_backup()
-        seed_test_backup("1791895360")
+        seed_test_backup(TEST_BACKUP_ID)
         SceneManager.clear_cache()
         close_all_engines()
 
-        ctx = BackupContext.create(backup_id="1791895360")
+        ctx = BackupContext.create(backup_id=TEST_BACKUP_ID)
         with BackupContext.activate(context=ctx):
             assign_ids()
             index_scenes()
         SceneManager.clear_cache()
         close_all_engines()
 
-        base_path = (DATA_ROOT / "Backups" / "Elysium-sql-tests").as_posix()
+        base_path = (DATA_ROOT / "Backups" / TEST_BACKUP_NAME).as_posix()
 
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             ev_scene = (
                 session.query(SceneModel)
                 .filter(
-                    SceneModel.backup_id == "1791895360",
+                    SceneModel.backup_id == TEST_BACKUP_ID,
                     SceneModel.kind == "event",
                     SceneModel.event_pk.isnot(None),
                     SceneModel.message_count >= 2,
@@ -1691,7 +1758,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
 
             from db.session import skeleton_db_session
             from db.skeleton_models import MessageSkeletonModel
-            with skeleton_db_session(backup_id="1791895360", backup_path=base_path) as skel_sess:
+            with skeleton_db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as skel_sess:
                 skels = (
                     skel_sess.query(MessageSkeletonModel)
                     .filter(
@@ -1708,7 +1775,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             # 1. Split scene: scene2 should be assigned to a NEW event (preserving 1 scene per channel)
             s1, s2 = _split_scene_at(
                 session,
-                "1791895360",
+                TEST_BACKUP_ID,
                 base_path,
                 ev_scene,
                 candidate_message_id=split_mid,
@@ -1731,7 +1798,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             new_ev_pk = new_ev.pk
             merged_s1 = _merge_scenes(
                 session,
-                "1791895360",
+                TEST_BACKUP_ID,
                 base_path,
                 s1,
                 s2,
@@ -1747,16 +1814,16 @@ class TestEventsEngineAndCuration(unittest.TestCase):
         from utils import exceptions as exc
 
         reset_test_backup()
-        seed_test_backup("1791895360")
+        seed_test_backup(TEST_BACKUP_ID)
         SceneManager.clear_cache()
         close_all_engines()
 
-        base_path = (DATA_ROOT / "Backups" / "Elysium-sql-tests").as_posix()
+        base_path = (DATA_ROOT / "Backups" / TEST_BACKUP_NAME).as_posix()
 
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             # Create a dedicated test channel so existing channels do not collide
             channel = ChannelModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 discord_id="999888777",
                 name="test-event-channel",
                 type="GuildTextChat",
@@ -1767,13 +1834,13 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             session.flush()
 
             ev1 = EventModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 event_key="ev-test-1",
                 start_at=datetime(2023, 1, 1, tzinfo=timezone.utc),
                 end_at=datetime(2023, 1, 2, tzinfo=timezone.utc),
             )
             ev2 = EventModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 event_key="ev-test-2",
                 start_at=datetime(2023, 1, 3, tzinfo=timezone.utc),
                 end_at=datetime(2023, 1, 4, tzinfo=timezone.utc),
@@ -1782,7 +1849,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             session.flush()
 
             sc1 = SceneModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 event_pk=ev1.pk,
@@ -1798,7 +1865,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
                 end_author_id="1",
             )
             sc_intervene = SceneModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 kind="scene",
@@ -1813,7 +1880,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
                 end_author_id="2",
             )
             sc2 = SceneModel(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 channel_pk=channel.pk,
                 category_pk=channel.pk,
                 event_pk=ev2.pk,
@@ -1833,7 +1900,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
 
             # Merging ev1 and ev2 should fail because sc_intervene sits between sc1 and sc2
             with self.assertRaises(exc.ValidationError) as ctx_err:
-                _merge_events_in_session(session, "1791895360", [ev1.pk, ev2.pk], base_path=base_path)
+                _merge_events_in_session(session, TEST_BACKUP_ID, [ev1.pk, ev2.pk], base_path=base_path)
             self.assertIn("cannot be merged because another scene intervenes between them", str(ctx_err.exception))
 
             # Delete the intervening scene
@@ -1841,7 +1908,7 @@ class TestEventsEngineAndCuration(unittest.TestCase):
             session.flush()
 
             # Now merging ev1 and ev2 should succeed and merge sc1 and sc2 into 1 scene
-            res = _merge_events_in_session(session, "1791895360", [ev1.pk, ev2.pk], base_path=base_path)
+            res = _merge_events_in_session(session, TEST_BACKUP_ID, [ev1.pk, ev2.pk], base_path=base_path)
             self.assertEqual(res["status"], "success")
 
             surviving_scenes = session.query(SceneModel).filter_by(event_pk=ev1.pk).all()
@@ -1864,7 +1931,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 
     def setUp(self):
         reset_test_backup()
-        seed_test_backup("1791895360")
+        seed_test_backup(TEST_BACKUP_ID)
         SceneManager.clear_cache()
         close_all_engines()
 
@@ -1873,12 +1940,12 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         SceneManager.clear_cache()
         close_all_engines()
         reset_test_backup()
-        seed_test_backup("1791895360")
+        seed_test_backup(TEST_BACKUP_ID)
 
     def test_update_scene_custom_name_endpoint_and_query(self):
         from server import get_scenes, update_scene, UpdateSceneMetadataRequest
         # 1. Fetch scenes to find a target scene
-        res = get_scenes("1791895360")
+        res = get_scenes(TEST_BACKUP_ID)
         scenes = res.get("scenes", [])
         self.assertTrue(len(scenes) > 0, "Expected at least one scene in test backup")
 
@@ -1890,7 +1957,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 
         # 2. Update custom_name by stringified pk
         put_res = update_scene(
-            backup_id="1791895360",
+            backup_id=TEST_BACKUP_ID,
             scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="The Grand Opening")
         )
@@ -1900,7 +1967,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         self.assertEqual(put_res["id"], str(s_pk))
 
         # Verify via get_scenes
-        verify_res = get_scenes("1791895360")
+        verify_res = get_scenes(TEST_BACKUP_ID)
         matched = [s for s in verify_res["scenes"] if s["scene_pk"] == s_pk]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["custom_name"], "The Grand Opening")
@@ -1908,7 +1975,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 
         # 3. Update custom_name by numeric pk string
         put_pk_res = update_scene(
-            backup_id="1791895360",
+            backup_id=TEST_BACKUP_ID,
             scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="The Grand Reopening")
         )
@@ -1916,7 +1983,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 
         # 4. Clear custom_name with empty string
         clear_res = update_scene(
-            backup_id="1791895360",
+            backup_id=TEST_BACKUP_ID,
             scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="")
         )
@@ -1924,10 +1991,10 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 
     def test_update_session_custom_name_endpoint_and_query(self):
         from server import get_sessions, update_scene, UpdateSceneMetadataRequest, get_backup_path
-        base_path = get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        base_path = get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             scene = session.query(SceneModel).filter(
-                SceneModel.backup_id == "1791895360",
+                SceneModel.backup_id == TEST_BACKUP_ID,
             ).first()
             self.assertIsNotNone(scene)
             scene.kind = "session"
@@ -1935,7 +2002,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
             s_pk = scene.pk
 
         # 1. Fetch sessions (use per_page=500 so all seeded sessions + converted scene appear)
-        res = get_sessions("1791895360", per_page=500)
+        res = get_sessions(TEST_BACKUP_ID, per_page=500)
         sessions = res.get("sessions", [])
         self.assertTrue(len(sessions) > 0, "Expected at least one session in test backup")
 
@@ -1944,14 +2011,14 @@ class TestSceneCustomNameCuration(unittest.TestCase):
 
         # 2. Update custom_name
         put_res = update_scene(
-            backup_id="1791895360",
+            backup_id=TEST_BACKUP_ID,
             scene_id=str(s_pk),
             req=UpdateSceneMetadataRequest(custom_name="Late Night Banter")
         )
         self.assertEqual(put_res["custom_name"], "Late Night Banter")
 
         # 3. Verify via get_sessions
-        verify_res = get_sessions("1791895360", per_page=500)
+        verify_res = get_sessions(TEST_BACKUP_ID, per_page=500)
         matched = [s for s in verify_res["sessions"] if s["scene_pk"] == s_pk]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["custom_name"], "Late Night Banter")
@@ -1961,7 +2028,7 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         from fastapi import HTTPException
         with self.assertRaises(HTTPException) as ctx:
             update_scene(
-                backup_id="1791895360",
+                backup_id=TEST_BACKUP_ID,
                 scene_id="invalid-key-9999",
                 req=UpdateSceneMetadataRequest(custom_name="Does Not Matter")
             )
@@ -1971,31 +2038,31 @@ class TestSceneCustomNameCuration(unittest.TestCase):
     def test_search_scenes_by_custom_name(self):
         from server import get_scenes, update_scene, UpdateSceneMetadataRequest
         # Fetch scenes
-        scenes = get_scenes("1791895360")["scenes"]
+        scenes = get_scenes(TEST_BACKUP_ID)["scenes"]
         self.assertTrue(len(scenes) >= 2)
         s_target = scenes[0]
         update_scene(
-            backup_id="1791895360",
+            backup_id=TEST_BACKUP_ID,
             scene_id=str(s_target["scene_pk"]),
             req=UpdateSceneMetadataRequest(custom_name="Super Secret Rendezvous")
         )
 
         # Search matching custom_name
-        search_res = get_scenes("1791895360", search="Secret")
+        search_res = get_scenes(TEST_BACKUP_ID, search="Secret")
         self.assertEqual(len(search_res["scenes"]), 1)
         self.assertEqual(search_res["scenes"][0]["scene_pk"], s_target["scene_pk"])
         self.assertEqual(search_res["scenes"][0]["custom_name"], "Super Secret Rendezvous")
 
         # Search with non-matching term
-        empty_res = get_scenes("1791895360", search="TermThatDoesNotExistAnywhere123")
+        empty_res = get_scenes(TEST_BACKUP_ID, search="TermThatDoesNotExistAnywhere123")
         self.assertEqual(len(empty_res["scenes"]), 0)
         self.assertEqual(empty_res["total_items"], 0)
 
     def test_sort_scenes_and_sessions(self):
         from server import get_scenes, get_sessions, get_backup_path
         # Sort scenes asc vs desc
-        asc_res = get_scenes("1791895360", sort="asc")["scenes"]
-        desc_res = get_scenes("1791895360", sort="desc")["scenes"]
+        asc_res = get_scenes(TEST_BACKUP_ID, sort="asc")["scenes"]
+        desc_res = get_scenes(TEST_BACKUP_ID, sort="desc")["scenes"]
         self.assertTrue(len(asc_res) >= 2)
         self.assertEqual(len(asc_res), len(desc_res))
         self.assertLessEqual(asc_res[0]["start"]["timestamp"], asc_res[-1]["start"]["timestamp"])
@@ -2003,14 +2070,14 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         self.assertEqual(asc_res[0]["scene_pk"], desc_res[-1]["scene_pk"])
 
         # Convert 2 scenes to session to verify session sorting as well
-        base_path = get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
-            scs = session.query(SceneModel).filter(SceneModel.backup_id == "1791895360").limit(2).all()
+        base_path = get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
+            scs = session.query(SceneModel).filter(SceneModel.backup_id == TEST_BACKUP_ID).limit(2).all()
             for sc in scs:
                 sc.kind = "session"
             session.commit()
 
-        sess_desc = get_sessions("1791895360", sort="desc")["sessions"]
+        sess_desc = get_sessions(TEST_BACKUP_ID, sort="desc")["sessions"]
         self.assertGreaterEqual(len(sess_desc), 2)
         for i in range(len(sess_desc) - 1):
             self.assertGreaterEqual(sess_desc[i]["start"]["timestamp"], sess_desc[i + 1]["start"]["timestamp"])
@@ -2018,10 +2085,10 @@ class TestSceneCustomNameCuration(unittest.TestCase):
     def test_scene_custom_name_preserved_across_reindexing(self):
         from server import get_backup_path
         from db.models import ChannelModel
-        base_path = get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        base_path = get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             scene = session.query(SceneModel).filter(
-                SceneModel.backup_id == "1791895360",
+                SceneModel.backup_id == TEST_BACKUP_ID,
                 SceneModel.kind == "scene",
             ).first()
             self.assertIsNotNone(scene)
@@ -2062,12 +2129,12 @@ class TestSceneCustomNameCuration(unittest.TestCase):
         }]
 
         from db.scene_service import save_indexed_scenes
-        save_indexed_scenes("1791895360", base_path, dummy_indexed)
+        save_indexed_scenes(TEST_BACKUP_ID, base_path, dummy_indexed)
 
         # Check that the custom_name was preserved on the freshly saved scene!
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             restored = session.query(SceneModel).filter(
-                SceneModel.backup_id == "1791895360",
+                SceneModel.backup_id == TEST_BACKUP_ID,
                 SceneModel.kind == "scene",
                 SceneModel.start_message_id == target_start_mid,
             ).first()
@@ -2084,7 +2151,7 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
         return (
             session.query(SceneModel)
             .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-            .filter(SceneModel.backup_id == "1791895360", ChannelModel.name == "barside")
+            .filter(SceneModel.backup_id == TEST_BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
             .order_by(SceneModel.start_index.asc())
             .all()
         )
@@ -2092,15 +2159,15 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
     def setUp(self):
         from datetime import datetime, timezone
         reset_test_backup()
-        seed_test_backup("1791895360")
-        base_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        seed_test_backup(TEST_BACKUP_ID)
+        base_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             barside = self._barside_scenes(session)
             sc1 = barside[0] if len(barside) >= 1 else None
             sc2 = barside[1] if len(barside) >= 2 else None
             if sc1 and sc2:
                 session.add(SceneIssueModel(
-                    backup_id="1791895360",
+                    backup_id=TEST_BACKUP_ID,
                     scene_pk=sc1.pk,
                     next_scene_pk=sc2.pk,
                     kind="auto_split",
@@ -2113,8 +2180,8 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             session.commit()
 
     def test_merge_neighbors_first_and_last_scenes(self):
-        base_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        base_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             barside = self._barside_scenes(session)
             sc1 = barside[0]
             last_barside = barside[-1]
@@ -2122,7 +2189,7 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             sc_last_id = str(last_barside.pk)
 
         # Scene 1 is first in channel
-        res1 = get_scene_merge_neighbors("1791895360", sc1_id)
+        res1 = get_scene_merge_neighbors(TEST_BACKUP_ID, sc1_id)
         self.assertEqual(res1["status"], "success")
         self.assertFalse(res1["prev"]["exists"])
         self.assertFalse(res1["prev"]["can_merge"])
@@ -2131,7 +2198,7 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
         self.assertTrue(res1["next"]["can_merge"])
 
         # Last scene in channel
-        res_last = get_scene_merge_neighbors("1791895360", sc_last_id)
+        res_last = get_scene_merge_neighbors(TEST_BACKUP_ID, sc_last_id)
         self.assertEqual(res_last["status"], "success")
         self.assertTrue(res_last["prev"]["exists"])
         self.assertTrue(res_last["prev"]["can_merge"])
@@ -2142,24 +2209,24 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
         # Merging first scene with 'prev' must fail
         from fastapi import HTTPException
         with self.assertRaises(HTTPException) as ctx_prev:
-            merge_scene("1791895360", sc1_id, MergeSceneRequest(direction="prev"))
+            merge_scene(TEST_BACKUP_ID, sc1_id, MergeSceneRequest(direction="prev"))
         self.assertEqual(ctx_prev.exception.status_code, 400)
 
         # Merging last scene with 'next' must fail
         with self.assertRaises(HTTPException) as ctx_next:
-            merge_scene("1791895360", sc_last_id, MergeSceneRequest(direction="next"))
+            merge_scene(TEST_BACKUP_ID, sc_last_id, MergeSceneRequest(direction="next"))
         self.assertEqual(ctx_next.exception.status_code, 400)
 
     def test_merge_adjacent_resolves_existing_issue(self):
-        base_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        base_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             barside = self._barside_scenes(session)
             sc1, sc2 = barside[0], barside[1]
             sc1_id = str(sc1.pk)
             iss = (
                 session.query(SceneIssueModel)
                 .filter(
-                    SceneIssueModel.backup_id == "1791895360",
+                    SceneIssueModel.backup_id == TEST_BACKUP_ID,
                     SceneIssueModel.scene_pk == sc1.pk,
                     SceneIssueModel.next_scene_pk == sc2.pk,
                 )
@@ -2169,11 +2236,11 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             iss_pk = iss.pk
 
         # Scene 1 and Scene 2 are separated by existing auto_split issue
-        res = merge_scene("1791895360", sc1_id, MergeSceneRequest(direction="next"))
+        res = merge_scene(TEST_BACKUP_ID, sc1_id, MergeSceneRequest(direction="next"))
         self.assertEqual(res["status"], "success")
         self.assertEqual(res["merged_scene"]["pk"], int(sc1_id))
 
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             updated_iss = session.query(SceneIssueModel).filter_by(pk=iss_pk).first()
             self.assertIsNotNone(updated_iss)
             self.assertEqual(updated_iss.resolution, "merged")
@@ -2182,13 +2249,13 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             self.assertIsNone(updated_iss.next_scene_pk)
 
     def test_merge_adjacent_without_issue_creates_resolved_issue_and_can_undo(self):
-        base_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        base_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             barside = self._barside_scenes(session)
             sc2, sc3 = barside[1], barside[2]
             # Clear any auto-detected issue between sc2 and sc3 to test the no-issue manual merge path
             session.query(SceneIssueModel).filter(
-                SceneIssueModel.backup_id == "1791895360",
+                SceneIssueModel.backup_id == TEST_BACKUP_ID,
                 SceneIssueModel.scene_pk == sc2.pk,
                 SceneIssueModel.next_scene_pk == sc3.pk,
             ).delete(synchronize_session=False)
@@ -2197,15 +2264,15 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             sc3_start_mid = str(sc3.start_message_id)
 
         # Merge Scene 2 with next (Scene 3) where no issue currently exists
-        res = merge_scene("1791895360", sc2_id, MergeSceneRequest(direction="next"))
+        res = merge_scene(TEST_BACKUP_ID, sc2_id, MergeSceneRequest(direction="next"))
         self.assertEqual(res["status"], "success")
 
         # Verify a resolved issue was created connecting them
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             new_iss = (
                 session.query(SceneIssueModel)
                 .filter(
-                    SceneIssueModel.backup_id == "1791895360",
+                    SceneIssueModel.backup_id == TEST_BACKUP_ID,
                     SceneIssueModel.candidate_message_id == sc3_start_mid,
                 )
                 .first()
@@ -2222,7 +2289,7 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             created_iss_pk = new_iss.pk
 
         # Check get_scene_issues returns resolved issue with correct reason and mapped character names
-        issues_resp = get_scene_issues("1791895360", status="resolved")
+        issues_resp = get_scene_issues(TEST_BACKUP_ID, status="resolved")
         matching = [i for i in issues_resp["issues"] if i["id"] == created_iss_pk]
         self.assertEqual(len(matching), 1)
         self.assertEqual(matching[0]["reason"], "manual")
@@ -2230,31 +2297,31 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
         self.assertIsInstance(matching[0]["next_char_names"], list)
 
         # Ensure repeated calls do not mutate or shuffle participants across page loads
-        issues_resp_second = get_scene_issues("1791895360", status="resolved")
+        issues_resp_second = get_scene_issues(TEST_BACKUP_ID, status="resolved")
         matching_second = [i for i in issues_resp_second["issues"] if i["id"] == created_iss_pk]
         self.assertEqual(matching[0]["previous_char_names"], matching_second[0]["previous_char_names"])
         self.assertEqual(matching[0]["next_char_names"], matching_second[0]["next_char_names"])
 
         # Test undoing the merge via reopen_scene_issue
-        reopen_res = reopen_scene_issue("1791895360", created_iss_pk)
+        reopen_res = reopen_scene_issue(TEST_BACKUP_ID, created_iss_pk)
         self.assertEqual(reopen_res["status"], "success")
         self.assertTrue(reopen_res.get("reopened") or reopen_res.get("action_performed") is not None)
 
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             reopened_iss = session.query(SceneIssueModel).filter_by(pk=created_iss_pk).first()
             self.assertIsNone(reopened_iss.resolved_at)
             self.assertIsNone(reopened_iss.resolution)
 
     def test_merge_curator_split_requires_confirmation_and_force(self):
-        base_path = t.get_backup_path("1791895360")
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        base_path = t.get_backup_path(TEST_BACKUP_ID)
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             barside = self._barside_scenes(session)
             sc1, sc2 = barside[0], barside[1]
             sc1_id = str(sc1.pk)
             iss = (
                 session.query(SceneIssueModel)
                 .filter(
-                    SceneIssueModel.backup_id == "1791895360",
+                    SceneIssueModel.backup_id == TEST_BACKUP_ID,
                     SceneIssueModel.scene_pk == sc1.pk,
                     SceneIssueModel.next_scene_pk == sc2.pk,
                 )
@@ -2267,20 +2334,20 @@ class TestSceneMergeAdjacentCuration(unittest.TestCase):
             session.commit()
 
         # Check neighbors endpoint detects curator split
-        neighbors = get_scene_merge_neighbors("1791895360", sc1_id)
+        neighbors = get_scene_merge_neighbors(TEST_BACKUP_ID, sc1_id)
         self.assertTrue(neighbors["next"]["is_curator_split"])
         self.assertIsNotNone(neighbors["next"]["warning"])
 
         # Attempting merge without force returns requires_confirmation
-        warn_res = merge_scene("1791895360", sc1_id, MergeSceneRequest(direction="next", force=False))
+        warn_res = merge_scene(TEST_BACKUP_ID, sc1_id, MergeSceneRequest(direction="next", force=False))
         self.assertEqual(warn_res["status"], "requires_confirmation")
         self.assertIn("separated by a curator", warn_res["warning"])
 
         # Merging with force=True proceeds successfully
-        force_res = merge_scene("1791895360", sc1_id, MergeSceneRequest(direction="next", force=True))
+        force_res = merge_scene(TEST_BACKUP_ID, sc1_id, MergeSceneRequest(direction="next", force=True))
         self.assertEqual(force_res["status"], "success")
 
-        with db_session(backup_id="1791895360", backup_path=base_path) as session:
+        with db_session(backup_id=TEST_BACKUP_ID, backup_path=base_path) as session:
             merged_iss = session.query(SceneIssueModel).filter_by(pk=iss_pk).first()
             self.assertEqual(merged_iss.resolution, "merged")
 
@@ -2293,7 +2360,7 @@ class TestBackuplessCurationWorkflows(unittest.TestCase):
     kept 0-skeleton-read fast path, event merges, excerpt truncation, and SeenDiscordUser links.
     """
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
 
     def tearDown(self):
         SceneManager.clear_cache()
@@ -2301,19 +2368,24 @@ class TestBackuplessCurationWorkflows(unittest.TestCase):
 
     def _create_backupless_tmp_backup(self, tmpdir: str) -> Path:
         import shutil
+        from db.models import BackupModel
         from tests.seed_test_backup import seed_test_backup
 
-        clean_dir = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
-        tmp_backup = Path(tmpdir) / "Elysium-backupless"
+        clean_dir = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME
+        tmp_backup = Path(tmpdir) / f"{TEST_BACKUP_NAME}-backupless"
         shutil.copytree(clean_dir, tmp_backup)
 
         seed_test_backup(
             backup_id=self.TEST_BACKUP_ID,
             backup_path=str(tmp_backup),
-            storage_mode="backupless",
+            storage_mode="full",
             include_scenes=True,
             include_skeletons=True,
         )
+        with db_session(backup_id=self.TEST_BACKUP_ID, backup_path=str(tmp_backup)) as session:
+            b_row = session.query(BackupModel).filter_by(backup_id=self.TEST_BACKUP_ID).one()
+            b_row.storage_mode = "backupless"
+            session.commit()
         close_all_engines()
 
         # Remove Data/ completely so zero channel JSON files exist on disk
@@ -2633,7 +2705,7 @@ class TestBackuplessCurationWorkflows(unittest.TestCase):
 class TestFlaggedMessageHydration(unittest.TestCase):
     """Tests full-content hydration API, TTL cache, and RBAC/audit."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
 
     def setUp(self):
         reset_test_backup()
@@ -2832,7 +2904,7 @@ class TestFlaggedMessageHydration(unittest.TestCase):
 class TestStrictStorageModeJsonGuard(unittest.TestCase):
     """Tests Rule E1: Data/*.json readers strictly enforce BackupModel.storage_mode in ('full', 'offline')."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
 
     def setUp(self):
         reset_test_backup()
@@ -2971,7 +3043,7 @@ class TestStrictStorageModeJsonGuard(unittest.TestCase):
         )
 
         ch_obj = Channel(id=ch_did, name=ch_name, position=1, path=ch_rel)
-        cat_obj = Category(id="1019770957172326470", name="RP", position=1, path="RP", channels=[ch_obj])
+        cat_obj = Category(id=CAT_RP_BAR_ID, name="RP", position=1, path="RP", channels=[ch_obj])
 
         rp_scenes, rp_flags = process_channel(
             ch_obj,
@@ -3077,7 +3149,7 @@ class TestStrictStorageModeJsonGuard(unittest.TestCase):
 class TestCurationMutationsHTTP(unittest.TestCase):
     """HTTP TestClient coverage (200, 403, and audit logging) for core curation mutations."""
 
-    GUILD_ID = "857848490683269161"
+    GUILD_ID = TEST_SERVER_ID
     ADMIN_ROLE = "100000000000000001"
     CURATOR_ROLE = "100000000000000002"
     PARTICIPANT_ROLE = "100000000000000003"

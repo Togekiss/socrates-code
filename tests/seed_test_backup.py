@@ -1,7 +1,7 @@
 """
 Test database seeding utilities for Socrates current Schema v8 and legacy Schema v5 upgrade tests.
 Directly seeds Schema v8 backup.sqlite + skeletons.sqlite + seen_discord_users + indexed scenes
-from Backups/Elysium-sql-tests-clean (or target backup_path) fixtures.
+from Backups/testing-codex-seed (or target backup_path) fixtures.
 """
 
 from datetime import datetime, timezone
@@ -17,6 +17,15 @@ for p in (_SRC_DIR.as_posix(), _PROJECT_ROOT.as_posix()):
         sys.path.insert(0, p)
 
 import tests.test_env  # noqa: E402, F401
+from tests.fixture_constants import (  # noqa: E402
+    CAT_RP_BAR_ID,
+    CH_PUB_COUNTER_ID,
+    CH_PUB_COUNTER_PATH,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+)
 from db.test_backup_service import (  # noqa: E402, F401
     cluster_writers,
     resolve_info_file as _resolve_info_file,
@@ -32,7 +41,7 @@ from db.session import (  # noqa: E402
 
 
 def seed_v5_test_backup(
-    backup_id: str = "1791895360",
+    backup_id: str = TEST_BACKUP_ID,
     backup_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
@@ -51,6 +60,8 @@ def seed_v5_test_backup(
     backup_info = t.load_from_json(info_file.as_posix())
     char_file = _resolve_info_file(b_path, "character_list.json")
     character_list = t.load_from_json(char_file.as_posix()) if char_file else []
+    curation_file = _resolve_info_file(b_path, "seed_curation.json")
+    seed_curation = t.load_from_json(curation_file.as_posix()) if curation_file else {}
     fixed_file = _resolve_info_file(b_path, "fixed_messages.json")
     fixed_messages = t.load_from_json(fixed_file.as_posix()) if fixed_file else {}
     bad_file = _resolve_info_file(b_path, "bad_messages.json")
@@ -248,7 +259,7 @@ def seed_v5_test_backup(
         )
         conn.execute(
             "INSERT INTO backups (backup_id, backup_name, server_id, server_name, created_at) VALUES (?, ?, ?, ?, ?)",
-            (b_id, "Elysium-sql-tests", str(backup_info.get("id") or "857848490683269161"), str(backup_info.get("name") or "Elysium-sql-tests"), updated_iso),
+            (b_id, TEST_BACKUP_NAME, str(backup_info.get("id") or TEST_SERVER_ID), str(backup_info.get("name") or TEST_SERVER_NAME), updated_iso),
         )
         cur = conn.execute(
             "INSERT INTO exports (backup_id, scope, exported_from, exported_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -330,14 +341,14 @@ def seed_v5_test_backup(
             for pos, nm in enumerate(item.get("names", [])):
                 conn.execute("INSERT INTO character_names (character_pk, name, position) VALUES (?, ?, ?)", (c_pk, nm, pos))
 
-        # Seed sample scenes from barside.json so v5->v6 upgrade tests scene + participant + resolved issue preservation
-        barside_path = b_path / "Data" / "14# The Twisted Viper Bar" / "1# barside.json"
-        if barside_path.is_file():
-            barside_data = t.load_from_json(barside_path.as_posix())
-            msgs = barside_data.get("messages", [])
+        # Seed sample scenes from pub-counter.json so v5->v6 upgrade tests scene + participant + resolved issue preservation
+        pub_counter_path = b_path / "Data" / CH_PUB_COUNTER_PATH
+        if pub_counter_path.is_file():
+            pub_counter_data = t.load_from_json(pub_counter_path.as_posix())
+            msgs = pub_counter_data.get("messages", [])
             if len(msgs) >= 10:
-                barside_pk = chan_pk_by_discord.get("1013915163423932496")
-                bar_cat_pk = cat_pk_by_discord.get("1019770957172326470") or barside_pk
+                pub_counter_pk = chan_pk_by_discord.get(CH_PUB_COUNTER_ID)
+                bar_cat_pk = cat_pk_by_discord.get(CAT_RP_BAR_ID) or pub_counter_pk
                 sc_cur = conn.execute(
                     """
                     INSERT INTO scenes (
@@ -347,7 +358,7 @@ def seed_v5_test_backup(
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        b_id, "14-1-1", barside_pk, bar_cat_pk, "scene", "closed",
+                        b_id, "14-1-1", pub_counter_pk, bar_cat_pk, "scene", "closed",
                         str(msgs[0]["id"]), str(msgs[9]["id"]), 0, 9,
                         str(msgs[0]["timestamp"]), str(msgs[9]["timestamp"]),
                         str((msgs[0].get("author") or {}).get("id", "1")),
@@ -368,29 +379,66 @@ def seed_v5_test_backup(
                     (b_id, sc_pk, "soft_boundary", "roster_change", str(msgs[4]["id"]), 4, str(msgs[4].get("content", ""))[:250], now_iso, now_iso, "v5 resolved issue", "merged"),
                 )
 
-        # Seed overrides & flagged messages
-        if isinstance(fixed_messages, dict):
-            for mid, fdata in list(fixed_messages.items())[:2]:
+        # Seed overrides & flagged messages (prefer seed_curation.json, fallback to legacy JSONs)
+        seeded_mids = set()
+        if isinstance(seed_curation, dict) and seed_curation:
+            for item in seed_curation.get("flagged_overrides", []):
+                mid = str(item.get("message_id") or "").strip()
+                if not mid or mid in seeded_mids:
+                    continue
+                seeded_mids.add(mid)
+                ch_did = str(item.get("channel_discord_id") or "")
+                ch_pk = chan_pk_by_discord.get(ch_did)
+                content_val = str(item.get("content") or "")
+                author_val = item.get("author") or {}
                 conn.execute(
                     """
                     INSERT INTO flagged_messages (
-                        backup_id, message_id, kind, content, author, flagged_at,
+                        backup_id, message_id, channel_pk, kind, content, author, flagged_at,
                         resolution, override_content, override_author, resolved_at, resolved_note
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        b_id, str(mid), "failed_tupper", fdata.get("content", ""),
-                        json.dumps(fdata.get("author", {})), now_iso,
-                        "override", fdata.get("content", ""), json.dumps(fdata.get("author", {})),
-                        now_iso, "v5 override",
+                        b_id, mid, ch_pk, str(item.get("kind") or "failed_tupper"), content_val,
+                        json.dumps(author_val), now_iso,
+                        "override", content_val, json.dumps(author_val),
+                        now_iso, str(item.get("resolved_note") or "v5 override"),
                     ),
                 )
-        if isinstance(bad_messages, dict):
-            for mid, bdata in list(bad_messages.items())[:2]:
+            for item in seed_curation.get("manual_flagged", []):
+                mid = str(item.get("message_id") or "").strip()
+                if not mid or mid in seeded_mids:
+                    continue
+                seeded_mids.add(mid)
+                ch_did = str(item.get("channel_discord_id") or "")
+                ch_pk = chan_pk_by_discord.get(ch_did)
                 conn.execute(
-                    "INSERT INTO flagged_messages (backup_id, message_id, kind, content, author, flagged_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (b_id, str(mid), "failed_tupper", bdata.get("content", ""), json.dumps(bdata.get("author", {})), now_iso),
+                    "INSERT INTO flagged_messages (backup_id, message_id, channel_pk, kind, content, author, flagged_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (b_id, mid, ch_pk, str(item.get("kind") or "manual"), str(item.get("content") or ""), json.dumps(item.get("author") or {}), now_iso),
                 )
+        else:
+            if isinstance(fixed_messages, dict):
+                for mid, fdata in list(fixed_messages.items())[:2]:
+                    conn.execute(
+                        """
+                        INSERT INTO flagged_messages (
+                            backup_id, message_id, kind, content, author, flagged_at,
+                            resolution, override_content, override_author, resolved_at, resolved_note
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            b_id, str(mid), "failed_tupper", fdata.get("content", ""),
+                            json.dumps(fdata.get("author", {})), now_iso,
+                            "override", fdata.get("content", ""), json.dumps(fdata.get("author", {})),
+                            now_iso, "v5 override",
+                        ),
+                    )
+            if isinstance(bad_messages, dict):
+                for mid, bdata in list(bad_messages.items())[:2]:
+                    conn.execute(
+                        "INSERT INTO flagged_messages (backup_id, message_id, kind, content, author, flagged_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (b_id, str(mid), "failed_tupper", bdata.get("content", ""), json.dumps(bdata.get("author", {})), now_iso),
+                    )
 
         conn.commit()
     finally:

@@ -28,6 +28,7 @@ from db.models import (
     Base,
     BackupModel,
     ChannelModel,
+    EventModel,
     WriterModel,
     WriterAliasModel,
     CharacterGroupModel,
@@ -46,7 +47,7 @@ from db.models import (
     StorageMode,
     SyncStatus,
 )
-from db.skeleton_models import TUPPER_ID_MAX, compute_skeleton_flags
+from db.skeleton_models import MessageSkeletonModel, TUPPER_ID_MAX, compute_skeleton_flags
 from db.session import (
     close_all_engines,
     close_engine,
@@ -54,58 +55,23 @@ from db.session import (
     get_engine,
     invalidate_sqlite_tmp_cache,
     is_sqlite_tmp_cache_enabled,
+    skeleton_db_session,
     sync_dirty_sqlite_dbs,
 )
 from db.snapshots import export_backup_info_snapshot, export_character_list_snapshot
 from db.config_service import build_category_name_to_id_map, populate_config_models_from_dict
-from db.upgrade import _populate_skeletons_and_collect_users, parse_datetime
+from db.scene_service import resolve_channel_json_candidate
+from db.upgrade import parse_datetime
+from utils.path_safety import category_matches, expand_category_names
 
 _TEST_FIXTURE_CACHE_LOCK = threading.Lock()
 _SEED_SQLITE_CACHE_LOCK = threading.Lock()
 
-# Verified high-confidence Discord User ID links for test backup writer clustering
-DISCORD_USER_ID_LINKS: Dict[str, str] = {
-    "kei": "189839589991645185",
-    "mastermilkgane": "189839589991645185",
-    "meli": "283733331122716672",
-    "melissenpai": "283733331122716672",
-    "prim": "200668852713947137",
-    "cureprimulas": "200668852713947137",
-    "ogi": "1036826326214127687",
-    "daisybirdie.": "1036826326214127687",
-    "rasha": "501081344328204298",
-    "pen_gui": "501081344328204298",
-    "luke": "612939395141599232",
-    "stxrfell": "612939395141599232",
-    "red": "374424148702920705",
-    "crazyredridinghood": "374424148702920705",
-    "rei": "315007560346238988",
-    "reisodi": "315007560346238988",
-    "clear": "355535781349294081",
-    "bigpapa_": "355535781349294081",
-    "dreamy": "488998675331284992",
-    "dreamfreaks": "488998675331284992",
-    "jess": "937860419077406760",
-    "jess_5120": "937860419077406760",
-    "bara": "316311544214585345",
-    "meghawhopp": "316311544214585345",
-    "summer": "206892967007485953",
-    "summerbummer": "206892967007485953",
-    "sheepie": "347719740640198667",
-    "baasama": "347719740640198667",
-    "shay": "267874999568695298",
-    "spacebrawler": "267874999568695298",
-    "vinnie": "234355084115443712",
-    "love_exi3": "234355084115443712",
-    "beth": "209769525137113098",
-    "gentlebara": "209769525137113098",
-    "yuki": "316326852593451009",
-    "yuki_ikusaba": "316326852593451009",
-    "onyx": "343912046515191808",
-    "cuminboy": "343912046515191808",
-    "kiyo": "323326957213188096",
-    "kiyomizuki": "323326957213188096",
-}
+TEST_BACKUP_ID = "2026120501"
+TEST_BACKUP_NAME = "testing-codex"
+TEST_SEED_DIR_NAME = "testing-codex-seed"
+TEST_SERVER_ID = "910000000000000001"
+TEST_SERVER_NAME = "Hogwarts University"
 
 
 class UnionFind:
@@ -126,11 +92,19 @@ class UnionFind:
             self.parent[root_y] = root_x
 
 
-def cluster_writers(characters_data: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def cluster_writers(
+    characters_data: List[Dict[str, Any]],
+    writer_links: Optional[Dict[str, str]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Clusters writers across all characters and nested tuppers."""
     uf = UnionFind()
     canonical_display: Dict[str, str] = {}
     cluster_aliases: Dict[str, Set[str]] = {}
+    normalized_links: Dict[str, str] = {
+        str(k).strip().lower(): str(v).strip()
+        for k, v in (writer_links or {}).items()
+        if k and v
+    }
 
     def collect_writer_lists(item: Dict[str, Any]):
         w_raw = item.get("writer", [])
@@ -169,8 +143,8 @@ def cluster_writers(characters_data: List[Dict[str, Any]]) -> Dict[str, Dict[str
         display_name = canonical_display.get(root) or sorted(aliases)[0]
         matched_discord_id = None
         for a in aliases:
-            if a.lower() in DISCORD_USER_ID_LINKS:
-                matched_discord_id = DISCORD_USER_ID_LINKS[a.lower()]
+            if a.lower() in normalized_links:
+                matched_discord_id = normalized_links[a.lower()]
                 break
         writers_by_root[root] = {
             "display_name": display_name,
@@ -182,7 +156,7 @@ def cluster_writers(characters_data: List[Dict[str, Any]]) -> Dict[str, Dict[str
 
 
 def extract_group_names(names: List[str]) -> List[str]:
-    """Extracts clean group names by filtering out writer qualifiers (e.g. (Ogi), Ogi!)."""
+    """Extracts clean group names by filtering out writer qualifiers (e.g. (Alex), Alex!)."""
     cleaned: List[str] = []
     for n in names:
         if re.search(r'\([^)]*\)', n) or re.search(r'^\S+!', n):
@@ -313,7 +287,7 @@ def stage_tmp_test_data_root(
     backups_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    src_clean = src_root / "Backups" / "Elysium-sql-tests-clean"
+    src_clean = src_root / "Backups" / TEST_SEED_DIR_NAME
     if src_clean.exists():
         digest = hashlib.sha256(os.path.realpath(src_clean).encode("utf-8")).hexdigest()[:16]
         cache_dir = Path(tempfile.gettempdir()) / "socrates_test_fixture_cache" / f"clean_{digest}"
@@ -335,8 +309,8 @@ def stage_tmp_test_data_root(
                 shutil.rmtree(cache_dir, ignore_errors=True)
                 staging_cache.rename(cache_dir)
 
-        dst_clean = backups_dir / "Elysium-sql-tests-clean"
-        dst_test = backups_dir / "Elysium-sql-tests"
+        dst_clean = backups_dir / TEST_SEED_DIR_NAME
+        dst_test = backups_dir / TEST_BACKUP_NAME
         ignore_marker = shutil.ignore_patterns(".cache_complete")
         shutil.copytree(cache_dir, dst_clean, dirs_exist_ok=True, ignore=ignore_marker)
         shutil.copytree(cache_dir, dst_test, dirs_exist_ok=True, ignore=ignore_marker)
@@ -344,31 +318,13 @@ def stage_tmp_test_data_root(
         if update_dir.exists():
             shutil.rmtree(update_dir, ignore_errors=True)
 
-    for live_name in ("Elysium", "el_meu_server"):
-        if (src_root / "Backups" / live_name).exists():
-            (backups_dir / live_name).mkdir(parents=True, exist_ok=True)
-
     index_entries = [
         {
-            "backup_id": "1",
-            "backup_name": "Elysium",
-            "server_id": "857848490683269161",
-            "server_name": "(+18) Diabolik: Elysium",
-            "path": "Backups/Elysium",
-        },
-        {
-            "backup_id": "1789899843",
-            "backup_name": "el meu server",
-            "server_id": "442481942794076161",
-            "server_name": "el meu server",
-            "path": "Backups/el_meu_server",
-        },
-        {
-            "backup_id": "1791895360",
-            "backup_name": "Elysium-sql-tests",
-            "server_id": "857848490683269161",
-            "server_name": "(+18) Diabolik: Elysium",
-            "path": "Backups/Elysium-sql-tests",
+            "backup_id": TEST_BACKUP_ID,
+            "backup_name": TEST_BACKUP_NAME,
+            "server_id": TEST_SERVER_ID,
+            "server_name": TEST_SERVER_NAME,
+            "path": f"Backups/{TEST_BACKUP_NAME}",
         },
     ]
     (backups_dir / "backups_index.json").write_text(
@@ -380,12 +336,12 @@ def stage_tmp_test_data_root(
 
 def reset_test_backup_dir(data_root: Optional[Union[str, Path]] = None) -> bool:
     """
-    Resets `<data_root>/Backups/Elysium-sql-tests` from `Backups/Elysium-sql-tests-clean`,
+    Resets `<data_root>/Backups/testing-codex` from `Backups/testing-codex-seed`,
     releasing SQLite engines and invalidating any `/tmp` SQLite cache for the target.
     """
     resolved_root = _resolve_data_root(data_root)
-    src_copy = resolved_root / "Backups" / "Elysium-sql-tests-clean"
-    target = resolved_root / "Backups" / "Elysium-sql-tests"
+    src_copy = resolved_root / "Backups" / TEST_SEED_DIR_NAME
+    target = resolved_root / "Backups" / TEST_BACKUP_NAME
 
     if not src_copy.exists():
         t.global_log("error", f"Error: Source copy does not exist at {src_copy}")
@@ -451,7 +407,7 @@ def reset_test_backup_dir(data_root: Optional[Union[str, Path]] = None) -> bool:
             pass
 
     t.invalidate_backups_index_cache()
-    t.global_log("info", "Successfully restored Backups/Elysium-sql-tests from pristine copy.")
+    t.global_log("info", "Successfully restored Backups/testing-codex from pristine copy.")
     return True
 
 
@@ -466,6 +422,7 @@ def _seed_writers_and_characters(
     session,
     backup_id: str,
     character_list: List[Dict[str, Any]],
+    writer_links: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[int, int], Dict[str, int], Dict[str, int]]:
     """Seeds writers, aliases, groups, characters, and names into session."""
     counts = {
@@ -475,7 +432,7 @@ def _seed_writers_and_characters(
         "characters_count": 0,
         "tuppers_count": 0,
     }
-    writer_clusters = cluster_writers(character_list)
+    writer_clusters = cluster_writers(character_list, writer_links=writer_links)
     alias_to_writer_pk: Dict[str, int] = {}
 
     for w_data in writer_clusters.values():
@@ -696,8 +653,342 @@ def _save_seeded_sqlite_cache(
             raise
 
 
+def _load_seed_curation(b_path: Path) -> Dict[str, Any]:
+    """Loads optional `Info/seed_curation.json` if present."""
+    curation_file = resolve_info_file(b_path, "seed_curation.json")
+    if not curation_file:
+        return {}
+    raw = t.load_from_json(curation_file.as_posix())
+    return raw if isinstance(raw, dict) else {}
+
+
+def _populate_skeletons_and_seen_users(
+    session,
+    backup_id: str,
+    backup_path: Path,
+    channels: List[ChannelModel],
+    character_list: List[Dict[str, Any]],
+    *,
+    include_skeletons: bool,
+    flagged_authors_for_seen: List[Dict[str, Any]],
+    now_utc: datetime,
+) -> Tuple[int, int]:
+    """
+    Runs `assign_ids_in_memory(..., seen_users_acc=...)` across `Data/*.json`,
+    persists auto-discovered characters, writes `skeletons.sqlite` when enabled,
+    and populates `SeenDiscordUserModel`.
+    """
+    from assign_ids import assign_ids_in_memory
+    from fix_bad_messages import build_skeletons_from_messages
+    from models.character import Character, CharacterList
+
+    char_objs = [Character.from_dict(d) for d in character_list]
+    char_list_obj = CharacterList(char_objs, backup_id=backup_id, base_path=backup_path.as_posix())
+    seen_users_acc: Dict[str, Dict[str, Any]] = {}
+    skeletons_by_channel: Dict[str, List[MessageSkeletonModel]] = {}
+    json_exists_any = False
+
+    for ch in channels:
+        if ch.type == "GuildCategory" or not ch.path:
+            continue
+        f_path = resolve_channel_json_candidate(backup_path.as_posix(), ch.path)
+        if f_path is None:
+            continue
+        json_exists_any = True
+
+        try:
+            chan_data = t.load_from_json(f_path.as_posix())
+        except Exception as e:
+            t.log("debug", f"Skipping unreadable channel JSON '{f_path}': {e}")
+            continue
+
+        raw_msgs = chan_data.get("messages", [])
+        assign_ids_in_memory(raw_msgs, char_list_obj, seen_users_acc=seen_users_acc)
+
+        max_msg_id = 0
+        latest_msg_dt: Optional[datetime] = None
+        for m in raw_msgs:
+            mid_str = str(m.get("id", "")).strip()
+            if mid_str.isdigit():
+                mid_int = int(mid_str)
+                if mid_int > max_msg_id:
+                    max_msg_id = mid_int
+            msg_dt = parse_datetime(m.get("timestamp"))
+            if msg_dt and (latest_msg_dt is None or msg_dt > latest_msg_dt):
+                latest_msg_dt = msg_dt
+
+        if max_msg_id > 0 and not ch.last_message_id:
+            ch.last_message_id = str(max_msg_id)
+        if latest_msg_dt and not ch.last_synced_at:
+            ch.last_synced_at = latest_msg_dt
+        if raw_msgs:
+            ch.sync_status = "synced"
+            if ch.message_count is None:
+                ch.message_count = len(raw_msgs)
+
+        if include_skeletons:
+            chan_id_str = str(ch.discord_id)
+            skeletons_by_channel[chan_id_str] = build_skeletons_from_messages(raw_msgs, chan_id_str)
+
+    # Persist auto-discovered characters from assign_ids_in_memory without mutating Info/character_list.json
+    new_chars_count = 0
+    for char_id, char_name in char_list_obj._new_characters:
+        existing = session.query(CharacterModel).filter(
+            CharacterModel.backup_id == str(backup_id),
+            CharacterModel.char_id == int(char_id),
+        ).first()
+        if not existing:
+            cm = CharacterModel(
+                backup_id=str(backup_id),
+                char_id=int(char_id),
+                origin="canon",
+                activity="active",
+            )
+            session.add(cm)
+            session.flush()
+            session.add(CharacterNameModel(
+                character_pk=cm.pk,
+                name=char_name,
+                position=0,
+            ))
+            new_chars_count += 1
+
+    if include_skeletons and json_exists_any:
+        with skeleton_db_session(backup_id=backup_id, backup_path=backup_path.as_posix()) as skel_session:
+            for chan_id_str, ch_skels in skeletons_by_channel.items():
+                if not chan_id_str.isdigit():
+                    continue
+                chan_id_int = int(chan_id_str)
+                skel_session.query(MessageSkeletonModel).filter(
+                    MessageSkeletonModel.channel_discord_id == chan_id_int
+                ).delete(synchronize_session=False)
+                if ch_skels:
+                    skel_session.bulk_save_objects(ch_skels)
+
+    seen_merged: Dict[str, Dict[str, Any]] = dict(seen_users_acc)
+    for author_dict in flagged_authors_for_seen:
+        raw_aid = str(author_dict.get("id") or "").strip()
+        if not raw_aid.isdigit() or int(raw_aid) < TUPPER_ID_MAX or bool(author_dict.get("isBot")):
+            continue
+        if raw_aid not in seen_merged:
+            seen_merged[raw_aid] = {
+                "discord_user_id": raw_aid,
+                "username": str(author_dict.get("name") or f"User #{raw_aid}"),
+                "global_name": None,
+                "nickname": str(author_dict["nickname"]) if author_dict.get("nickname") else None,
+                "message_count": 1,
+                "last_seen_at": now_utc,
+            }
+
+    seen_count = 0
+    for aid_key, u_info in seen_merged.items():
+        session.add(SeenDiscordUserModel(
+            backup_id=backup_id,
+            discord_user_id=aid_key,
+            username=u_info["username"],
+            global_name=u_info.get("global_name"),
+            nickname=u_info.get("nickname"),
+            is_current_member=False,
+            message_count=int(u_info.get("message_count") or 0),
+            last_seen_at=u_info.get("last_seen_at"),
+        ))
+        seen_count += 1
+
+    return new_chars_count, seen_count
+
+
+def _apply_seed_curation_pre_index(
+    session,
+    backup_id: str,
+    seed_curation: Dict[str, Any],
+    channel_map: Dict[str, ChannelModel],
+    now_utc: datetime,
+) -> List[Dict[str, Any]]:
+    """Applies pre-curated overrides, manual flagged items, and resolved scene issues before indexing."""
+    flagged_authors_for_seen: List[Dict[str, Any]] = []
+
+    for item in seed_curation.get("flagged_overrides", []):
+        if not isinstance(item, dict):
+            continue
+        msg_id = str(item.get("message_id") or "").strip()
+        if not msg_id:
+            continue
+        chan_did = str(item.get("channel_discord_id") or "")
+        chan_pk = channel_map[chan_did].pk if chan_did in channel_map else None
+        content_val = str(item.get("content") or "")
+        author_val = item.get("author") if isinstance(item.get("author"), dict) else {}
+        o_aid = int(author_val["id"]) if str(author_val.get("id") or "").isdigit() else None
+        o_flags = compute_skeleton_flags(
+            {"type": "Default", "content": content_val, "author": author_val},
+            author_id=o_aid,
+        )
+        session.add(FlaggedMessageModel(
+            backup_id=backup_id,
+            message_id=msg_id,
+            channel_pk=chan_pk,
+            kind=str(item.get("kind") or FlaggedKind.FAILED_TUPPER.value),
+            content=t.format_excerpt(content_val),
+            is_excerpt_truncated=bool(item.get("is_excerpt_truncated", False)),
+            author=author_val,
+            flagged_at=now_utc,
+            resolution=str(item.get("resolution") or FlaggedResolution.OVERRIDE.value),
+            override_content=content_val,
+            override_author=author_val,
+            override_flags=o_flags,
+            resolved_at=now_utc,
+            resolved_note=item.get("resolved_note") or "Seeded from seed_curation.json",
+        ))
+
+    for item in seed_curation.get("manual_flagged", []):
+        if not isinstance(item, dict):
+            continue
+        msg_id = str(item.get("message_id") or "").strip()
+        if not msg_id:
+            continue
+        chan_did = str(item.get("channel_discord_id") or "")
+        chan_pk = channel_map[chan_did].pk if chan_did in channel_map else None
+        author_val = item.get("author") if isinstance(item.get("author"), dict) else {}
+        if author_val:
+            flagged_authors_for_seen.append(author_val)
+        res = item.get("resolution")
+        session.add(FlaggedMessageModel(
+            backup_id=backup_id,
+            message_id=msg_id,
+            channel_pk=chan_pk,
+            kind=str(item.get("kind") or FlaggedKind.MANUAL.value),
+            content=str(item.get("content") or ""),
+            is_excerpt_truncated=bool(item.get("is_excerpt_truncated", False)),
+            author=author_val,
+            flagged_at=now_utc,
+            resolution=res,
+            resolved_at=now_utc if res else None,
+            resolved_note=item.get("resolved_note"),
+        ))
+
+    for iss in seed_curation.get("scene_issues", []):
+        if not isinstance(iss, dict) or not iss.get("resolution"):
+            continue
+        session.add(SceneIssueModel(
+            backup_id=backup_id,
+            scene_pk=None,
+            next_scene_pk=None,
+            kind=str(iss.get("kind") or "auto_split"),
+            reason=str(iss.get("reason") or "separate_roster"),
+            candidate_message_id=iss.get("candidate_message_id"),
+            candidate_index=iss.get("candidate_index"),
+            candidate_excerpt=iss.get("candidate_excerpt"),
+            previous_chars=iss.get("previous_chars"),
+            next_chars=iss.get("next_chars"),
+            created_at=now_utc,
+            resolved_at=now_utc,
+            resolved_note=iss.get("resolved_note"),
+            resolution=str(iss["resolution"]),
+        ))
+
+    return flagged_authors_for_seen
+
+
+def _apply_seed_curation_post_index(
+    session,
+    backup_id: str,
+    seed_curation: Dict[str, Any],
+    channel_map: Dict[str, ChannelModel],
+    now_utc: datetime,
+) -> None:
+    """Inserts unresolved manual scene issues linked to their indexed SceneModel rows."""
+    for iss in seed_curation.get("scene_issues", []):
+        if not isinstance(iss, dict) or iss.get("resolution"):
+            continue
+        chan_did = str(iss.get("channel_discord_id") or "")
+        chan_pk = channel_map[chan_did].pk if chan_did in channel_map else None
+        scene_pk = None
+        next_scene_pk = None
+        if chan_pk is not None and iss.get("scene_start_message_id"):
+            sc = session.query(SceneModel).filter(
+                SceneModel.backup_id == backup_id,
+                SceneModel.channel_pk == chan_pk,
+                SceneModel.start_message_id == str(iss["scene_start_message_id"]),
+            ).first()
+            if sc is not None:
+                scene_pk = sc.pk
+        if chan_pk is not None and iss.get("next_scene_start_message_id"):
+            nsc = session.query(SceneModel).filter(
+                SceneModel.backup_id == backup_id,
+                SceneModel.channel_pk == chan_pk,
+                SceneModel.start_message_id == str(iss["next_scene_start_message_id"]),
+            ).first()
+            if nsc is not None:
+                next_scene_pk = nsc.pk
+        session.add(SceneIssueModel(
+            backup_id=backup_id,
+            scene_pk=scene_pk,
+            next_scene_pk=next_scene_pk,
+            kind=str(iss.get("kind") or "soft_boundary"),
+            reason=str(iss.get("reason") or "manual"),
+            candidate_message_id=iss.get("candidate_message_id"),
+            candidate_index=iss.get("candidate_index"),
+            candidate_excerpt=iss.get("candidate_excerpt"),
+            previous_chars=iss.get("previous_chars"),
+            next_chars=iss.get("next_chars"),
+            created_at=now_utc,
+            resolved_at=None,
+            resolved_note=iss.get("resolved_note"),
+            resolution=None,
+        ))
+
+
+def _run_fix_bad_messages_for_seed(
+    backup_id: str,
+    backup_path: Path,
+    raw_cfg: Dict[str, Any],
+    channel_map: Dict[str, ChannelModel],
+) -> None:
+    """Runs natural `collect_channel_flagged_messages` scan when `include_scenes=False`."""
+    from db import curation_service
+    from fix_bad_messages import collect_channel_flagged_messages
+
+    admin_cfg = raw_cfg.get("admin") or {}
+    event_targets = expand_category_names(admin_cfg.get("eventCategories") or []) | {"events_category"}
+    chatroom_targets = expand_category_names(admin_cfg.get("chatroomCategories") or [])
+    cat_by_pk = {ch.pk: ch for ch in channel_map.values() if ch.type == "GuildCategory"}
+    chan_by_pk = {ch.pk: ch for ch in channel_map.values() if ch.type != "GuildCategory"}
+
+    preserved_msg_ids = curation_service.get_preserved_flagged_message_ids(backup_id, backup_path.as_posix())
+    all_flagged: List[Dict[str, Any]] = []
+
+    for ch in channel_map.values():
+        if ch.type == "GuildCategory" or not ch.path:
+            continue
+        parent = cat_by_pk.get(ch.parent_pk)
+        if parent is None and ch.parent_pk in chan_by_pk:
+            parent = cat_by_pk.get(chan_by_pk[ch.parent_pk].parent_pk)
+        cat_did = str(parent.discord_id) if parent else ""
+        cat_name = str(parent.name) if parent else ""
+        if category_matches(cat_did, cat_name, chatroom_targets) or category_matches(cat_did, cat_name, event_targets):
+            continue
+        f_path = resolve_channel_json_candidate(backup_path.as_posix(), ch.path)
+        if f_path is None:
+            continue
+        raw_msgs = (t.load_from_json(f_path.as_posix()) or {}).get("messages", [])
+        all_flagged.extend(
+            collect_channel_flagged_messages(
+                raw_messages=raw_msgs,
+                channel_id=str(ch.discord_id),
+                scenes=[],
+                preserved_msg_ids=preserved_msg_ids,
+            )
+        )
+
+    curation_service.save_flagged_messages(
+        backup_id=backup_id,
+        base_path=backup_path.as_posix(),
+        flagged_items=all_flagged,
+        debug_files=False,
+    )
+
+
 def seed_test_backup(
-    backup_id: str = "1791895360",
+    backup_id: str = TEST_BACKUP_ID,
     backup_path: Optional[str] = None,
     backup: Optional[Dict[str, Any]] = None,
     storage_mode: Optional[str] = None,
@@ -715,15 +1006,15 @@ def seed_test_backup(
         backup = next((b for b in t.get_backups_index() if str(b["backup_id"]) == str(backup_id)), None)
         if (
             not backup
-            and str(backup_id) == "1791895360"
-            and (resolved_root / "Backups" / "Elysium-sql-tests").exists()
+            and str(backup_id) == TEST_BACKUP_ID
+            and (resolved_root / "Backups" / TEST_BACKUP_NAME).exists()
         ):
             backup = {
-                "backup_id": "1791895360",
-                "backup_name": "Elysium-sql-tests",
-                "server_id": "857848490683269161",
-                "server_name": "(+18) Diabolik: Elysium",
-                "path": "Backups/Elysium-sql-tests",
+                "backup_id": TEST_BACKUP_ID,
+                "backup_name": TEST_BACKUP_NAME,
+                "server_id": TEST_SERVER_ID,
+                "server_name": TEST_SERVER_NAME,
+                "path": f"Backups/{TEST_BACKUP_NAME}",
             }
         if not backup and not backup_path:
             raise exc.BackupError(f"Backup ID '{backup_id}' not found in index")
@@ -742,14 +1033,16 @@ def seed_test_backup(
     char_file = resolve_info_file(b_path, "character_list.json")
     character_list = t.load_from_json(char_file.as_posix()) if char_file else []
 
+    seed_curation = _load_seed_curation(b_path)
+
+    # Legacy Info/*.json fallbacks kept only for seed_v5_test_backup() / pre-curation fixture compatibility
     fixed_file = resolve_info_file(b_path, "fixed_messages.json")
     fixed_messages = t.load_from_json(fixed_file.as_posix()) if fixed_file else {}
-
     bad_file = resolve_info_file(b_path, "bad_messages.json")
     bad_messages = t.load_from_json(bad_file.as_posix()) if bad_file else {}
-
     bad_end_file = resolve_info_file(b_path, "bad_end_messages.json")
     bad_end_messages = t.load_from_json(bad_end_file.as_posix()) if bad_end_file else {}
+    has_legacy_curated = bool(fixed_file or bad_file or bad_end_file) and not bool(seed_curation)
 
     cfg_file = (b_path / "backup_config.json") if (b_path / "backup_config.json").is_file() else resolve_info_file(b_path, "backup_config.json")
     raw_cfg = t.load_from_json(cfg_file.as_posix()) if cfg_file else {}
@@ -808,14 +1101,17 @@ def seed_test_backup(
         "seen_discord_users_count": 0,
     }
 
+    now_utc = datetime.now(timezone.utc)
+    writer_links = seed_curation.get("writer_discord_links") if isinstance(seed_curation.get("writer_discord_links"), dict) else {}
+
     with db_session(backup_id=b_id, backup_path=b_path.as_posix()) as session:
         session.add(SchemaVersionModel(
             version=CURRENT_SCHEMA_VERSION,
-            applied_at=datetime.now(timezone.utc),
+            applied_at=now_utc,
             description=f"Seeded Schema v{CURRENT_SCHEMA_VERSION} test backup",
         ))
 
-        created_at = parse_datetime(backup_info.get("updated_at") or backup_info.get("exported_at")) or datetime.now(timezone.utc)
+        created_at = parse_datetime(backup_info.get("updated_at") or backup_info.get("exported_at")) or now_utc
         server_id = str((backup or {}).get("server_id") or backup_info.get("id") or "")
         server_name = str((backup or {}).get("server_name") or backup_info.get("name") or "")
 
@@ -854,18 +1150,20 @@ def seed_test_backup(
         backup_model.channels_total = len(non_cat_channels)
         backup_model.channels_done = len(non_cat_channels)
 
-        _, char_name_to_id, char_counts = _seed_writers_and_characters(session, b_id, character_list)
+        _, _, char_counts = _seed_writers_and_characters(session, b_id, character_list, writer_links=writer_links)
         report_metrics.update(char_counts)
 
-        # Curated overrides & flagged messages
-        now_utc = datetime.now(timezone.utc)
-        flagged_authors_for_seen: List[Dict[str, Any]] = []
+        flagged_authors_for_seen = _apply_seed_curation_pre_index(
+            session, b_id, seed_curation, channel_map, now_utc
+        )
 
+        # Legacy fallback for seed_v5_test_backup() / pre-curation fixtures when explicitly present
         if isinstance(fixed_messages, dict):
             for msg_id, data in fixed_messages.items():
                 content_val = data.get("content", "")
                 author_val = data.get("author", {})
-                o_flags = compute_skeleton_flags({"type": "Default", "content": content_val, "author": author_val})
+                o_aid = int(author_val["id"]) if isinstance(author_val, dict) and str(author_val.get("id") or "").isdigit() else None
+                o_flags = compute_skeleton_flags({"type": "Default", "content": content_val, "author": author_val}, author_id=o_aid)
                 session.add(FlaggedMessageModel(
                     backup_id=b_id,
                     message_id=str(msg_id),
@@ -882,7 +1180,6 @@ def seed_test_backup(
                     resolved_at=now_utc,
                     resolved_note="Seeded from fixed_messages.json",
                 ))
-                report_metrics["flagged_messages_count"] += 1
 
         for src_dict, fkind in (
             (bad_messages, FlaggedKind.FAILED_TUPPER.value),
@@ -909,57 +1206,55 @@ def seed_test_backup(
                         author=author_val,
                         flagged_at=now_utc,
                     ))
-                    report_metrics["flagged_messages_count"] += 1
 
-        seen_users_from_json: Dict[str, Dict[str, Any]] = {}
-        if include_skeletons:
-            _, seen_users_from_json = _populate_skeletons_and_collect_users(
-                backup_id=b_id,
-                backup_path=b_path.as_posix(),
-                channels=list(channel_map.values()),
-                char_name_to_id=char_name_to_id,
-                rebuild_skeletons=True,
-            )
-
-        # Populate SeenDiscordUserModel
-        seen_merged: Dict[str, Dict[str, Any]] = dict(seen_users_from_json)
-        for author_dict in flagged_authors_for_seen:
-            raw_aid = str(author_dict.get("id") or "").strip()
-            if not raw_aid.isdigit() or int(raw_aid) < TUPPER_ID_MAX or bool(author_dict.get("isBot")):
-                continue
-            if raw_aid not in seen_merged:
-                seen_merged[raw_aid] = {
-                    "discord_user_id": raw_aid,
-                    "username": str(author_dict.get("name") or f"User #{raw_aid}"),
-                    "global_name": None,
-                    "nickname": str(author_dict["nickname"]) if author_dict.get("nickname") else None,
-                    "message_count": 1,
-                    "last_seen_at": now_utc,
-                }
-        for aid_key, u_info in seen_merged.items():
-            session.add(SeenDiscordUserModel(
-                backup_id=b_id,
-                discord_user_id=aid_key,
-                username=u_info["username"],
-                global_name=u_info.get("global_name"),
-                nickname=u_info.get("nickname"),
-                is_current_member=False,
-                message_count=int(u_info.get("message_count") or 0),
-                last_seen_at=u_info.get("last_seen_at"),
-            ))
-            report_metrics["seen_discord_users_count"] += 1
+        new_chars_count, seen_count = _populate_skeletons_and_seen_users(
+            session=session,
+            backup_id=b_id,
+            backup_path=b_path,
+            channels=list(channel_map.values()),
+            character_list=character_list,
+            include_skeletons=include_skeletons,
+            flagged_authors_for_seen=flagged_authors_for_seen,
+            now_utc=now_utc,
+        )
+        report_metrics["characters_count"] += new_chars_count
+        report_metrics["seen_discord_users_count"] = seen_count
 
     t.invalidate_backups_index_cache()
 
-    if include_scenes and (b_path / "Data").is_dir():
-        from models.backup_context import BackupContext
-        from index_scenes import index_scenes
+    if (b_path / "Data").is_dir():
+        if include_scenes:
+            from models.backup_context import BackupContext
+            from index_scenes import index_scenes
 
-        ctx = BackupContext.create(backup_id=b_id, backup_path=b_path.as_posix())
-        with BackupContext.activate(context=ctx):
-            index_scenes(backup_id=b_id, backup_path=b_path.as_posix())
+            ctx = BackupContext.create(backup_id=b_id, backup_path=b_path.as_posix())
+            with BackupContext.activate(context=ctx):
+                index_scenes(
+                    backup_id=b_id,
+                    backup_path=b_path.as_posix(),
+                    rescan_json=not has_legacy_curated,
+                )
+        elif not has_legacy_curated:
+            with db_session(backup_id=b_id, backup_path=b_path.as_posix()) as session:
+                chans = session.query(ChannelModel).filter(ChannelModel.backup_id == b_id).all()
+                ch_map_live = {str(ch.discord_id): ch for ch in chans}
+                _run_fix_bad_messages_for_seed(b_id, b_path, raw_cfg, ch_map_live)
 
         with db_session(backup_id=b_id, backup_path=b_path.as_posix()) as session:
+            if include_scenes and seed_curation:
+                chans = session.query(ChannelModel).filter(ChannelModel.backup_id == b_id).all()
+                ch_map_live = {str(ch.discord_id): ch for ch in chans}
+                _apply_seed_curation_post_index(session, b_id, seed_curation, ch_map_live, now_utc)
+                session.flush()
+
+            report_metrics["characters_count"] = session.query(CharacterModel).filter(
+                CharacterModel.backup_id == b_id,
+                CharacterModel.parent_pk.is_(None),
+            ).count()
+            report_metrics["tuppers_count"] = session.query(CharacterModel).filter(
+                CharacterModel.backup_id == b_id,
+                CharacterModel.parent_pk.isnot(None),
+            ).count()
             report_metrics["scenes_count"] = session.query(SceneModel).filter(
                 SceneModel.backup_id == b_id,
                 SceneModel.kind == SceneKind.SCENE.value,
@@ -968,8 +1263,14 @@ def seed_test_backup(
                 SceneModel.backup_id == b_id,
                 SceneModel.kind == SceneKind.SESSION.value,
             ).count()
+            report_metrics["events_count"] = session.query(EventModel).filter(
+                EventModel.backup_id == b_id,
+            ).count()
             report_metrics["scene_issues_count"] = session.query(SceneIssueModel).filter(
                 SceneIssueModel.backup_id == b_id,
+            ).count()
+            report_metrics["flagged_messages_count"] = session.query(FlaggedMessageModel).filter(
+                FlaggedMessageModel.backup_id == b_id,
             ).count()
 
     if not skip_snapshots:

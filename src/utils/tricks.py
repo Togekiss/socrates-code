@@ -132,13 +132,13 @@ _cache_lock = threading.RLock()
 _backups_index_cache: Dict[str, Any] = {"key": None, "data": None}
 _debug_files_cache: Dict[str, Tuple[Optional[float], bool]] = {}
 
-_ELYSIUM_TEST_BACKUP_ID = "1791895360"
-_ELYSIUM_TEST_FIXTURE_ENTRY: Dict[str, str] = {
-    "backup_id": _ELYSIUM_TEST_BACKUP_ID,
-    "backup_name": "Elysium-sql-tests",
-    "server_id": "857848490683269161",
-    "server_name": "(+18) Diabolik: Elysium",
-    "path": "Backups/Elysium-sql-tests",
+_TEST_BACKUP_ID = "2026120501"
+_TEST_FIXTURE_ENTRY: Dict[str, str] = {
+    "backup_id": _TEST_BACKUP_ID,
+    "backup_name": "testing-codex",
+    "server_id": "910000000000000001",
+    "server_name": "Hogwarts University",
+    "path": "Backups/testing-codex",
 }
 
 
@@ -172,8 +172,8 @@ def _invalidate_json_caches(resolved_path: Optional[str] = None) -> None:
         _debug_files_cache.pop(norm, None)
 
 
-def _has_unseeded_elysium_test_dir(backups_dir: Path) -> bool:
-    test_dir = backups_dir / "Elysium-sql-tests"
+def _has_unseeded_test_dir(backups_dir: Path) -> bool:
+    test_dir = backups_dir / "testing-codex"
     if not test_dir.is_dir():
         return False
     return (test_dir / "Info").is_dir() or (test_dir / "backup_config.json").is_file()
@@ -317,7 +317,7 @@ def get_backups_index():
         discovered_targets.append((child.name, active_sqlite, mtime_ns))
 
     backups_dir_str = backups_dir.resolve().as_posix()
-    has_unseeded_test_dir = _has_unseeded_elysium_test_dir(backups_dir)
+    has_unseeded_test_dir = _has_unseeded_test_dir(backups_dir)
 
     if discovered_targets:
         sqlite_key = tuple((p.as_posix(), m_ns) for _, p, m_ns in discovered_targets)
@@ -338,9 +338,9 @@ def get_backups_index():
                 entries.append(entry)
 
         if has_unseeded_test_dir and not any(
-            str(e.get("backup_id")) == _ELYSIUM_TEST_BACKUP_ID for e in entries
+            str(e.get("backup_id")) == _TEST_BACKUP_ID for e in entries
         ):
-            entries.append(dict(_ELYSIUM_TEST_FIXTURE_ENTRY))
+            entries.append(dict(_TEST_FIXTURE_ENTRY))
 
         with _cache_lock:
             if all_mtimes_valid:
@@ -374,7 +374,7 @@ def get_backups_index():
             return [dict(b) if isinstance(b, dict) else b for b in entries]
 
     if has_unseeded_test_dir:
-        return [dict(_ELYSIUM_TEST_FIXTURE_ENTRY)]
+        return [dict(_TEST_FIXTURE_ENTRY)]
 
     return []
 
@@ -397,10 +397,10 @@ def get_backup_path(backup_id: str) -> str:
                 raise exc.BackupError(f"Unsafe backup path for '{safe_id}': {e}") from e
             return safe_path.as_posix()
 
-    if safe_id == _ELYSIUM_TEST_BACKUP_ID:
-        test_dir = Path(data_root) / "Backups" / "Elysium-sql-tests"
+    if safe_id == _TEST_BACKUP_ID:
+        test_dir = Path(data_root) / "Backups" / "testing-codex"
         if test_dir.is_dir():
-            return ensure_safe_backup_path("Backups/Elysium-sql-tests", data_root).as_posix()
+            return ensure_safe_backup_path("Backups/testing-codex", data_root).as_posix()
 
     raise exc.BackupError(f"Backup ID '{safe_id}' not found in index")
 

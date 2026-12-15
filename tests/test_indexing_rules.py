@@ -18,6 +18,34 @@ from fastapi import HTTPException
 from tests.test_env import skip_in_production_or_missing_fixture
 DATA_ROOT = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
 from tests.reset_test_backup import reset_test_backup
+from tests.fixture_constants import (
+    BASE_EVENTS_COUNT,
+    BASE_EVENT_SEGMENTS_COUNT,
+    BASE_RP_SCENES_COUNT,
+    BASE_SESSIONS_COUNT,
+    CAT_CURRENT_EVENT_ID,
+    CAT_EVENT_STORAGE_ID,
+    CAT_RP_BAR_ID,
+    CAT_TEXT_AND_CALLS_ID,
+    CH_BACK_BOOTHS_ID,
+    CH_BACK_BOOTHS_NAME,
+    CH_PUB_COUNTER_ID,
+    CH_PUB_COUNTER_NAME,
+    CH_WINTER_GALA_ID,
+    GALA_PINNED_MSG_ID,
+    GALA_PIN_SYSTEM_MSG_ID,
+    PUB_COUNTER_AUTO_SPLIT_BOUNDARY_MSG_ID,
+    PUB_COUNTER_EMBED_MSG_ID,
+    PUB_COUNTER_FIRST_MSG_ID,
+    PUB_COUNTER_REPLY_MSG_ID,
+    PUB_COUNTER_SPLIT_S1_MID_MSG_ID,
+    PUB_COUNTER_SPLIT_S6_MSG_ID,
+    PUB_COUNTER_STICKER_MSG_ID,
+    TEST_BACKUP_ID,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+    TEST_SERVER_NAME,
+)
 import utils.tricks as t
 import utils.exceptions as exc
 from db.models import (
@@ -52,7 +80,7 @@ class TestSceneCurationOperations(unittest.TestCase):
     re-indexing hooks, and survival of resolved issues across runs.
     """
 
-    BACKUP_ID = "1791895360"
+    BACKUP_ID = TEST_BACKUP_ID
 
     @classmethod
     def setUpClass(cls):
@@ -75,11 +103,11 @@ class TestSceneCurationOperations(unittest.TestCase):
     def test_01_merge_auto_split_scenes(self):
         """Tests merging two adjacent scenes flagged by an auto_split issue via resolve(merged)."""
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
-            # Get adjacent scenes in barside channel (scenes 1 and 2)
+            # Get adjacent scenes in pub-counter channel (scenes 1 and 2)
             scenes = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .order_by(SceneModel.start_index)
                 .all()
             )
@@ -148,11 +176,17 @@ class TestSceneCurationOperations(unittest.TestCase):
     def test_02_split_soft_boundary_scene(self):
         """Tests splitting a single scene flagged by a soft_boundary issue at candidate point."""
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
+            cand_idx = 215
+            cand_mid = PUB_COUNTER_SPLIT_S6_MSG_ID
             scene = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
-                .order_by(SceneModel.start_index.desc())
+                .filter(
+                    SceneModel.backup_id == self.BACKUP_ID,
+                    ChannelModel.name == CH_PUB_COUNTER_NAME,
+                    SceneModel.start_index <= cand_idx,
+                    SceneModel.end_index >= cand_idx,
+                )
                 .first()
             )
             self.assertIsNotNone(scene)
@@ -161,10 +195,6 @@ class TestSceneCurationOperations(unittest.TestCase):
             orig_s_start_mid = scene.start_message_id
             orig_s_end_mid = scene.end_message_id
             orig_msg_count = scene.message_count
-
-            # Candidate index 210
-            cand_idx = 210
-            cand_mid = "1128073156926656512"
 
             issue = SceneIssueModel(
                 backup_id=self.BACKUP_ID,
@@ -295,8 +325,8 @@ class TestSceneCurationOperations(unittest.TestCase):
                 scene_pk=None,
                 kind=IssueKind.AUTO_SPLIT.value,
                 reason="separate_roster",
-                candidate_message_id="1051700736016265286",
-                candidate_index=51,
+                candidate_message_id=PUB_COUNTER_AUTO_SPLIT_BOUNDARY_MSG_ID,
+                candidate_index=45,
                 created_at=datetime.now(timezone.utc),
                 resolved_at=datetime.now(timezone.utc),
                 resolution=IssueResolution.MERGED.value,
@@ -308,8 +338,8 @@ class TestSceneCurationOperations(unittest.TestCase):
                 scene_pk=None,
                 kind=IssueKind.SOFT_BOUNDARY.value,
                 reason="roster_change",
-                candidate_message_id="1128073156926656512",
-                candidate_index=210,
+                candidate_message_id=PUB_COUNTER_SPLIT_S6_MSG_ID,
+                candidate_index=215,
                 created_at=datetime.now(timezone.utc),
                 resolved_at=datetime.now(timezone.utc),
                 resolution=IssueResolution.SPLIT.value,
@@ -452,11 +482,11 @@ class TestSceneCurationOperations(unittest.TestCase):
         seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
-            # Get scenes 1 and 2 in barside
+            # Get scenes 1 and 2 in pub-counter
             scenes = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .order_by(SceneModel.start_index)
                 .all()
             )
@@ -519,19 +549,22 @@ class TestSceneCurationOperations(unittest.TestCase):
         seed_test_backup(self.BACKUP_ID)
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
+            cand_idx = 215
+            cand_mid = PUB_COUNTER_SPLIT_S6_MSG_ID
             scene = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
-                .order_by(SceneModel.start_index.desc())
+                .filter(
+                    SceneModel.backup_id == self.BACKUP_ID,
+                    ChannelModel.name == CH_PUB_COUNTER_NAME,
+                    SceneModel.start_index <= cand_idx,
+                    SceneModel.end_index >= cand_idx,
+                )
                 .first()
             )
             orig_bounds = (scene.pk, scene.start_index, scene.end_index, scene.start_message_id, scene.end_message_id, scene.status)
             orig_parts = {p.character_pk for p in scene.participants}
             s_pk = scene.pk
-
-            cand_idx = 210
-            cand_mid = "1128073156926656512"
 
             issue = SceneIssueModel(
                 backup_id=self.BACKUP_ID,
@@ -575,8 +608,8 @@ class TestSceneCurationOperations(unittest.TestCase):
 
         with db_session(backup_id=self.BACKUP_ID, backup_path=self.backup_path) as session:
             # Get two distinct channels
-            chan1 = session.query(ChannelModel).filter_by(name="barside").first()
-            chan2 = session.query(ChannelModel).filter_by(name="back-of-bar").first()
+            chan1 = session.query(ChannelModel).filter_by(name=CH_PUB_COUNTER_NAME).first()
+            chan2 = session.query(ChannelModel).filter_by(name=CH_BACK_BOOTHS_NAME).first()
             self.assertIsNotNone(chan1)
             self.assertIsNotNone(chan2)
             c1_pk, c2_pk = chan1.pk, chan2.pk
@@ -660,7 +693,7 @@ class TestSceneCurationOperations(unittest.TestCase):
             scene = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .first()
             )
             # Ensure starting status is closed
@@ -668,8 +701,8 @@ class TestSceneCurationOperations(unittest.TestCase):
             session.commit()
             s_pk = scene.pk
 
-            cand_idx = 15
-            cand_mid = "1019416174397763624"
+            cand_idx = 16
+            cand_mid = PUB_COUNTER_SPLIT_S1_MID_MSG_ID
             issue = SceneIssueModel(
                 backup_id=self.BACKUP_ID,
                 scene_pk=s_pk,
@@ -704,7 +737,7 @@ class TestSceneCurationOperations(unittest.TestCase):
             scene = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .order_by(SceneModel.start_index.desc())
                 .first()
             )
@@ -713,7 +746,7 @@ class TestSceneCurationOperations(unittest.TestCase):
                 scene_pk=scene.pk,
                 kind=IssueKind.SOFT_BOUNDARY.value,
                 reason="roster_change",
-                candidate_message_id="1018678482202542151",
+                candidate_message_id=PUB_COUNTER_FIRST_MSG_ID,
                 candidate_index=0,  # Message 0 is outside this scene!
                 created_at=datetime.now(timezone.utc),
             )
@@ -735,7 +768,7 @@ class TestSceneCurationOperations(unittest.TestCase):
             scenes = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .order_by(SceneModel.start_index)
                 .all()
             )
@@ -756,7 +789,7 @@ class TestSceneCurationOperations(unittest.TestCase):
             chan2_scene = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "back-of-bar")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_BACK_BOOTHS_NAME)
                 .first()
             )
             issue_cross_chan = SceneIssueModel(
@@ -796,12 +829,12 @@ class TestSceneCurationOperations(unittest.TestCase):
             before_count = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .count()
             )
             issue = (
                 session.query(SceneIssueModel)
-                .filter_by(backup_id=self.BACKUP_ID, kind=IssueKind.AUTO_SPLIT.value)
+                .filter_by(backup_id=self.BACKUP_ID, kind=IssueKind.AUTO_SPLIT.value, resolution=None)
                 .first()
             )
             self.assertIsNotNone(issue)
@@ -814,7 +847,7 @@ class TestSceneCurationOperations(unittest.TestCase):
             after_merge_count = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .count()
             )
             self.assertEqual(after_merge_count, before_count - 1)
@@ -827,7 +860,7 @@ class TestSceneCurationOperations(unittest.TestCase):
             after_reindex_count = (
                 session.query(SceneModel)
                 .join(ChannelModel, SceneModel.channel_pk == ChannelModel.pk)
-                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == "barside")
+                .filter(SceneModel.backup_id == self.BACKUP_ID, ChannelModel.name == CH_PUB_COUNTER_NAME)
                 .count()
             )
             self.assertEqual(after_reindex_count, after_merge_count, "Scene count must remain merged across index_scenes()")
@@ -954,9 +987,10 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
             }
 
     def test_skeleton_vs_json_indexing_parity_and_rescan_json(self):
-        from db.session import get_skeleton_sqlite_path, get_sqlite_path
+        from db.session import get_skeleton_sqlite_path, get_sqlite_path, skeleton_db_session
+        from db.skeleton_models import MessageSkeletonModel, SkeletonFlags
 
-        clean_src = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
+        clean_src = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME
         bid = "888000111"
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -973,8 +1007,8 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
                         "path": full_dir.as_posix(),
                         "backup_id": bid,
                         "backup_name": "ParityTest",
-                        "server_id": "857848490683269161",
-                        "server_name": "Diabolik: Elysium",
+                        "server_id": TEST_SERVER_ID,
+                        "server_name": TEST_SERVER_NAME,
                     },
                     include_scenes=False,
                     include_skeletons=False,
@@ -990,10 +1024,29 @@ class TestSkeletonParityAndRescanJson(unittest.TestCase):
                     "rescan_json=True must populate skeletons.sqlite from Data/*.json",
                 )
                 json_snap = self._snapshot_indexed_state(bid, full_dir.as_posix())
-                self.assertEqual(len(json_snap["rp"]), 13)
-                self.assertEqual(len(json_snap["sessions"]), 121)
-                self.assertEqual(len(json_snap["events"]), 4)
-                self.assertEqual(len(json_snap["event_segments"]), 7)
+                self.assertEqual(len(json_snap["rp"]), BASE_RP_SCENES_COUNT)
+                self.assertEqual(len(json_snap["sessions"]), BASE_SESSIONS_COUNT)
+                self.assertEqual(len(json_snap["events"]), BASE_EVENTS_COUNT)
+                self.assertEqual(len(json_snap["event_segments"]), BASE_EVENT_SEGMENTS_COUNT)
+
+                # Verify skeleton flags on injected Reply / embed / sticker / pinned event messages
+                with skeleton_db_session(backup_id=bid, backup_path=full_dir.as_posix()) as sk_s:
+                    sk_embed = sk_s.query(MessageSkeletonModel).filter_by(message_id=int(PUB_COUNTER_EMBED_MSG_ID)).one()
+                    self.assertNotEqual(sk_embed.flags & int(SkeletonFlags.IS_DEFAULT), 0)
+                    self.assertNotEqual(sk_embed.flags & int(SkeletonFlags.IS_TUPPER), 0)
+
+                    sk_reply = sk_s.query(MessageSkeletonModel).filter_by(message_id=int(PUB_COUNTER_REPLY_MSG_ID)).one()
+                    self.assertEqual(sk_reply.flags & int(SkeletonFlags.IS_DEFAULT), 0)
+
+                    sk_sticker = sk_s.query(MessageSkeletonModel).filter_by(message_id=int(PUB_COUNTER_STICKER_MSG_ID)).one()
+                    self.assertNotEqual(sk_sticker.flags & int(SkeletonFlags.IS_DEFAULT), 0)
+                    self.assertEqual(sk_sticker.flags & int(SkeletonFlags.IS_TUPPER), 0)
+
+                    sk_pinned = sk_s.query(MessageSkeletonModel).filter_by(message_id=int(GALA_PINNED_MSG_ID)).one()
+                    self.assertNotEqual(sk_pinned.flags & int(SkeletonFlags.IS_DEFAULT), 0)
+
+                    sk_pin_sys = sk_s.query(MessageSkeletonModel).filter_by(message_id=int(GALA_PIN_SYSTEM_MSG_ID)).one()
+                    self.assertEqual(sk_pin_sys.flags & int(SkeletonFlags.IS_DEFAULT), 0)
                 close_all_engines()
 
                 # Copy ONLY DBs + backup_config.json (NO Data/ JSONs) to verify 100% skeleton execution
@@ -1086,12 +1139,12 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
         from db.config_service import load_backup_config_dict, save_backup_config_dict
         from db.models import EventModel, IssueReason, SceneKind
 
-        clean_src = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
+        clean_src = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME
         bid = "888000311"
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             try:
-                work_dir = Path(tmp_dir) / "elysium_copy"
+                work_dir = Path(tmp_dir) / "testing_codex_copy"
                 shutil.copytree(clean_src, work_dir)
                 if (work_dir / "Update").exists():
                     shutil.rmtree(work_dir / "Update")
@@ -1103,8 +1156,8 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
                         "path": work_dir.as_posix(),
                         "backup_id": bid,
                         "backup_name": "Phase3RescanFallback",
-                        "server_id": "857848490683269161",
-                        "server_name": "Diabolik: Elysium",
+                        "server_id": TEST_SERVER_ID,
+                        "server_name": TEST_SERVER_NAME,
                     },
                     include_scenes=False,
                     include_skeletons=False,
@@ -1117,27 +1170,27 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
 
                     # Delete ONE RP channel's JSON file & mark ONE event channel as is_deleted=True (also remove its JSON)
                     with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
-                        barside = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1013915163423932496").one()
-                        barside_pk = barside.pk
-                        barside_json = work_dir / "Data" / str(barside.path)
-                        ev_ch = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1008065681998221352").one()
+                        pub_counter = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CH_PUB_COUNTER_ID).one()
+                        pub_counter_pk = pub_counter.pk
+                        pub_counter_json = work_dir / "Data" / str(pub_counter.path)
+                        ev_ch = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CH_WINTER_GALA_ID).one()
                         ev_ch.is_deleted = True
                         ev_ch_pk = ev_ch.pk
                         ev_json = work_dir / "Data" / str(ev_ch.path)
 
-                    self.assertTrue(barside_json.is_file())
-                    os.remove(barside_json)
+                    self.assertTrue(pub_counter_json.is_file())
+                    os.remove(pub_counter_json)
                     if ev_json.is_file():
                         os.remove(ev_json)
 
                     # D7b + A2: rescan_json=True falls back to skeletons.sqlite for missing JSONs
-                    # without clearing scenes or setting is_deleted=True on barside
+                    # without clearing scenes or setting is_deleted=True on pub-counter
                     index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=True)
                     with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
-                        barside = session.get(ChannelModel, barside_pk)
-                        self.assertFalse(barside.is_deleted)
+                        pub_counter = session.get(ChannelModel, pub_counter_pk)
+                        self.assertFalse(pub_counter.is_deleted)
                         self.assertGreater(
-                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.SCENE.value).count(),
+                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=pub_counter_pk, kind=SceneKind.SCENE.value).count(),
                             0,
                         )
                         self.assertGreater(
@@ -1146,21 +1199,21 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
                         )
                         self.assertGreater(session.query(EventModel).filter_by(backup_id=bid).count(), 0)
 
-                        # Seed resolved 'merged' issue on barside boundary before moving its category -> chatroom
-                        barside_scenes = (
+                        # Seed resolved 'merged' issue on pub-counter boundary before moving RP categories -> chatroom
+                        pub_scenes = (
                             session.query(SceneModel)
-                            .filter_by(backup_id=bid, channel_pk=barside_pk)
+                            .filter_by(backup_id=bid, channel_pk=pub_counter_pk)
                             .order_by(SceneModel.pk.asc())
                             .all()
                         )
-                        target_sc = barside_scenes[1] if len(barside_scenes) > 1 else barside_scenes[0]
+                        target_sc = pub_scenes[1] if len(pub_scenes) > 1 else pub_scenes[0]
                         cand_mid = str(target_sc.start_message_id)
                         now_dt = datetime.now(timezone.utc)
                         session.add(
                             SceneIssueModel(
                                 backup_id=bid,
-                                scene_pk=barside_scenes[0].pk,
-                                next_scene_pk=target_sc.pk if target_sc.pk != barside_scenes[0].pk else None,
+                                scene_pk=pub_scenes[0].pk,
+                                next_scene_pk=target_sc.pk if target_sc.pk != pub_scenes[0].pk else None,
                                 candidate_message_id=cand_mid,
                                 kind=IssueKind.AUTO_SPLIT.value,
                                 reason=IssueReason.ROSTER_CHANGE.value,
@@ -1170,9 +1223,11 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
                             )
                         )
 
-                    # C2 + C4: Switch the ONLY RP category (1019770957172326470) into chatroomCategories
+                    # C2 + C4: Switch ALL RP categories (The Three Broomsticks Pub & Texts and Calls) into chatroomCategories
                     cfg = load_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix())
-                    cfg["admin"]["chatroomCategories"] = list(set(cfg["admin"].get("chatroomCategories") or []) | {"1019770957172326470"})
+                    cfg["admin"]["chatroomCategories"] = list(
+                        set(cfg["admin"].get("chatroomCategories") or []) | {CAT_RP_BAR_ID, CAT_TEXT_AND_CALLS_ID}
+                    )
                     save_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix(), config_data=cfg)
 
                     index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=False)
@@ -1183,7 +1238,7 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
                             "Removing last RP category must leave 0 ghost RP scenes (C2)",
                         )
                         self.assertGreater(
-                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.SESSION.value).count(),
+                            session.query(SceneModel).filter_by(backup_id=bid, channel_pk=pub_counter_pk, kind=SceneKind.SESSION.value).count(),
                             0,
                         )
                         iss = session.query(SceneIssueModel).filter_by(
@@ -1196,22 +1251,22 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
                     # Offline Re-index (C4/C5): chatroom -> event -> RP and "is_deleted": true -> SkeletonFlags.IS_DELETED
                     cfg["admin"]["chatroomCategories"] = [
                         cid for cid in (cfg["admin"].get("chatroomCategories") or [])
-                        if cid != "1019770957172326470"
+                        if cid not in {CAT_RP_BAR_ID, CAT_TEXT_AND_CALLS_ID}
                     ]
-                    cfg["admin"]["eventCategories"] = list(set(cfg["admin"].get("eventCategories") or []) | {"1019770957172326470"})
+                    cfg["admin"]["eventCategories"] = list(set(cfg["admin"].get("eventCategories") or []) | {CAT_RP_BAR_ID})
                     save_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix(), config_data=cfg)
                     index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=False)
                     with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
-                        self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), 121)
-                        self.assertGreater(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.EVENT.value).count(), 0)
+                        self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, kind=SceneKind.SESSION.value).count(), BASE_SESSIONS_COUNT)
+                        self.assertGreater(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=pub_counter_pk, kind=SceneKind.EVENT.value).count(), 0)
 
-                    # Event -> RP offline re-index removes event segments for 1019770957172326470 cleanly
-                    cfg["admin"]["eventCategories"] = ["1008065547155558431", "987749861963214878"]
+                    # Event -> RP offline re-index removes event segments for CAT_RP_BAR_ID cleanly
+                    cfg["admin"]["eventCategories"] = [CAT_CURRENT_EVENT_ID, CAT_EVENT_STORAGE_ID]
                     save_backup_config_dict(backup_id=bid, backup_path=work_dir.as_posix(), config_data=cfg)
                     index_scenes(backup_id=bid, backup_path=work_dir.as_posix(), rescan_json=False)
                     with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
-                        self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.EVENT.value).count(), 0)
-                        self.assertGreater(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=barside_pk, kind=SceneKind.SCENE.value).count(), 0)
+                        self.assertEqual(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=pub_counter_pk, kind=SceneKind.EVENT.value).count(), 0)
+                        self.assertGreater(session.query(SceneModel).filter_by(backup_id=bid, channel_pk=pub_counter_pk, kind=SceneKind.SCENE.value).count(), 0)
 
                     # "is_deleted": true inside Data/*.json sets SkeletonFlags.IS_DELETED on rescan_json=True
                     import json
@@ -1219,7 +1274,7 @@ class TestOfflineReindexAndSessionsMerge(unittest.TestCase):
                     from db.skeleton_models import MessageSkeletonModel, SkeletonFlags
 
                     with db_session(backup_id=bid, backup_path=work_dir.as_posix()) as session:
-                        bob = session.query(ChannelModel).filter_by(backup_id=bid, discord_id="1019771259896205382").one()
+                        bob = session.query(ChannelModel).filter_by(backup_id=bid, discord_id=CH_BACK_BOOTHS_ID).one()
                         bob_json = work_dir / "Data" / str(bob.path)
                         bob_did = int(bob.discord_id)
                     bob_payload = json.loads(bob_json.read_text(encoding="utf-8"))

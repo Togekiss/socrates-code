@@ -14,6 +14,10 @@ for p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from tests.fixture_constants import (  # noqa: E402
+    TEST_BACKUP_ID as FIXTURE_TEST_BACKUP_ID,
+    TEST_SERVER_ID,
+)
 from tests.test_env import (  # noqa: E402
     STRONG_TEST_SECRET,
     make_jwt,
@@ -64,7 +68,7 @@ from models import SceneManager  # noqa: E402
 class TestMaintenanceAndDeleteEndpoints(unittest.TestCase):
     """Tests maintenance REST routes, single manual deletes, check_not_syncing (syncing & paused), and audit entries."""
 
-    GUILD_ID = "857848490683269161"
+    GUILD_ID = TEST_SERVER_ID
     ADMIN_ROLE = "100000000000000001"
     CURATOR_ROLE = "100000000000000002"
     VIEWER_UID = "9003"
@@ -410,7 +414,7 @@ class TestMaintenanceCleanup(unittest.TestCase):
                 BackupModel(
                     backup_id=bid,
                     backup_name=f"Backup_{bid}",
-                    server_id="857848490683269161",
+                    server_id=TEST_SERVER_ID,
                     server_name="Test Guild",
                     debug_files=debug_files,
                 )
@@ -911,7 +915,7 @@ class TestMaintenanceCleanup(unittest.TestCase):
 class TestSyncLockGuards(unittest.TestCase):
     """Tests check_not_syncing blocks mutations while allowing read-only queries."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = FIXTURE_TEST_BACKUP_ID
 
     def setUp(self):
         reset_test_backup()

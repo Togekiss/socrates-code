@@ -29,8 +29,9 @@ flowchart TD
 
     subgraph Harness ["Reversible Test Harness & Isolation"]
         Env["test_env.py<br/>(TestClient, Auth, Virtual Clock & /tmp Staging)"]
-        Clean["Backups/Elysium-sql-tests-clean/<br/>(Pristine Seed Copy)"]
-        Active["Backups/Elysium-sql-tests/<br/>(Target for Test Mutations)"]
+        Const["fixture_constants.py<br/>(Shared IDs, Names & Counts)"]
+        Clean["Backups/testing-codex-seed/<br/>(Pristine Anonymized Seed)"]
+        Active["Backups/testing-codex/<br/>(Target for Test Mutations)"]
         Reset["reset_test_backup.py<br/>(Disposes WAL Engines & Restores Seed)"]
         SeedTest["seed_test_backup.py<br/>(Schema v8 + Skeleton & Legacy Seeders)"]
     end
@@ -39,6 +40,7 @@ flowchart TD
     Reset -->|Overwrites| Active
     SeedTest -->|Seeds backup & skeletons in| Active
     Env -->|Stages isolated /tmp root when prod or locked| Active
+    Const --> APIC & APICU & APIM & IMP & PIPS & IDX & DBU
     APIC & APICU & APIM & IMP & PIPS & IDX & DBU --> Active
 ```
 
@@ -52,7 +54,7 @@ flowchart TD
 | **Curation API** | [`tests/test_api_curation.py`](../tests/test_api_curation.py) | Tests writer CRUD (including `discord_user_id: null` unlinking), link suggestions, `seen_discord_users`, batch `accept-all` & `create-from-discord-users`, characters/groups/merges, scene/event splits & merges, scene issue resolution/reopening, flagged messages & `/full-content` hydration, overrides (`override_flags`), "★ By Me", Backupless curation workflows, and HTTP `TestClient` `200`/`403`/audit coverage. |
 | **Maintenance & Locks** | [`tests/test_api_maintenance.py`](../tests/test_api_maintenance.py) | Tests `server_admin+` maintenance (`/maintenance/prune-unused-characters`, `/maintenance/clear-unresolved-manual-*`), unresolved manual single deletes (`DELETE /scene-issues/{id}`, `DELETE /flagged-messages/{id}`), maintenance RBAC/audit, and `409` `check_not_syncing()` enforcement (`"syncing"` and `"paused"`) across character/group/writer/scene/event/upgrade/reindex routes. |
 | **Selective Import** | [`tests/test_import_curation.py`](../tests/test_import_curation.py) | Tests `import_service.py` and HTTP selective pre-sync/post-sync import (writers, characters/groups, RBAC, `.pending_curation_import.json`), `ImportOptionsSchema` (`import_curation` requires `import_characters`), incompatible-issue pre-pruning (`ChannelModel.indexed_kind`), and rollback on sync startup failure. |
-| **Pipeline Sync** | [`tests/test_pipeline_sync.py`](../tests/test_pipeline_sync.py) | End-to-end offline `httpx.MockTransport` integration: Schema v8 & `skeletons.sqlite` seeding, `24h` lookback & `IS_DELETED` vs `is_excluded_move`, immediate cancel & mode-enforced `--resume`, archive-safe `Full History Refresh` (`overwrite=False`), `--archive` flows, Rule 4 role transitions, `assign_ids_in_memory`, `fix_bad_messages`, and event normalization. |
+| **Pipeline Sync** | [`tests/test_pipeline_sync.py`](../tests/test_pipeline_sync.py) | End-to-end offline `httpx.MockTransport` integration (`DemoMockDiscordServer`): Schema v8 & `skeletons.sqlite` seeding, `24h` lookback & `IS_DELETED` vs `is_excluded_move`, immediate cancel & mode-enforced `--resume`, archive-safe `Full History Refresh` (`overwrite=False`), `--archive` flows, Rule 4 role transitions, `assign_ids_in_memory`, `fix_bad_messages`, and event normalization (`Current Event` / `Event Storage` moves & nested threads). |
 | **Extractor & Offline** | [`tests/test_pipeline_extractor.py`](../tests/test_pipeline_extractor.py) | Tests `DiscordExtractor` unit/`MockTransport` behavior: fail-fast token/intent checks, flat `<id>.json` vs `--human-friendly-paths`, real-category `event-1..N` slots, `--discover-all-threads`, `GUILD_MEMBERS` `403` fallback, `429`/`5xx` rate-limit/retry telemetry, 300s role hydration cache, and `offline_service.scan_local_json_folder_to_db`. |
 | **Indexing Rules** | [`tests/test_indexing_rules.py`](../tests/test_indexing_rules.py) | Validates two-phase boundary segmentation, chatroom composite activity trend model (including honoring resolved `"merged"` decisions), 1-message session merges, 3-stage event clustering, movement smoothing, and raw JSON vs `skeletons.sqlite` parity across scenes, sessions, events, and message counts. |
 | **Auth, BOLA & Runner** | [`tests/test_security_auth.py`](../tests/test_security_auth.py) | Tests startup `JWT_SECRET` fail-closed guards, OAuth2/PKCE pre-auth, 5-layer `dev-login` quarantine & guild deduplication, BOLA/auth enforcement, maintenance/import/archive RBAC boundaries, and `POST /api/admin/tests/run` + `GET /api/admin/tests/status` lock/scrubbing/`400s` timeout handling. |
@@ -68,12 +70,12 @@ flowchart TD
 
 ### The Rule of Test Isolation
 - **Never mutate live Codices:** Live server Codices (such as `Backups/Elysium`) must never be modified by automated tests.
-- **Dedicated Test Backup (`Elysium-sql-tests`):** All integration and API tests target `Backups/Elysium-sql-tests` (ID: `1791895360`).
-- **Pristine Seed (`Elysium-sql-tests-clean`):** An unmutated baseline copy resides in `Backups/Elysium-sql-tests-clean/`. Contains base RP channels, chatrooms, base event channels (`#hotel-lobby`, `#game-booths`, `#medical-tent`), threads (`Tamina Freaky Hours~`, `Room 4`), and incremental update channels (`#room-9` in `NSFW Events`).
-- **Test Isolation for Schema Downgrades:** In `TestOutdatedSchemaEndpoint` (`tests/test_api_core.py`), the test operates strictly on ephemeral `TEST_BACKUP_ID = "1791895360"`. In `setUpClass`, it dynamically deletes `SchemaVersionModel` records and stamps version 3 (`stamp_schema_version(session, 3)`), running tests in an outdated state, and calls `reset_test_backup()` in `tearDownClass` to guarantee clean restoration without polluting live user Codices.
+- **Dedicated Test Backup (`testing-codex`):** All integration and API tests target `Backups/testing-codex` (ID: `2026120501`, server `Hogwarts University`) using shared constants from [`tests/fixture_constants.py`](../tests/fixture_constants.py).
+- **Pristine Anonymized Seed (`testing-codex-seed`):** An unmutated baseline copy resides in `Backups/testing-codex-seed/` containing raw DCE v10 `Data/` and `Update/` slices (RP categories/threads, chatrooms, `dmCategories`, real `Current Event` / `Event Storage` categories including `winter-gala-hall`, `gala-lounge`, `student-union`, `main-auditorium`, and `east-quad-hall`), `Info/character_list.json`, `Info/backup_info.json`, `backup_config.json`, and `Info/seed_curation.json` (pre-curated overrides, manual/resolved `scene_issues`, manual `flagged_messages`, and writer-to-Discord-ID links).
+- **Test Isolation for Schema Downgrades:** In `TestOutdatedSchemaEndpoint` (`tests/test_api_core.py`), the test operates strictly on ephemeral `TEST_BACKUP_ID = "2026120501"`. In `setUpClass`, it dynamically deletes `SchemaVersionModel` records and stamps version 3 (`stamp_schema_version(session, 3)`), running tests in an outdated state, and calls `reset_test_backup()` in `tearDownClass` to guarantee clean restoration without polluting live user Codices.
 
 ### Resetting the Test Backup
-Whenever manual or automated tests mutate `Elysium-sql-tests`, run the one-step reset utility:
+Whenever manual or automated tests mutate `testing-codex`, run the one-step reset utility:
 
 ```cmd
 .venv\Scripts\python.exe tests/reset_test_backup.py
@@ -81,20 +83,20 @@ Whenever manual or automated tests mutate `Elysium-sql-tests`, run the one-step 
 
 What `reset_test_backup.py` does:
 1. Calls `SceneManager.clear_cache()`, `close_engine(backup_path=target, sync=False, invalidate_cache=True)` (and invalidates `skeletons.sqlite` `/tmp` cache if present), and `close_all_engines()` to release SQLite WAL file locks on Windows.
-2. Removes generated SQLite databases (`backup.sqlite`, `skeletons.sqlite`, sidecar `-wal`/`-shm` files, `.sync.lock`) and transient logs.
-3. Safely mirrors pristine JSON files from `Elysium-sql-tests-clean` to `Elysium-sql-tests`.
+2. Creates `Backups/testing-codex` if missing, removes generated SQLite databases (`backup.sqlite`, `skeletons.sqlite`, sidecar `-wal`/`-shm` files, `.sync.lock`) and transient logs.
+3. Safely mirrors pristine JSON files from `testing-codex-seed` to `testing-codex` (and removes `Update/`).
 
 ### Seeding Test Databases (`tests/seed_test_backup.py`)
 Test suites seed both current Schema v8 (`backup.sqlite` + `skeletons.sqlite`) and legacy (v5 / v7) fixtures directly via [`src/db/test_backup_service.py`](../src/db/test_backup_service.py):
 ```python
 from tests.seed_test_backup import seed_test_backup, seed_v5_test_backup
-seed_test_backup(backup_id="1791895360")
+seed_test_backup(backup_id="2026120501")
 ```
-When `skip_snapshots=True` (the default), `seed_test_backup()` caches the checkpointed `backup.sqlite` + `skeletons.sqlite` snapshot in `%TEMP%/socrates_seed_sqlite_cache` keyed by schema version, options, and a content-based SHA-256 fixture fingerprint so repeat test setups restore DBs in milliseconds without re-running `index_scenes()`.
+`seed_test_backup()` runs `assign_ids_in_memory()`, natural flagged-message scanning, and `index_scenes()`, then applies `Info/seed_curation.json` (falling back to legacy `fixed_messages.json` / `bad_messages.json` / `bad_end_messages.json` only if present). When `skip_snapshots=True` (the default), it caches the checkpointed `backup.sqlite` + `skeletons.sqlite` snapshot in `%TEMP%/socrates_seed_sqlite_cache` keyed by schema version, options, and a content-based SHA-256 fixture fingerprint so repeat test setups restore DBs in milliseconds without re-running `index_scenes()`.
 
 ### Temp Root Staging, Locked-Fixture Isolation & `.env` Protection
 Automated tests run safely alongside a live local server, `.env` secrets, or production GCS FUSE mounts:
-- **Temp Root Staging ([`tests/test_env.py`](../tests/test_env.py)):** `stage_tmp_test_data_root()` stages an ephemeral `socrates_test_data_*` root in `/tmp` (using an atomically populated, content-fingerprinted `socrates_test_fixture_cache` validated via `.cache_complete`, `backup_config.json`, and `Info/backup_info.json`) when running in production (`POST /api/admin/tests/run` or `SOCRATES_ENV=production`) **or** when `_is_sqlite_fixture_locked()` detects via Windows `CreateFileW` that `Backups/Elysium-sql-tests/*.sqlite` is held open by a running `uvicorn` server.
+- **Temp Root Staging ([`tests/test_env.py`](../tests/test_env.py)):** `stage_tmp_test_data_root()` stages an ephemeral `socrates_test_data_*` root in `/tmp` (using an atomically populated, content-fingerprinted `socrates_test_fixture_cache` validated via `.cache_complete`, `backup_config.json`, and `Info/backup_info.json`) when running in production (`POST /api/admin/tests/run` or `SOCRATES_ENV=production`) **or** when `_is_sqlite_fixture_locked()` detects via Windows `CreateFileW` that `Backups/testing-codex/*.sqlite` is held open by a running `uvicorn` server.
 - **`.env` Guard (`src/server.py`, `src/discord_extractor.py`):** Automatic `load_dotenv()` is skipped when `"unittest" in sys.modules` or `SOCRATES_TEST_SUITE == "1"` so local `DISCORD_TOKEN` secrets never leak into offline unit tests.
 - **Global Audit Isolation (`src/db/session.py`):** `resolve_global_audit_db_path()` routes `unittest` / `SOCRATES_TEST_SUITE=1` audit writes to an ephemeral temp SQLite file (`_get_unittest_global_audit_db_path()` or `SOCRATES_GLOBAL_AUDIT_DB_PATH`). `POST /api/admin/tests/run` acquires `_TEST_RUN_LOCK`, scrubs `DISCORD_TOKEN`, `DISCORD_CLIENT_SECRET`, `JWT_SECRET`, and `K_SERVICE`, returns `202` immediately while running the `test_db_*.py` and `test_security_*.py` smoke slices in a background thread (`GET /api/admin/tests/status` for polling, `PYTHONUNBUFFERED=1`, `400s` per-slice timeout) inside the staged `/tmp` root so it never hits Firebase Hosting's `60s` rewrite timeout.
 

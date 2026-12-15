@@ -52,49 +52,8 @@ from db.session import get_engine, db_session
 from db.snapshots import export_backup_info_snapshot, export_character_list_snapshot
 
 
-# Verified high-confidence Discord User ID links from Phase 0 profiling
-DISCORD_USER_ID_LINKS: Dict[str, str] = {
-    "kei": "189839589991645185",
-    "mastermilkgane": "189839589991645185",
-    "meli": "283733331122716672",
-    "melissenpai": "283733331122716672",
-    "prim": "200668852713947137",
-    "cureprimulas": "200668852713947137",
-    "ogi": "1036826326214127687",
-    "daisybirdie.": "1036826326214127687",
-    "rasha": "501081344328204298",
-    "pen_gui": "501081344328204298",
-    "luke": "612939395141599232",
-    "stxrfell": "612939395141599232",
-    "red": "374424148702920705",
-    "crazyredridinghood": "374424148702920705",
-    "rei": "315007560346238988",
-    "reisodi": "315007560346238988",
-    "clear": "355535781349294081",
-    "bigpapa_": "355535781349294081",
-    "dreamy": "488998675331284992",
-    "dreamfreaks": "488998675331284992",
-    "jess": "937860419077406760",
-    "jess_5120": "937860419077406760",
-    "bara": "316311544214585345",
-    "meghawhopp": "316311544214585345",
-    "summer": "206892967007485953",
-    "summerbummer": "206892967007485953",
-    "sheepie": "347719740640198667",
-    "baasama": "347719740640198667",
-    "shay": "267874999568695298",
-    "spacebrawler": "267874999568695298",
-    "vinnie": "234355084115443712",
-    "love_exi3": "234355084115443712",
-    "beth": "209769525137113098",
-    "gentlebara": "209769525137113098",
-    "yuki": "316326852593451009",
-    "yuki_ikusaba": "316326852593451009",
-    "onyx": "343912046515191808",
-    "cuminboy": "343912046515191808",
-    "kiyo": "323326957213188096",
-    "kiyomizuki": "323326957213188096",
-}
+# Writer-to-Discord-ID links can be passed explicitly to cluster_writers() when needed.
+DISCORD_USER_ID_LINKS: Dict[str, str] = {}
 
 
 def parse_datetime(val: Optional[str]) -> Optional[datetime]:
@@ -207,7 +166,7 @@ def cluster_writers(characters_data: List[Dict[str, Any]]) -> Dict[str, Dict[str
 
 
 def extract_group_names(names: List[str]) -> List[str]:
-    """Extracts clean group names by filtering out writer qualifiers (e.g. (Ogi), Ogi!)."""
+    """Extracts clean group names by filtering out writer qualifiers (e.g. (Alex), Alex!)."""
     cleaned: List[str] = []
     for n in names:
         if re.search(r'\([^)]*\)', n) or re.search(r'^\S+!', n):

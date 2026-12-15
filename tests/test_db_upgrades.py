@@ -15,6 +15,25 @@ for p in (SRC_DIR.as_posix(), PROJECT_ROOT.as_posix()):
 from unittest.mock import patch
 from sqlalchemy import inspect
 from tests.test_env import skip_in_production_or_missing_fixture
+from tests.fixture_constants import (
+    CAT_CURRENT_EVENT_ID,
+    CAT_CURRENT_EVENT_NAME,
+    CAT_EVENT_STORAGE_NAME,
+    CAT_GROUP_CHATS_ID,
+    CAT_GROUP_CHATS_NAME,
+    CAT_GROUP_CHATS_PATH,
+    CAT_RP_BAR_ID,
+    CAT_RP_BAR_NAME,
+    CAT_RP_BAR_PATH,
+    CAT_TEXT_AND_CALLS_ID,
+    CAT_TEXT_AND_CALLS_NAME,
+    IGNORED_CATEGORIES_COUNT,
+    TEST_BACKUP_ID,
+    TEST_BACKUP_NAME,
+    TEST_BACKUP_REL_PATH,
+    TEST_SEED_DIR_NAME,
+    TEST_SERVER_ID,
+)
 DATA_ROOT = Path(os.environ.get("SOCRATES_DATA_DIR") or PROJECT_ROOT.as_posix())
 from tests.reset_test_backup import reset_test_backup
 from tests.seed_test_backup import seed_v5_test_backup
@@ -70,7 +89,7 @@ from server import (
 class TestUpgradeAndSchemaEndpoints(unittest.TestCase):
     """Tests for schema outdated detection and upgrade endpoints."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
 
     @classmethod
     def setUpClass(cls):
@@ -107,8 +126,8 @@ class TestUpgradeAndSchemaEndpoints(unittest.TestCase):
             mock_index.return_value = [
                 {
                     "backup_id": self.TEST_BACKUP_ID,
-                    "backup_name": "Elysium-sql-tests",
-                    "path": "Backups/Elysium-sql-tests",
+                    "backup_name": TEST_BACKUP_NAME,
+                    "path": TEST_BACKUP_REL_PATH,
                 }
             ]
             res = upgrade_all_databases()
@@ -120,7 +139,7 @@ class TestUpgradeAndSchemaEndpoints(unittest.TestCase):
 class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
     """Tests legacy Schema v5/v6 -> current Schema (v8) + skeletons.sqlite upgrade and rollback."""
 
-    TEST_BACKUP_ID = "1791895360"
+    TEST_BACKUP_ID = TEST_BACKUP_ID
 
     def tearDown(self):
         close_all_engines()
@@ -207,9 +226,9 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
 
     def test_v5_to_current_upgrade_preserves_data_and_builds_skeletons(self):
         import sqlite3
-        clean_dir = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
+        clean_dir = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_backup = Path(tmpdir) / "Elysium-v5"
+            tmp_backup = Path(tmpdir) / "testing-codex-v5"
             shutil.copytree(clean_dir, tmp_backup)
 
             try:
@@ -238,7 +257,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                 report = upgrade_single_backup(
                     {
                         "backup_id": self.TEST_BACKUP_ID,
-                        "backup_name": "Elysium-v5",
+                        "backup_name": "testing-codex-v5",
                         "path": str(tmp_backup),
                     }
                 )
@@ -263,7 +282,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                     self.assertEqual(backup.storage_mode, "full")
                     self.assertEqual(backup.sync_status, "idle")
                     self.assertIsNotNone(backup.last_synced_at)
-                    self.assertEqual(backup.path, "Backups/Elysium-sql-tests")
+                    self.assertEqual(backup.path, TEST_BACKUP_REL_PATH)
                     self.assertTrue(backup.keep_mode)
                     self.assertTrue(backup.log_info)
                     self.assertTrue(backup.log_debug)
@@ -279,15 +298,16 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                     chatroom_refs = [r.category_ref for r in cat_rows if r.kind == CategoryConfigKind.CHATROOM.value]
                     event_refs = [r.category_ref for r in cat_rows if r.kind == CategoryConfigKind.EVENT.value]
 
-                    self.assertIn("1019770957172326470", keep_refs)
-                    self.assertIn("1106268351220678767", keep_refs)
-                    self.assertNotIn("The Twisted Viper Bar", keep_refs)
-                    self.assertNotIn("Group Chats", keep_refs)
-                    self.assertIn("CURRENT EVENT", keep_refs)
-                    self.assertIn("EVENT STORAGE", keep_refs)
-                    self.assertEqual(chatroom_refs, ["1106268351220678767"])
-                    self.assertEqual(event_refs, ["CURRENT EVENT", "EVENT STORAGE", "NSFW Events"])
-                    self.assertEqual(len(ignore_refs), 9)
+                    self.assertIn(CAT_RP_BAR_ID, keep_refs)
+                    self.assertIn(CAT_GROUP_CHATS_ID, keep_refs)
+                    self.assertIn(CAT_TEXT_AND_CALLS_ID, keep_refs)
+                    self.assertIn(CAT_CURRENT_EVENT_ID, keep_refs)
+                    self.assertNotIn(CAT_RP_BAR_NAME, keep_refs)
+                    self.assertNotIn(CAT_GROUP_CHATS_NAME, keep_refs)
+                    self.assertIn(CAT_EVENT_STORAGE_NAME, keep_refs)
+                    self.assertEqual(chatroom_refs, [CAT_GROUP_CHATS_ID])
+                    self.assertEqual(event_refs, [CAT_CURRENT_EVENT_ID, CAT_EVENT_STORAGE_NAME])
+                    self.assertEqual(len(ignore_refs), IGNORED_CATEGORIES_COUNT)
                     self.assertEqual(report["metrics"]["category_configs_count"], len(cat_rows))
                     self.assertEqual(report["metrics"]["rbac_entries_count"], 0)
                     self.assertFalse((tmp_backup / "Info" / "backup_config.json").exists())
@@ -329,9 +349,9 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                 close_all_engines()
 
     def test_v5_to_current_upgrade_rollback_restores_bak_on_failure(self):
-        clean_dir = DATA_ROOT / "Backups" / "Elysium-sql-tests-clean"
+        clean_dir = DATA_ROOT / "Backups" / TEST_SEED_DIR_NAME
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_backup = Path(tmpdir) / "Elysium-v5-rollback"
+            tmp_backup = Path(tmpdir) / "testing-codex-v5-rollback"
             shutil.copytree(clean_dir, tmp_backup)
             try:
                 seed_v5_test_backup(backup_id=self.TEST_BACKUP_ID, backup_path=str(tmp_backup))
@@ -345,7 +365,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                         upgrade_single_backup(
                             {
                                 "backup_id": self.TEST_BACKUP_ID,
-                                "backup_name": "Elysium-v5-rollback",
+                                "backup_name": "testing-codex-v5-rollback",
                                 "path": str(tmp_backup),
                             }
                         )
@@ -374,12 +394,12 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                 {
                     "admin": {
                         "serverName": "V6 Guild",
-                        "serverId": "857848490683269161",
-                        "categoriesToKeep": ["14# The Twisted Viper Bar", "CURRENT EVENT"],
+                        "serverId": TEST_SERVER_ID,
+                        "categoriesToKeep": [CAT_RP_BAR_PATH, CAT_CURRENT_EVENT_NAME],
                         "keepMode": True,
                         "categoriesToIgnore": ["1# Staff Only"],
-                        "chatroomCategories": ["Group Chats"],
-                        "eventCategories": ["CURRENT EVENT"],
+                        "chatroomCategories": [CAT_GROUP_CHATS_NAME],
+                        "eventCategories": [CAT_CURRENT_EVENT_NAME],
                         "backupName": "V6UpgradeBackup",
                         "verbosity": {
                             "info": True,
@@ -450,15 +470,15 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                 )
                 conn.execute(
                     "INSERT INTO backups (backup_id, backup_name, server_id, server_name, storage_mode, sync_status) VALUES (?, ?, ?, ?, ?, ?)",
-                    (b_id, "V6UpgradeBackup", "857848490683269161", "V6 Guild", "backupless", "idle"),
+                    (b_id, "V6UpgradeBackup", TEST_SERVER_ID, "V6 Guild", "backupless", "idle"),
                 )
                 conn.execute(
                     "INSERT INTO channels (backup_id, discord_id, type, parent_pk, name, position, path) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (b_id, "1019770957172326470", "GuildCategory", None, "The Twisted Viper Bar", 14, "14# The Twisted Viper Bar"),
+                    (b_id, CAT_RP_BAR_ID, "GuildCategory", None, CAT_RP_BAR_NAME, 14, CAT_RP_BAR_PATH),
                 )
                 conn.execute(
                     "INSERT INTO channels (backup_id, discord_id, type, parent_pk, name, position, path) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (b_id, "1106268351220678767", "GuildCategory", None, "Group Chats", 7, "7# Group Chats"),
+                    (b_id, CAT_GROUP_CHATS_ID, "GuildCategory", None, CAT_GROUP_CHATS_NAME, 7, CAT_GROUP_CHATS_PATH),
                 )
                 conn.commit()
             finally:
@@ -492,8 +512,8 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                     cats = session.query(BackupCategoryConfigModel).filter_by(backup_id=b_id).all()
                     keep_refs = {c.category_ref for c in cats if c.kind == CategoryConfigKind.KEEP.value}
                     chat_refs = {c.category_ref for c in cats if c.kind == CategoryConfigKind.CHATROOM.value}
-                    self.assertEqual(keep_refs, {"1019770957172326470", "CURRENT EVENT"})
-                    self.assertEqual(chat_refs, {"1106268351220678767"})
+                    self.assertEqual(keep_refs, {CAT_RP_BAR_ID, CAT_CURRENT_EVENT_NAME})
+                    self.assertEqual(chat_refs, {CAT_GROUP_CHATS_ID})
 
                     # Mutate SQL directly to simulate custom v7 config/RBAC + a legacy name row before v7->v7 rebuild
                     backup.keep_mode = False
@@ -503,7 +523,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                         BackupCategoryConfigModel(
                             backup_id=b_id,
                             kind=CategoryConfigKind.KEEP.value,
-                            category_ref="Group Chats",
+                            category_ref=CAT_GROUP_CHATS_NAME,
                         )
                     )
                     session.add(
@@ -538,8 +558,8 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                 self.assertFalse(snap_data["admin"]["keepMode"])
                 self.assertTrue(snap_data["admin"]["verbosity"]["debug"])
                 self.assertEqual(snap_data["admin"]["path"], "Backups/CustomPath")
-                self.assertIn("1106268351220678767", snap_data["admin"]["categoriesToKeep"])
-                self.assertNotIn("Group Chats", snap_data["admin"]["categoriesToKeep"])
+                self.assertIn(CAT_GROUP_CHATS_ID, snap_data["admin"]["categoriesToKeep"])
+                self.assertNotIn(CAT_GROUP_CHATS_NAME, snap_data["admin"]["categoriesToKeep"])
                 self.assertIn("Custom Unresolved", snap_data["admin"]["categoriesToIgnore"])
                 self.assertEqual(snap_data["rbac"]["blockedUserIds"], ["999000111222333444"])
 
@@ -587,7 +607,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                         BackupModel(
                             backup_id=b_id,
                             backup_name="SnapshotDebugTest",
-                            server_id="857848490683269161",
+                            server_id=TEST_SERVER_ID,
                             server_name="Test Guild",
                             path="Backups/SnapshotDebugTest",
                             keep_mode=True,
@@ -598,7 +618,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                         BackupCategoryConfigModel(
                             backup_id=b_id,
                             kind=CategoryConfigKind.KEEP.value,
-                            category_ref="1019770957172326470",
+                            category_ref=CAT_RP_BAR_ID,
                         )
                     )
                     session.add(
@@ -632,7 +652,7 @@ class TestSchemaV5AndV6ToCurrentUpgrade(unittest.TestCase):
                     self.assertIsNotNone(written)
                     self.assertTrue(Path(written).is_file())
                     exported = json.loads(Path(written).read_text(encoding="utf-8"))
-                    self.assertEqual(exported["admin"]["categoriesToKeep"], ["1019770957172326470"])
+                    self.assertEqual(exported["admin"]["categoriesToKeep"], [CAT_RP_BAR_ID])
                     self.assertEqual(exported["rbac"]["adminRoleIds"], ["100000000000000001"])
                     self.assertTrue(exported["admin"]["verbosity"]["debugFiles"])
 

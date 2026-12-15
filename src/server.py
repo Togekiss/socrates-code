@@ -4818,7 +4818,7 @@ def clear_global_logs(user = Depends(require_instance_admin)):
 
 # --- ADMIN TESTING & VERIFICATION ENDPOINTS ---
 
-TEST_BACKUP_ID = "1791895360"
+TEST_BACKUP_ID = "2026120501"
 
 
 def _release_db_locks():
@@ -4835,7 +4835,7 @@ def _release_db_locks():
 @app.post("/api/admin/test-backup/reset")
 def reset_testing_backup(user = Depends(require_instance_admin)):
     actor = _ensure_instance_admin(user)
-    t.global_log("info", "API: Resetting testing backup (Elysium-sql-tests)...")
+    t.global_log("info", "API: Resetting testing backup (testing-codex)...")
     _release_db_locks()
     try:
         from db.test_backup_service import reset_test_backup_dir
@@ -4843,9 +4843,9 @@ def reset_testing_backup(user = Depends(require_instance_admin)):
         clear_runtime_step_overrides(TEST_BACKUP_ID)
         _release_db_locks()
         if not ok:
-            t.global_log("error", "API: Failed to reset testing backup: pristine seed copy (Backups/Elysium-sql-tests-clean) not found.")
+            t.global_log("error", "API: Failed to reset testing backup: pristine seed copy (Backups/testing-codex-seed) not found.")
             raise HTTPException(status_code=500, detail="Failed to reset testing backup: pristine seed copy not found.")
-        msg = "Successfully restored Backups/Elysium-sql-tests from pristine copy."
+        msg = "Successfully restored Backups/testing-codex from pristine copy."
         t.global_log("base", f"API: {msg}")
         _audit(
             action="admin.test_backup_reset",

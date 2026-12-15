@@ -241,7 +241,7 @@ def main():
     if not backup_id:
         t.log(
             "info",
-            "No backup ID specified. Defaulting to '1' (Elysium) if available.",
+            "No backup ID specified. Defaulting to '1' if available.",
         )
         backup_id = "1"
 
