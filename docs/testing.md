@@ -118,7 +118,7 @@ This preserves all manually curated writers, characters, groups, aliases, messag
 
 ## 3. Running Backend Tests
 
-You can trigger **Reset Testing Backup**, **Seed Testing Backup**, and **Run Python Test Suite** (fast `test_db_*.py` + `test_security_*.py` smoke slices polled via `/api/admin/tests/status`) directly from the **Admin** tab in the Web UI, or run the full suite from the repository root using the sandbox terminal (`cmd`):
+You can trigger **Reset Testing Codex** (resets from `testing-codex-seed` and seeds to SQLite) and **Run Python Test Suite** (fast `test_db_*.py` + `test_security_*.py` smoke slices polled via `/api/admin/tests/status`) directly from the **Admin** tab in the Web UI, or run the full suite from the repository root using the sandbox terminal (`cmd`):
 
 ### Run All Test Suites
 ```cmd
